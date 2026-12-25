@@ -26,12 +26,12 @@ All fact tables use `WITHOUT ROWID` composite primary keys to keep disk footprin
 | :--- | :--- | :--- | :--- |
 | `stats_minute` | 1 minute | `(bucket_ts, app, domain, proxy, rule, client, protocol)` with full subdomains | Default 7 days (configurable 1–30d) |
 | `stats_hour` | 1 hour | Same dimensions with subdomains collapsed to root domain `root_id` | Default 90 days (configurable 7–365d) |
-| `stats_day` | Local calendar day | Aligned to local timezone midnight for long-term history | Permanent |
+| `stats_day` | Local calendar day | Aggregated per true local calendar day (`chrono::Local`, DST & half-hour TZ safe) | Permanent |
 | `stats_app_process_minute` / `_hour` | 1 min / 1 hour | Per-process breakdown `(app_id, process_id, proxy_type)` under each host app | Follows minute/hour retention |
 | `stats_process_minute` / `_hour` | 1 min / 1 hour | Full-dimension process fact table enabling cross-filtering by individual child process | Follows minute/hour retention |
-| `dim_apps`, `dim_processes`, `dim_domains`, `dim_proxies`, `dim_rules`, `dim_clients` | Dimension dictionaries | Integer-encoded lookup tables avoiding repeated string storage | Orphan temporary subdomains GC'd after minute expiry |
+| `dim_apps`, `dim_processes`, `dim_domains`, `dim_proxies`, `dim_rules`, `dim_clients` | Dimension dictionaries | Integer-encoded lookup tables avoiding repeated string storage | Orphan temporary subdomains GC'd safely after minute expiry |
 
-Automatic rollup and pruning run every 30 minutes in the background. You can also inspect footprint, run `Checkpoint + VACUUM`, reveal the folder in Finder/Explorer, or rebuild the icon cache from **Settings → Data & Storage**.
+Automatic rollup and pruning run every 30 minutes in the background (with in-memory domain cache reload whenever orphan subdomains are deleted, while protecting any subdomain still referenced by active connections, unflushed buckets, `stats_minute`, or `stats_process_minute`). Daily rollup waits until every UTC hour preceding a local midnight has been rolled into `stats_hour` and adds deltas on conflict, preserving exact byte conservation across 23h/25h DST transitions, timezone travel, and non-integer UTC offsets (e.g., UTC+5:30). You can also inspect footprint, run `Checkpoint + VACUUM`, reveal the folder in Finder/Explorer, or rebuild the icon cache from **Settings → Data & Storage**.
 
 ---
 
@@ -44,17 +44,26 @@ Pico observes traffic strictly through Mihomo's `/connections` endpoint:
 
 ### 3.2 Domain Attribution & TLS SNI Sniffing
 Target hostname resolution uses the priority order: `metadata.sniffHost` → `metadata.host` → `metadata.destinationIP`.
+- Before IP classification and root-domain extraction, Pico normalizes targets by stripping IPv6 square brackets and trailing `:port` suffixes (e.g., `[2001:db8::1]:443` → `2001:db8::1`, `api.example.com:8443` → `api.example.com`) while preserving bare IPv6 addresses.
 - When an application (or a local forwarder such as ProxyBridge sending traffic to `:7890`) connects to a raw destination IP over TLS, Mihomo's domain sniffer extracts the hostname from the TLS SNI extension (e.g., `*.googleapis.com`). Pico attributes that traffic to the sniffed domain rather than the bare IP; connections without SNI remain recorded under their destination IP.
 - Root domains are extracted via the Public Suffix List (`psl`, e.g., `api.chat.openai.com` → `openai.com`, `p204-imap.mail.icloud.com.cn` → `icloud.com.cn`).
 
 ### 3.3 Proxy / Direct Classification & 3-Way Scope
-- Traffic is classified by the final exit node in the proxy chain: `DIRECT` → Direct, `REJECT` → Reject, all other exit nodes → Proxy.
-- The Overview toolbar's **`All | Proxy | Direct`** scope selector (default: **`Proxy`**) applies uniformly to the trend curve, interval connection count, and all four dimensional rankings.
+- Traffic is classified by the final exit node (`chains[0]`) in the proxy chain:
+  - **Direct (`proxy_type = 0`)**: `DIRECT`, `PASS`, `COMPATIBLE`
+  - **Reject (`proxy_type = 2`)**: `REJECT`, `REJECT-DROP`, `REJECT-TINYGIF`, `REJECT-NO-DROP`
+  - **Proxy (`proxy_type = 1`)**: all other exit nodes
+- The Overview toolbar's **`All | Proxy | Direct`** scope selector (default: **`Proxy`**) applies uniformly to the trend curve, interval connection count, and all four dimensional rankings. `REJECT` bytes are never folded into Direct or Proxy totals (including Today totals), while in the `All` scope ranking share denominators include all matched traffic so percentages stay consistent.
+- In Policy Group mode (`entry_group`), a group only displays a `DIRECT` or `REJECT` badge when every routed connection inside that group shares the same traffic type; mixed groups (routing to both Direct and Proxy exits) omit the badge.
 
-### 3.4 What Is the `MATCH` Rule?
+### 3.4 Time-Range Boundaries & Sampling Characteristics
+- SQLite queries evaluate half-open intervals `[aligned_start, end_ts)`: the lower bound aligns down to the active tier's bucket floor (minute, hour, or local midnight) so partial leading buckets are never dropped, while `< end_ts` prevents exact boundary timestamps from pulling in the next bucket.
+- Because Mihomo's `/connections` WebSocket pushes 1Hz snapshots of currently live connections, ultra-short connections (`< 1s`) and the final `< 1s` tail before close are inherently unobserved by the API; Pico guarantees zero double-counting via baseline calibration on connect/resume and strictly monotonic per-connection deltas.
+
+### 3.5 What Is the `MATCH` Rule?
 `MATCH` is the final catch-all fallback rule in a Clash / Mihomo ruleset. Any connection that does not match an earlier explicit rule (`GeoSite`, `DOMAIN-SUFFIX`, `RULE-SET`, etc.) falls through to `MATCH` and routes to its configured fallback policy group.
 
-### 3.5 Preventing Local Proxy Loops & Safe Subscription Probes
+### 3.6 Preventing Local Proxy Loops & Safe Subscription Probes
 Because Clash system proxy often exports `HTTP_PROXY` pointing to `127.0.0.1:7890`, all internal HTTP clients querying the local Mihomo External Controller explicitly enforce `.no_proxy()` so discovery, version checks, proxy queries/switching, delay probes, provider updates, and connection close requests always connect directly to loopback.
 
 For read-only Clash Verge Rev remote profile quota checks (`refresh_profile_userinfo`), Pico inspects only the remote `subscription-userinfo` HTTP response header (trying direct/local-proxy fallback and dropping the body immediately), caches fresher values in memory while Pico runs, and never modifies Clash Verge's `profiles.yaml` or overwrites Mihomo's `/configs`.
