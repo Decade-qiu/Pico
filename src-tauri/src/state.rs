@@ -3,14 +3,15 @@ use crate::collector::second_ring::SecondRingBuffer;
 use crate::config::AppSettings;
 use crate::mihomo::client::MihomoRestClient;
 use crate::mihomo::models::SubscriptionInfoDto;
-use parking_lot::RwLock;
+use parking_lot::{Mutex, RwLock};
 use rustc_hash::FxHashMap;
 use serde::Serialize;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU64};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
+use std::time::Duration;
 use tauri::ipc::Channel;
-use tokio::sync::watch;
+use tokio::sync::{mpsc, oneshot, watch, Notify};
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -57,10 +58,25 @@ pub struct ConnViewSub {
 pub struct LiveRuntimeStore {
     pub latest_tick: RealtimeWaveTick,
     pub active_conns: Vec<LiveConnItem>,
+    pub active_conns_fresh: bool,
     pub closed_ring: ClosedRingBuffer,
     pub second_ring: SecondRingBuffer,
     pub app_icons: FxHashMap<u32, String>,
     pub top_live_apps: Vec<(String, u64)>,
+}
+
+#[derive(Default)]
+pub struct TrayRenderCache {
+    pub status: String,
+    pub proxy: String,
+    pub direct: String,
+    pub top_apps: String,
+    pub open: String,
+    pub proxies: String,
+    pub pause: String,
+    pub restart: String,
+    pub quit: String,
+    pub title: Option<String>,
 }
 
 pub struct TrayHandles {
@@ -73,6 +89,7 @@ pub struct TrayHandles {
     pub pause_item: tauri::menu::MenuItem<tauri::Wry>,
     pub restart_item: tauri::menu::MenuItem<tauri::Wry>,
     pub quit_item: tauri::menu::MenuItem<tauri::Wry>,
+    pub render_cache: Mutex<TrayRenderCache>,
 }
 
 #[derive(Debug, Clone)]
@@ -93,6 +110,10 @@ pub struct AppState {
     pub runtime: RwLock<LiveRuntimeStore>,
     pub wave_subs: RwLock<FxHashMap<u64, Channel<RealtimeWaveTick>>>,
     pub conn_subs: RwLock<FxHashMap<u64, ConnViewSub>>,
+    pub conn_snapshot_notify: Notify,
+    pub flush_req_tx: mpsc::UnboundedSender<Option<oneshot::Sender<()>>>,
+    pub flush_req_rx: Mutex<Option<mpsc::UnboundedReceiver<Option<oneshot::Sender<()>>>>>,
+    pub accumulator_has_pending: AtomicBool,
     pub next_sub_id: AtomicU64,
     pub icon_cache_epoch: AtomicU64,
     pub paused: AtomicBool,
@@ -109,6 +130,7 @@ impl AppState {
         let (settings_tx, _) = watch::channel(initial_settings.clone());
         let (shutdown_tx, _) = watch::channel(false);
         let (flush_done_tx, _) = watch::channel(false);
+        let (flush_req_tx, flush_req_rx) = mpsc::unbounded_channel();
 
         Arc::new(Self {
             app_data_dir,
@@ -122,6 +144,10 @@ impl AppState {
             runtime: RwLock::new(LiveRuntimeStore::default()),
             wave_subs: RwLock::new(FxHashMap::default()),
             conn_subs: RwLock::new(FxHashMap::default()),
+            conn_snapshot_notify: Notify::new(),
+            flush_req_tx,
+            flush_req_rx: Mutex::new(Some(flush_req_rx)),
+            accumulator_has_pending: AtomicBool::new(false),
             next_sub_id: AtomicU64::new(1),
             icon_cache_epoch: AtomicU64::new(0),
             paused: AtomicBool::new(false),
@@ -130,6 +156,23 @@ impl AppState {
             flush_done_tx,
             tray_handles: RwLock::new(None),
         })
+    }
+
+    /// Non-blocking signal asking the collector loop to flush buffered minute buckets soon.
+    pub fn trigger_flush_async(&self) {
+        let _ = self.flush_req_tx.send(None);
+    }
+
+    /// Requests an immediate collector flush and waits up to `timeout` for SQLite commit
+    /// confirmation before foreground queries open a read snapshot.
+    pub async fn request_flush_and_wait(&self, timeout: Duration) {
+        if !self.accumulator_has_pending.load(Ordering::Acquire) {
+            return;
+        }
+        let (tx, rx) = oneshot::channel();
+        if self.flush_req_tx.send(Some(tx)).is_ok() {
+            let _ = tokio::time::timeout(timeout, rx).await;
+        }
     }
 
     pub fn filter_and_sort_conns(&self, query: &ConnViewQuery) -> Vec<LiveConnItem> {

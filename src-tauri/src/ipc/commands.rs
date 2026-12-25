@@ -21,9 +21,12 @@ use std::fs;
 use std::process::Command;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
+use std::time::Duration;
 use tauri::{AppHandle, State};
 use tauri_plugin_autostart::ManagerExt;
 use url::Url;
+
+const FOREGROUND_FLUSH_TIMEOUT: Duration = Duration::from_millis(500);
 
 #[tauri::command]
 pub async fn get_overview_snapshot(
@@ -32,16 +35,25 @@ pub async fn get_overview_snapshot(
     domain_mode: String,
     proxy_mode: String,
 ) -> Result<OverviewSnapshot, String> {
-    // Sub-2-minute windows (e.g., "Last 1m") serve genuine 1-second resolution from memory
-    if filter.end_ts - filter.start_ts <= 120 {
+    // Live sub-2-minute windows (e.g. "Last 1m") serve genuine 1-second resolution from memory
+    // ONLY when the ring buffer covers the requested range; historical short zooms fall back to SQLite.
+    let now_ts = chrono::Utc::now().timestamp();
+    {
         let rt = state.runtime.read();
-        return Ok(rt.second_ring.query_overview(
-            &filter,
-            &domain_mode,
-            &proxy_mode,
-            &rt.app_icons,
-        ));
+        if rt
+            .second_ring
+            .covers_range(filter.start_ts, filter.end_ts, now_ts)
+        {
+            return Ok(rt.second_ring.query_overview(
+                &filter,
+                &domain_mode,
+                &proxy_mode,
+                &rt.app_icons,
+            ));
+        }
     }
+
+    state.request_flush_and_wait(FOREGROUND_FLUSH_TIMEOUT).await;
 
     let db_path = state.db_path.clone();
     let (retention_minute_days, retention_hour_days) = {
@@ -89,10 +101,18 @@ pub async fn get_domain_children(
     filter: TrafficFilter,
     root_domain: String,
 ) -> Result<Vec<RankItem>, String> {
-    if filter.end_ts - filter.start_ts <= 120 {
+    let now_ts = chrono::Utc::now().timestamp();
+    {
         let rt = state.runtime.read();
-        return Ok(rt.second_ring.query_domain_children(&filter, &root_domain));
+        if rt
+            .second_ring
+            .covers_range(filter.start_ts, filter.end_ts, now_ts)
+        {
+            return Ok(rt.second_ring.query_domain_children(&filter, &root_domain));
+        }
     }
+
+    state.request_flush_and_wait(FOREGROUND_FLUSH_TIMEOUT).await;
 
     let db_path = state.db_path.clone();
     let (retention_minute_days, retention_hour_days) = {
@@ -119,10 +139,18 @@ pub async fn get_app_processes(
     filter: TrafficFilter,
     app_id: u32,
 ) -> Result<Vec<RankItem>, String> {
-    if filter.end_ts - filter.start_ts <= 120 {
+    let now_ts = chrono::Utc::now().timestamp();
+    {
         let rt = state.runtime.read();
-        return Ok(rt.second_ring.query_app_processes(&filter, app_id));
+        if rt
+            .second_ring
+            .covers_range(filter.start_ts, filter.end_ts, now_ts)
+        {
+            return Ok(rt.second_ring.query_app_processes(&filter, app_id));
+        }
     }
+
+    state.request_flush_and_wait(FOREGROUND_FLUSH_TIMEOUT).await;
 
     let db_path = state.db_path.clone();
     let (retention_minute_days, retention_hour_days) = {

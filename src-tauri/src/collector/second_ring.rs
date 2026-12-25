@@ -5,7 +5,8 @@ use std::sync::Arc;
 
 type NamedSetAgg = FxHashMap<u32, (String, String, u64, u64, u64, FxHashSet<String>)>;
 type DomainAgg = FxHashMap<String, (u32, u64, u64, u64, FxHashSet<String>)>;
-type ProxyAgg = FxHashMap<String, (u32, u8, u64, u64, u64)>;
+/// key -> (proxy_id, min_proxy_type, max_proxy_type, up_bytes, down_bytes, conn_count)
+type ProxyAgg = FxHashMap<String, (u32, u8, u8, u64, u64, u64)>;
 
 #[derive(Debug, Clone)]
 pub struct SecondMeta {
@@ -65,6 +66,24 @@ impl SecondRingBuffer {
             self.frames.pop_front();
         }
         self.frames.push_back(SecondFrame { ts, deltas });
+    }
+
+    pub fn earliest_ts(&self) -> Option<i64> {
+        self.frames.front().map(|f| f.ts)
+    }
+
+    /// Returns true only when `[start_ts, end_ts]` is a live sub-2-minute window
+    /// fully covered by the in-memory ring buffer; historical short zooms or
+    /// cold-start windows fall back to SQLite `stats_minute`.
+    pub fn covers_range(&self, start_ts: i64, end_ts: i64, now_ts: i64) -> bool {
+        if end_ts < start_ts || end_ts - start_ts > 120 {
+            return false;
+        }
+        if end_ts < now_ts - 5 {
+            return false;
+        }
+        self.earliest_ts()
+            .is_some_and(|earliest| earliest <= start_ts)
     }
 
     fn matches_filters(meta: &SecondMeta, filter: &TrafficFilter, respect_scope: bool) -> bool {
@@ -163,6 +182,7 @@ impl SecondRingBuffer {
         let mut proxy_down = 0u64;
         let mut direct_up = 0u64;
         let mut direct_down = 0u64;
+        let mut all_total_bytes = 0u64;
         let mut total_conns = 0u64;
 
         let mut raw_points: FxHashMap<i64, (u64, u64)> = FxHashMap::default();
@@ -172,7 +192,7 @@ impl SecondRingBuffer {
         let mut apps_agg: NamedSetAgg = FxHashMap::default();
         // Domain agg: key -> (id, up, down, conns, distinct_subdomains)
         let mut dom_agg: DomainAgg = FxHashMap::default();
-        // Proxy agg: key -> (id, proxy_type, up, down, conns)
+        // Proxy agg: key -> (id, min_proxy_type, max_proxy_type, up, down, conns)
         let mut proxy_agg: ProxyAgg = FxHashMap::default();
         // Rule agg: rule_id -> (rule_full, rule_type, up, down, conns, groups)
         let mut rule_agg: NamedSetAgg = FxHashMap::default();
@@ -184,6 +204,7 @@ impl SecondRingBuffer {
             for d in &frame.deltas {
                 // Summary totals respect dimension filters but keep proxy + direct side-by-side
                 if Self::matches_filters(&d.meta, filter, false) {
+                    all_total_bytes += d.up_bytes + d.down_bytes;
                     if d.meta.proxy_type == 1 {
                         proxy_up += d.up_bytes;
                         proxy_down += d.down_bytes;
@@ -246,13 +267,16 @@ impl SecondRingBuffer {
                 let p_entry = proxy_agg.entry(p_key.clone()).or_insert((
                     d.meta.proxy_id,
                     d.meta.proxy_type,
+                    d.meta.proxy_type,
                     0,
                     0,
                     0,
                 ));
-                p_entry.2 += d.up_bytes;
-                p_entry.3 += d.down_bytes;
-                p_entry.4 += d.conn_count;
+                p_entry.1 = p_entry.1.min(d.meta.proxy_type);
+                p_entry.2 = p_entry.2.max(d.meta.proxy_type);
+                p_entry.3 += d.up_bytes;
+                p_entry.4 += d.down_bytes;
+                p_entry.5 += d.conn_count;
 
                 // Rule
                 let r_entry = rule_agg.entry(d.meta.rule_id).or_insert_with(|| {
@@ -277,7 +301,7 @@ impl SecondRingBuffer {
         let active_total_bytes = match scope {
             TrafficScope::Proxy => proxy_up + proxy_down,
             TrafficScope::Direct => direct_up + direct_down,
-            TrafficScope::All => proxy_up + proxy_down + direct_up + direct_down,
+            TrafficScope::All => all_total_bytes,
         };
         let denom = active_total_bytes.max(1) as f64;
 
@@ -360,12 +384,16 @@ impl SecondRingBuffer {
 
         let mut top_proxies: Vec<RankItem> = proxy_agg
             .into_iter()
-            .map(|(name, (id, ptype, up, dn, cc))| {
+            .map(|(name, (id, min_ptype, max_ptype, up, dn, cc))| {
                 let tot = up + dn;
-                let badge = match ptype {
-                    0 => Some("DIRECT".to_string()),
-                    2 => Some("REJECT".to_string()),
-                    _ => None,
+                let badge = if min_ptype == max_ptype {
+                    match min_ptype {
+                        0 => Some("DIRECT".to_string()),
+                        2 => Some("REJECT".to_string()),
+                        _ => None,
+                    }
+                } else {
+                    None
                 };
                 RankItem {
                     id,
@@ -531,5 +559,137 @@ impl SecondRingBuffer {
         out.sort_unstable_by_key(|a| std::cmp::Reverse(a.total_bytes));
         out.truncate(500);
         out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{SecondDelta, SecondMeta, SecondRingBuffer};
+    use crate::db::query::TrafficFilter;
+    use rustc_hash::FxHashMap;
+    use std::sync::Arc;
+
+    fn make_meta(
+        entry_group: &str,
+        exit_node: &str,
+        proxy_type: u8,
+        proxy_id: u32,
+    ) -> Arc<SecondMeta> {
+        Arc::new(SecondMeta {
+            app_id: 1,
+            app_key: "Safari".to_string(),
+            app_name: "Safari".to_string(),
+            process_id: 1,
+            process_name: "Safari".to_string(),
+            domain_id: 1,
+            domain: "api.example.com".to_string(),
+            root_domain: "example.com".to_string(),
+            proxy_id,
+            exit_node: exit_node.to_string(),
+            entry_group: entry_group.to_string(),
+            proxy_type,
+            rule_id: 1,
+            rule_full: "MATCH".to_string(),
+            rule_type: "MATCH".to_string(),
+        })
+    }
+
+    fn base_filter(start_ts: i64, end_ts: i64, scope: &str) -> TrafficFilter {
+        TrafficFilter {
+            start_ts,
+            end_ts,
+            only_proxy: scope == "proxy",
+            traffic_scope: Some(scope.to_string()),
+            include_apps: vec![],
+            exclude_apps: vec![],
+            include_processes: vec![],
+            exclude_processes: vec![],
+            include_domains: vec![],
+            exclude_domains: vec![],
+            include_exit_nodes: vec![],
+            exclude_exit_nodes: vec![],
+            include_entry_groups: vec![],
+            include_rules: vec![],
+        }
+    }
+
+    #[test]
+    fn covers_range_rejects_historical_zoom_and_cold_start_gaps() {
+        let mut ring = SecondRingBuffer::default();
+        let now = 1_700_005_000;
+        assert!(!ring.covers_range(now - 59, now, now));
+
+        // Cold start: only 10 seconds buffered -> cannot cover full 60s window
+        for ts in (now - 10)..=now {
+            ring.push_frame(ts, vec![]);
+        }
+        assert!(!ring.covers_range(now - 59, now, now));
+        assert!(ring.covers_range(now - 10, now, now));
+
+        // Full 120s buffered
+        let mut full_ring = SecondRingBuffer::default();
+        for ts in (now - 119)..=now {
+            full_ring.push_frame(ts, vec![]);
+        }
+        assert!(full_ring.covers_range(now - 59, now, now));
+        // Historical 60s zoom 30 minutes ago must fall back to SQLite
+        assert!(!full_ring.covers_range(now - 1860, now - 1800, now));
+        // Span > 120s must fall back to SQLite
+        assert!(!full_ring.covers_range(now - 121, now, now));
+    }
+
+    #[test]
+    fn mixed_group_badge_and_reject_share_denominator_are_consistent() {
+        let mut ring = SecondRingBuffer::default();
+        let ts = 1_700_005_000;
+        ring.push_frame(
+            ts,
+            vec![
+                SecondDelta {
+                    meta: make_meta("Auto", "DIRECT", 0, 1),
+                    up_bytes: 100,
+                    down_bytes: 300,
+                    conn_count: 1,
+                },
+                SecondDelta {
+                    meta: make_meta("Auto", "HK-01", 1, 2),
+                    up_bytes: 100,
+                    down_bytes: 300,
+                    conn_count: 1,
+                },
+                SecondDelta {
+                    meta: make_meta("Ads", "REJECT-TINYGIF", 2, 3),
+                    up_bytes: 50,
+                    down_bytes: 150,
+                    conn_count: 1,
+                },
+            ],
+        );
+
+        let snap = ring.query_overview(
+            &base_filter(ts, ts, "all"),
+            "root",
+            "group",
+            &FxHashMap::default(),
+        );
+        // Total matched bytes = 400 (direct) + 400 (proxy) + 200 (reject) = 1000
+        let auto = snap
+            .top_proxies
+            .iter()
+            .find(|p| p.name == "Auto")
+            .expect("Auto group");
+        assert_eq!(
+            auto.sub_label, None,
+            "mixed policy group must not display DIRECT/REJECT badge"
+        );
+        assert!((auto.share - 0.8).abs() < 1e-6);
+
+        let ads = snap
+            .top_proxies
+            .iter()
+            .find(|p| p.name == "Ads")
+            .expect("Ads group");
+        assert_eq!(ads.sub_label.as_deref(), Some("REJECT"));
+        assert!((ads.share - 0.2).abs() < 1e-6);
     }
 }

@@ -5,6 +5,10 @@ use std::time::Duration;
 use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder, WindowEvent};
 
 pub fn show_or_create_main_window(app: &AppHandle) -> Result<(), String> {
+    if let Some(state) = app.try_state::<Arc<AppState>>() {
+        state.trigger_flush_async();
+    }
+
     #[cfg(target_os = "macos")]
     {
         let _ = app.set_activation_policy(tauri::ActivationPolicy::Regular);

@@ -14,6 +14,8 @@ pub fn subscribe_realtime_wave(
     let initial = state.runtime.read().latest_tick.clone();
     let _ = on_event.send(initial);
     state.wave_subs.write().insert(id, on_event);
+    // Flush any minute buckets buffered during headless 60s batching as soon as UI subscribes
+    state.trigger_flush_async();
     id
 }
 
@@ -24,15 +26,31 @@ pub fn subscribe_connections_view(
     on_event: Channel<Vec<LiveConnItem>>,
 ) -> u64 {
     let id = state.next_sub_id.fetch_add(1, Ordering::Relaxed);
-    let initial = state.filter_and_sort_conns(&query);
-    let _ = on_event.send(initial);
-    state.conn_subs.write().insert(
-        id,
-        ConnViewSub {
-            query,
-            channel: on_event,
-        },
-    );
+    let can_serve_immediately = {
+        let rt = state.runtime.read();
+        query.tab == "closed" || rt.active_conns_fresh || !rt.latest_tick.connected
+    };
+
+    if can_serve_immediately {
+        let initial = state.filter_and_sort_conns(&query);
+        let _ = on_event.send(initial);
+        state.conn_subs.write().insert(
+            id,
+            ConnViewSub {
+                query,
+                channel: on_event,
+            },
+        );
+    } else {
+        state.conn_subs.write().insert(
+            id,
+            ConnViewSub {
+                query,
+                channel: on_event,
+            },
+        );
+        state.conn_snapshot_notify.notify_one();
+    }
     id
 }
 

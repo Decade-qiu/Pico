@@ -25,14 +25,18 @@ const [refreshTick, setRefreshTick] = createSignal<number>(0);
 function computeRange(p: TimePreset): [number, number] {
   const now = Math.floor(Date.now() / 1000);
   if (p === "1m") return [now - 59, now];
-  if (p === "1h") return [now - 3600, now];
+  const currentMin = now - (now % 60);
+  // Half-open [start, end) upper bound so SQLite `bucket_ts < end_ts` includes the live minute
+  // without leaking into the next whole minute/hour/day bucket on boundary seconds.
+  const endExclusive = now + 1;
+  if (p === "1h") return [currentMin - 59 * 60, endExclusive];
   if (p === "today") {
     const d = new Date();
     d.setHours(0, 0, 0, 0);
-    return [Math.floor(d.getTime() / 1000), now];
+    return [Math.floor(d.getTime() / 1000), endExclusive];
   }
-  if (p === "30d") return [now - 30 * 86400, now];
-  return [now - 7 * 86400, now];
+  if (p === "30d") return [currentMin - (30 * 86400 - 60), endExclusive];
+  return [currentMin - (7 * 86400 - 60), endExclusive];
 }
 
 export function selectPreset(p: TimePreset) {

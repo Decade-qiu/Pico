@@ -1,30 +1,48 @@
 use serde::{Deserialize, Serialize};
+use serde_json::value::RawValue;
+use std::borrow::Cow;
 use std::collections::HashMap;
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct ConnectionsSnapshot {
-    #[serde(default)]
-    pub connections: Option<Vec<ConnectionEntry>>,
+pub struct ConnectionsSnapshot<'a> {
+    #[serde(borrow, default)]
+    pub connections: Option<Vec<ConnectionEntry<'a>>>,
     #[serde(default)]
     pub memory: Option<u64>,
 }
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct ConnectionEntry {
-    pub id: String,
-    pub metadata: ConnectionMeta,
+pub struct ConnectionEntry<'a> {
+    #[serde(borrow)]
+    pub id: Cow<'a, str>,
+    #[serde(borrow, default)]
+    pub metadata: Option<&'a RawValue>,
     #[serde(default)]
     pub upload: u64,
     #[serde(default)]
     pub download: u64,
-    #[serde(default)]
-    pub chains: Vec<String>,
-    #[serde(default)]
-    pub rule: String,
-    #[serde(default)]
-    pub rule_payload: String,
+    #[serde(borrow, default)]
+    pub chains: Option<&'a RawValue>,
+    #[serde(borrow, default)]
+    pub rule: Cow<'a, str>,
+    #[serde(borrow, default)]
+    pub rule_payload: Cow<'a, str>,
+}
+
+impl ConnectionEntry<'_> {
+    pub fn parse_metadata(&self) -> ConnectionMeta {
+        self.metadata
+            .and_then(|raw| serde_json::from_str(raw.get()).ok())
+            .unwrap_or_default()
+    }
+
+    pub fn parse_chains(&self) -> Vec<String> {
+        self.chains
+            .and_then(|raw| serde_json::from_str(raw.get()).ok())
+            .unwrap_or_default()
+    }
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -173,4 +191,74 @@ pub struct ProxiesSnapshotDto {
     pub nodes: HashMap<String, ProxyNodeDto>,
     pub subscriptions: Vec<SubscriptionCardDto>,
     pub client_app_detected: Option<String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ConnectionsSnapshot;
+    use std::borrow::Cow;
+
+    #[test]
+    fn lazy_connections_snapshot_borrows_and_parses_on_demand() {
+        let raw = br#"{
+            "memory": 42000000,
+            "connections": [
+                {
+                    "id": "conn-1",
+                    "metadata": {
+                        "network": "tcp",
+                        "sourceIP": "127.0.0.1",
+                        "destinationIP": "1.1.1.1",
+                        "host": "example.com",
+                        "sniffHost": "api.example.com",
+                        "process": "Chrome",
+                        "processPath": "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+                    },
+                    "upload": 1200,
+                    "download": 9800,
+                    "chains": ["HK-01", "Proxy"],
+                    "rule": "DomainSuffix",
+                    "rulePayload": "example.com"
+                },
+                {
+                    "id": "conn-\"escaped\"",
+                    "metadata": null,
+                    "upload": 10,
+                    "download": 20,
+                    "chains": null,
+                    "rule": "Match",
+                    "rulePayload": "line\\nval"
+                }
+            ]
+        }"#;
+
+        let snap: ConnectionsSnapshot<'_> = serde_json::from_slice(raw).expect("valid snapshot");
+        assert_eq!(snap.memory, Some(42_000_000));
+        let conns = snap.connections.expect("connections present");
+        assert_eq!(conns.len(), 2);
+
+        assert!(matches!(conns[0].id, Cow::Borrowed("conn-1")));
+        assert!(matches!(conns[0].rule, Cow::Borrowed("DomainSuffix")));
+        assert_eq!(conns[0].upload, 1200);
+        assert_eq!(conns[0].download, 9800);
+
+        let meta = conns[0].parse_metadata();
+        assert_eq!(meta.network, "tcp");
+        assert_eq!(meta.sniff_host, "api.example.com");
+        assert_eq!(meta.process, "Chrome");
+        assert_eq!(conns[0].parse_chains(), vec!["HK-01", "Proxy"]);
+
+        assert_eq!(conns[1].id.as_ref(), "conn-\"escaped\"");
+        assert_eq!(conns[1].parse_metadata().host, "");
+        assert!(conns[1].parse_chains().is_empty());
+        assert_eq!(conns[1].rule_payload.as_ref(), "line\\nval");
+    }
+
+    #[test]
+    fn handles_null_connections_array() {
+        let raw = br#"{"memory": 1024, "connections": null}"#;
+        let snap: ConnectionsSnapshot<'_> = serde_json::from_slice(raw).expect("valid snapshot");
+        assert_eq!(snap.memory, Some(1024));
+        assert!(snap.connections.is_none());
+    }
 }

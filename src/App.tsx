@@ -108,7 +108,7 @@ export function App() {
   });
 
   // Only keep the Tauri realtime wave IPC channel alive while the window is visible;
-  // hiding the window unsubscribes immediately so WebKit drops to 0% CPU and Rust switches to 15s headless flush.
+  // hiding the window unsubscribes immediately so WebKit drops to 0% CPU and Rust switches to 60s headless flush.
   createEffect(() => {
     if (!windowVisible()) return;
 
