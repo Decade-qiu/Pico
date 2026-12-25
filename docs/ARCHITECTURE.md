@@ -14,7 +14,7 @@ flowchart LR
 
   subgraph RustCore["Rust Engine (src-tauri)"]
     Engine["Collector Engine\nDelta calibration · App/Process resolution"]
-    Ring1s["SecondRingBuffer\nIn-memory 120s per-second ring"]
+    Ring1s["SecondRingBuffer\nIn-memory 360s per-second ring"]
     LiveStore["LiveRuntimeStore\nActive conns + closed ring"]
     Acc["MinuteAccumulator\nIn-memory minute pre-aggregation"]
     ProxyCtrl["Mihomo REST & Profiles\nProxy switch · Delay tests · Dual-track subs"]
@@ -36,7 +36,7 @@ flowchart LR
   Engine --> Acc
   Engine -->|"First sight of .app"| IconWorker
   Acc -->|"Adaptive batch flush + retry"| DB
-  Ring1s -->|"Live <= 120s (covered)"| Overview
+  Ring1s -->|"Live <= 300s (covered)"| Overview
   DB -->|"Sync flush + DEFERRED snapshot"| Overview
   LiveStore -->|"On-demand Tauri Channels"| Conns
   ProxyCtrl -->|"On-demand IPC"| Proxies
@@ -50,15 +50,15 @@ flowchart LR
 ### 2.1 Incremental Collection & Calibration (`collector/engine.rs`)
 - **Baseline re-alignment**: The first frame after connecting or resuming from pause establishes `last_up` / `last_down` baselines without recording deltas, preventing artificial spikes on cold start or resume.
 - **Zero-copy fast path vs. transactional slow path**: WebSocket frames borrow strings (`Cow<'a, str>`) and keep `metadata` / `chains` as lazy `serde_json::value::RawValue` slices. Existing connections execute pure integer delta subtraction with zero sub-object JSON parsing, zero string clones, generational liveness tracking (`frame_gen`), and shared `Arc<SecondMeta>`. Only newly observed connections resolve dimensions through `DictCache` inside a single per-frame `LazyDictTx` (`BEGIN IMMEDIATE`), staging new connection state until `COMMIT` succeeds so a rollback never leaks orphan IDs into `tracked_map` or `MinuteAccumulator`.
-- **Connection deduplication & lossless flush retry**: Each connection ID increments `conn_count` exactly once on first sight; subsequent ticks across minutes accumulate byte deltas only. Failed SQLite flushes (e.g., transient lock contention during `VACUUM`) merge buckets back into `MinuteAccumulator` via `merge_back` and retry cleanly without dropping data.
+- **Connection deduplication & lossless flush retry**: Each connection ID increments `conn_count` exactly once on first sight; subsequent ticks across minutes accumulate byte deltas only. All SQLite write transactions (`LazyDictTx`, `flush_minute_buckets`, and `run_periodic_rollup_and_gc`) use `BEGIN IMMEDIATE` so concurrent lock contention honors `busy_timeout = 3000ms` cleanly. Any failed SQLite flush (e.g., during a long `VACUUM`) merges buckets back into `MinuteAccumulator` via `merge_back` and retries cleanly on the next tick without dropping data.
 
 ### 2.2 Hot/Cold Hybrid Query Engine (`collector/second_ring.rs` + `db/query.rs`)
-To deliver both **1-second live precision (`1m`)** and **fast 30-day analytics**:
-- **Ultra-hot path (live `<= 120s` covered by RAM, e.g. `1m` preset)**:
-  - Each 1s frame pushes non-zero deltas referencing a shared `Arc<SecondMeta>` into `SecondRingBuffer` (120-frame cap, tens of KB in RAM).
-  - Queries route to `SecondRingBuffer` only when `covers_range(start_ts, end_ts, now_ts)` confirms the window is live and fully covered in memory; historical short zoom slices (`<= 120s`) and cold-start partial windows automatically fall back to SQLite `stats_minute`.
+To deliver both **1-second live precision (`1m`, `5m`)** and **fast 30-day analytics**:
+- **Ultra-hot path (live `<= 300s` covered by RAM, e.g. `1m` / `5m` presets)**:
+  - Each 1s frame pushes non-zero deltas referencing a shared `Arc<SecondMeta>` into `SecondRingBuffer` (360-frame cap, keeping a 60s cushion for `5m`).
+  - Queries route to `SecondRingBuffer` only when `covers_range(start_ts, end_ts, now_ts)` confirms the window is live and fully covered in memory; historical short zoom slices (`<= 300s`) and cold-start partial windows automatically fall back to SQLite `stats_minute`.
   - In-memory queries execute with zero SQLite locking while supporting the exact same 3-way traffic scope and full cross-filtering (apps, processes, domains, proxies, rules).
-- **Warm/cold path (`span > 120s` or historical/uncovered slices)**:
+- **Warm/cold path (`span > 300s` or historical/uncovered slices)**:
   - Before opening a read snapshot, foreground commands (`get_overview_snapshot`, `get_domain_children`, `get_app_processes`) synchronously await collector WAL flush confirmation (`request_flush_and_wait`, bounded at `500ms`, skipped in `0ms` when no in-memory buckets are pending) so window reveals and manual refreshes never miss recently buffered traffic.
   - Each query runs inside a single read-only `TransactionBehavior::Deferred` SQLite transaction so KPIs, series, and all four leaderboards reflect a consistent snapshot.
   - Queries stitch rolled-up `stats_hour` / `stats_day` tables with unrolled `stats_minute` live tails using `UNION ALL` keyed on `meta_kv` watermarks (`last_hourly_rollup_ts`, `last_daily_rollup_ts`), aligning start boundaries down to the active tier's bucket floor and using strict half-open `< end_ts` upper bounds (with DST-aware local calendar day bucketing for `86400s` series).
@@ -71,10 +71,10 @@ To deliver both **1-second live precision (`1m`)** and **fast 30-day analytics**
 
 ### 2.4 Hide-on-Close & Zero-Render Background Mode (`macos/window.rs` + `macos/tray.rs` + `App.tsx`)
 - **Instant flicker-free reopen**: Closing the main window (`⌘W`) intercepts `WindowEvent::CloseRequested`, hides the window instead of destroying the WebView, and emits `pico://window-visible(false)`. Reopening from the menu bar or Dock is instant (`< 16ms`) with no blank flash.
-- **Complete background suspension**: When hidden, the frontend immediately unsubscribes both `subscribeRealtimeWave` and `subscribeConnectionsView` Tauri channels and halts overview refresh intervals. Once subscriber maps are empty, the Rust engine stops all IPC pushes, skips building `active_conns` snapshots until requested (`conn_snapshot_notify`), and relaxes SQLite WAL flushes from `1–5s` to minute-aligned `60s` batching (flushing immediately on window reveal, pause, foreground SQLite queries, or shutdown), dropping WebKit background CPU to ~`0%`.
+- **Complete background suspension**: When hidden, the frontend immediately unsubscribes both `subscribeRealtimeWave` and `subscribeConnectionsView` Tauri channels and halts overview refresh intervals. Once subscriber maps are empty, the Rust engine stops all IPC pushes, skips building `active_conns` snapshots until requested (`conn_snapshot_notify`), and relaxes SQLite WAL flushes from `1–5s` to `30s` batching (flushing immediately on window reveal, pause, foreground SQLite queries, or shutdown), dropping WebKit background CPU to ~`0%`.
 - **Diff-cached menu bar presentation**: Native macOS `NSMenuItem` labels are diff-cached (`TrayRenderCache`) and refreshed every `3s`, while optional live status bar speed uses a dedicated `1Hz` title-only fast path (`refresh_tray_title_only`) that switches between `↓` download, `↑` upload-only, and idle `0 KB/s` formatting without unnecessary AppKit redraws.
 - **Cold-start & silent launch**: Initial window creation starts hidden and reveals on the first SolidJS paint (`requestAnimationFrame`, with a 450ms Rust fallback). `--silent` login autostart skips window creation until the user opens Pico manually.
-- **Graceful shutdown**: Quitting from the tray signals `shutdown_tx` and waits up to 1s for the collector to flush all in-memory buckets before exiting.
+- **Graceful shutdown**: Quitting from the tray signals `shutdown_tx` and waits up to 2s for the collector to flush all in-memory buckets before exiting.
 
 ### 2.5 On-Demand Proxy Control & Dual-Track Subscriptions (`mihomo/client.rs` + `discovery/profiles.rs`)
 - **Zero background polling**: Policy groups, node latencies, and subscription metadata are fetched strictly on demand (page mount, Hide-on-Close window reopen while on the Proxies view, or manual refresh) with request sequencing to discard stale in-flight responses.

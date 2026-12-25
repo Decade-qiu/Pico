@@ -57,6 +57,7 @@ Target hostname resolution uses the priority order: `metadata.sniffHost` → `me
 - In Policy Group mode (`entry_group`), a group only displays a `DIRECT` or `REJECT` badge when every routed connection inside that group shares the same traffic type; mixed groups (routing to both Direct and Proxy exits) omit the badge.
 
 ### 3.4 Time-Range Boundaries & Sampling Characteristics
+- All Overview time presets (`1m`, `5m`, `1h`, `24h`, `7d`, `30d`) are rolling lookback windows. `1m` and `5m` serve true 1-second resolution from the in-memory `SecondRingBuffer` (360-frame capacity) once covered, and seamlessly fall back to SQLite `stats_minute` during cold start or historical zooms.
 - SQLite queries evaluate half-open intervals `[aligned_start, end_ts)`: the lower bound aligns down to the active tier's bucket floor (minute, hour, or local midnight) so partial leading buckets are never dropped, while `< end_ts` prevents exact boundary timestamps from pulling in the next bucket.
 - Because Mihomo's `/connections` WebSocket pushes 1Hz snapshots of currently live connections, ultra-short connections (`< 1s`) and the final `< 1s` tail before close are inherently unobserved by the API; Pico guarantees zero double-counting via baseline calibration on connect/resume and strictly monotonic per-connection deltas.
 
@@ -67,3 +68,8 @@ Target hostname resolution uses the priority order: `metadata.sniffHost` → `me
 Because Clash system proxy often exports `HTTP_PROXY` pointing to `127.0.0.1:7890`, all internal HTTP clients querying the local Mihomo External Controller explicitly enforce `.no_proxy()` so discovery, version checks, proxy queries/switching, delay probes, provider updates, and connection close requests always connect directly to loopback.
 
 For read-only Clash Verge Rev remote profile quota checks (`refresh_profile_userinfo`), Pico inspects only the remote `subscription-userinfo` HTTP response header (trying direct/local-proxy fallback and dropping the body immediately), caches fresher values in memory while Pico runs, and never modifies Clash Verge's `profiles.yaml` or overwrites Mihomo's `/configs`.
+
+### 3.7 App Attribution & `System / Unknown` (`find-process-mode`)
+When Mihomo omits both `metadata.process` and `metadata.processPath` on a connection, Pico records it under `System / Unknown`. Two common causes explain most `System / Unknown` traffic:
+- **Mihomo `find-process-mode: strict` + rule ordering**: In Mihomo's default `strict` mode, OS process lookup runs lazily only when rule evaluation reaches a `PROCESS-NAME` / `PROCESS-PATH` rule. Any connection that matches an earlier domain or IP rule short-circuits before process lookup, so Mihomo reports empty `process` / `processPath` even for browser traffic. Set `find-process-mode: always` in your Mihomo / Clash Verge Rev config (or place custom domain rules after process rules) for complete per-app attribution.
+- **Mihomo internal connections (`type: Inner`)**: Core-initiated connections such as upstream DoH/DNS probes have no external client socket (`sourceIP: ""`, `sourcePort: "0"`), so no external application process exists to report.

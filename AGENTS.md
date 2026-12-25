@@ -11,7 +11,7 @@ Guide for AI agents and contributors developing, verifying, and shipping **Pico*
 
 ```text
 src-tauri/src/
-├── collector/   # Mihomo WS engine, app/icon resolver, 120s second ring, closed-conn ring
+├── collector/   # Mihomo WS engine, app/icon resolver, 360s second ring, closed-conn ring
 ├── db/          # SQLite schema migrations, DictCache, batch writer, rollup/GC, queries
 ├── discovery/   # Local Clash/Mihomo config & port auto-discovery, read-only Clash Verge profiles
 ├── ipc/         # Tauri invoke commands and realtime stream channels
