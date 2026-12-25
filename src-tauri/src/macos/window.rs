@@ -13,19 +13,17 @@ pub fn show_or_create_main_window(app: &AppHandle) -> Result<(), String> {
         return Ok(());
     }
 
-    let mut builder = WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
+    let builder = WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
         .title("Pico")
         .inner_size(1060.0, 720.0)
         .min_inner_size(880.0, 580.0)
         .visible(false);
 
     #[cfg(target_os = "macos")]
-    {
-        builder = builder
-            .transparent(true)
-            .title_bar_style(tauri::TitleBarStyle::Overlay)
-            .hidden_title(true);
-    }
+    let builder = builder
+        .transparent(true)
+        .title_bar_style(tauri::TitleBarStyle::Overlay)
+        .hidden_title(true);
 
     let window = builder.build().map_err(|e| e.to_string())?;
 
