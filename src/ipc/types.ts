@@ -2,8 +2,9 @@ export type DomainMode = "root" | "full";
 export type ProxyMode = "exit" | "group";
 export type DimensionKind = "app" | "domain" | "proxy" | "rule";
 export type TrafficScope = "all" | "proxy" | "direct";
-export type NavPage = "overview" | "connections" | "settings";
+export type NavPage = "overview" | "connections" | "proxies" | "settings";
 export type SettingsTab = "connection" | "general" | "storage";
+export type ProxySortMode = "default" | "delay_asc" | "name_asc";
 
 export interface TrafficFilter {
   startTs: number;
@@ -140,4 +141,43 @@ export interface AppSettings {
   retentionHourDays: number;
   language: "zh" | "en";
   overviewRefreshSec: number;
+  delayTestUrl: string;
+  delayTestTimeoutMs: number;
+  hideUnavailableNodes: boolean;
+  proxySortMode: ProxySortMode;
+}
+
+export interface ProxyNodeDto {
+  name: string;
+  nodeType: string;
+  now?: string;
+  all: string[];
+  udp: boolean;
+  delay?: number;
+}
+
+export interface SubscriptionInfoDto {
+  upload: number;
+  download: number;
+  total: number;
+  expire?: number;
+}
+
+export interface SubscriptionCardDto {
+  id: string;
+  name: string;
+  source: "mihomo_provider" | "clash_verge_profile" | string;
+  isActive: boolean;
+  canNativeUpdate: boolean;
+  updatedAt?: number;
+  nodeCount?: number;
+  subscriptionInfo?: SubscriptionInfoDto;
+}
+
+export interface ProxiesSnapshotDto {
+  mode: string;
+  groups: ProxyNodeDto[];
+  nodes: Record<string, ProxyNodeDto>;
+  subscriptions: SubscriptionCardDto[];
+  clientAppDetected?: string;
 }

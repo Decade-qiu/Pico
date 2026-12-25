@@ -1,12 +1,22 @@
-use crate::config::{persist_settings, AppSettings};
+use crate::config::{default_delay_test_url, persist_settings, AppSettings};
 use crate::db::query::{
     query_app_processes, query_domain_children, query_overview_snapshot, query_storage_stats,
     OverviewSnapshot, RankItem, StorageStats, TrafficFilter,
 };
 use crate::db::{open_reader_connection, open_writer_connection};
+use crate::discovery::profiles::{
+    detect_clash_client_app, fetch_subscription_userinfo, launch_clash_client,
+    read_clash_verge_remote_profiles,
+};
 use crate::discovery::{discover_local_backends, DiscoveredBackend};
 use crate::macos::tray::refresh_tray_presentation;
-use crate::state::AppState;
+use crate::mihomo::models::{
+    ProxiesSnapshotDto, ProxyNodeDto, RawProvidersResp, RawProxiesResp, SubscriptionCardDto,
+    SubscriptionInfoDto,
+};
+use crate::state::{AppState, LiveProfileQuota};
+use chrono::DateTime;
+use std::collections::HashMap;
 use std::fs;
 use std::process::Command;
 use std::sync::atomic::Ordering;
@@ -264,6 +274,12 @@ pub fn save_settings(
         0 | 1 | 3 | 5 | 15 => settings.overview_refresh_sec,
         v => v.clamp(1, 60),
     };
+    settings.delay_test_url = validate_and_normalize_delay_url(&settings.delay_test_url)?;
+    settings.delay_test_timeout_ms = settings.delay_test_timeout_ms.clamp(1000, 15000);
+    settings.proxy_sort_mode = match settings.proxy_sort_mode.as_str() {
+        "delay_asc" | "name_asc" => settings.proxy_sort_mode,
+        _ => "default".to_string(),
+    };
 
     persist_settings(&state.app_data_dir, &settings)?;
     {
@@ -272,14 +288,393 @@ pub fn save_settings(
     }
     let _ = state.settings_tx.send(settings.clone());
 
-    if settings.auto_start {
-        if let Err(e) = app_handle.autolaunch().enable() {
-            eprintln!("[pico] failed to enable autolaunch: {e}");
+    // Never mutate OS login items / LaunchAgents from debug or isolated dev instances,
+    // otherwise `target/debug/pico` creates a duplicate login item alongside `/Applications/Pico.app`.
+    let is_isolated_dev = cfg!(debug_assertions) || std::env::var_os("PICO_DATA_DIR").is_some();
+    if !is_isolated_dev {
+        if settings.auto_start {
+            if let Err(e) = app_handle.autolaunch().enable() {
+                eprintln!("[pico] failed to enable autolaunch: {e}");
+            }
+        } else if let Err(e) = app_handle.autolaunch().disable() {
+            eprintln!("[pico] failed to disable autolaunch: {e}");
         }
-    } else if let Err(e) = app_handle.autolaunch().disable() {
-        eprintln!("[pico] failed to disable autolaunch: {e}");
     }
 
     refresh_tray_presentation(&app_handle, &state);
     Ok(settings)
+}
+
+fn validate_and_normalize_delay_url(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(default_delay_test_url());
+    }
+    let parsed = Url::parse(trimmed).map_err(|e| format!("无效的测速 URL: {e}"))?;
+    match parsed.scheme() {
+        "http" | "https" if parsed.host_str().is_some() => Ok(trimmed.to_string()),
+        _ => Err("测速 URL 必须为有效的 http:// 或 https:// 地址".to_string()),
+    }
+}
+
+fn normalize_proxy_mode(raw: &str) -> Option<&'static str> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "rule" => Some("rule"),
+        "global" => Some("global"),
+        "direct" => Some("direct"),
+        _ => None,
+    }
+}
+
+fn format_display_mode(mode: &str) -> String {
+    match mode {
+        "global" => "Global".to_string(),
+        "direct" => "Direct".to_string(),
+        _ => "Rule".to_string(),
+    }
+}
+
+fn is_policy_group_type(node_type: &str, has_members: bool) -> bool {
+    if has_members {
+        return true;
+    }
+    matches!(
+        node_type.to_ascii_lowercase().as_str(),
+        "selector" | "urltest" | "fallback" | "loadbalance" | "relay"
+    )
+}
+
+fn build_proxies_and_groups(
+    raw: RawProxiesResp,
+    mode: &str,
+) -> (Vec<ProxyNodeDto>, HashMap<String, ProxyNodeDto>) {
+    let global_order: HashMap<String, usize> = raw
+        .proxies
+        .get("GLOBAL")
+        .and_then(|g| g.all.as_ref())
+        .map(|list| {
+            list.iter()
+                .enumerate()
+                .map(|(i, name)| (name.clone(), i))
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let mut nodes: HashMap<String, ProxyNodeDto> = HashMap::with_capacity(raw.proxies.len());
+    let mut group_names: Vec<String> = Vec::new();
+    let mut global_group: Option<ProxyNodeDto> = None;
+
+    for (key, entry) in raw.proxies {
+        let name = if entry.name.trim().is_empty() {
+            key.clone()
+        } else {
+            entry.name
+        };
+        let all = entry.all.unwrap_or_default();
+        let delay = entry
+            .history
+            .as_ref()
+            .and_then(|h| h.last())
+            .map(|h| h.delay)
+            .filter(|&d| d > 0);
+        let is_hidden = entry.hidden.unwrap_or(false);
+        let is_group = is_policy_group_type(&entry.node_type, !all.is_empty());
+
+        let dto = ProxyNodeDto {
+            name: name.clone(),
+            node_type: entry.node_type,
+            now: entry.now,
+            all,
+            udp: entry.udp.unwrap_or(false),
+            delay,
+        };
+
+        if key == "GLOBAL" {
+            if is_group {
+                global_group = Some(dto.clone());
+            }
+        } else if is_group && !is_hidden {
+            group_names.push(key.clone());
+        }
+
+        nodes.insert(key, dto);
+    }
+
+    group_names.sort_by(|a, b| {
+        let rank_a = global_order.get(a).copied().unwrap_or(usize::MAX);
+        let rank_b = global_order.get(b).copied().unwrap_or(usize::MAX);
+        rank_a.cmp(&rank_b).then_with(|| a.cmp(b))
+    });
+
+    let mut groups: Vec<ProxyNodeDto> = Vec::with_capacity(group_names.len() + 1);
+    if mode == "global" {
+        if let Some(g) = global_group {
+            groups.push(g);
+        }
+    }
+    for name in group_names {
+        if let Some(dto) = nodes.get(&name) {
+            groups.push(dto.clone());
+        }
+    }
+
+    (groups, nodes)
+}
+
+fn build_provider_subscriptions(raw: RawProvidersResp) -> Vec<SubscriptionCardDto> {
+    let mut cards: Vec<SubscriptionCardDto> = raw
+        .providers
+        .into_iter()
+        .filter(|(_, p)| p.vehicle_type.eq_ignore_ascii_case("http"))
+        .map(|(key, p)| {
+            let id = if p.name.trim().is_empty() {
+                key
+            } else {
+                p.name
+            };
+            let updated_at = p
+                .updated_at
+                .as_deref()
+                .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
+                .map(|dt| dt.timestamp())
+                .filter(|&ts| ts > 0);
+            let node_count = p.proxies.as_ref().map(|v| v.len() as u32);
+            let subscription_info = p.subscription_info.and_then(|info| {
+                let expire = (info.expire > 0).then_some(info.expire);
+                if info.total == 0 && info.upload == 0 && info.download == 0 && expire.is_none() {
+                    None
+                } else {
+                    Some(SubscriptionInfoDto {
+                        upload: info.upload,
+                        download: info.download,
+                        total: info.total,
+                        expire,
+                    })
+                }
+            });
+
+            SubscriptionCardDto {
+                id: id.clone(),
+                name: id,
+                source: "mihomo_provider".to_string(),
+                is_active: true,
+                can_native_update: true,
+                updated_at,
+                node_count,
+                subscription_info,
+            }
+        })
+        .collect();
+
+    cards.sort_by(|a, b| a.name.cmp(&b.name));
+    cards
+}
+
+async fn fetch_proxies_snapshot_inner(
+    app_handle: &AppHandle,
+    state: &Arc<AppState>,
+) -> Result<ProxiesSnapshotDto, String> {
+    let (url, secret) = {
+        let cfg = state.settings.read();
+        (cfg.controller_url.clone(), cfg.secret.clone())
+    };
+
+    let (configs_res, proxies_res, providers_res, local_meta_res) = tokio::join!(
+        state.rest_client.fetch_configs(&url, &secret),
+        state.rest_client.fetch_proxies(&url, &secret),
+        state.rest_client.fetch_proxy_providers(&url, &secret),
+        tokio::task::spawn_blocking(|| {
+            (
+                read_clash_verge_remote_profiles(),
+                detect_clash_client_app(),
+            )
+        })
+    );
+
+    let raw_proxies = proxies_res?;
+    let mode = configs_res
+        .ok()
+        .and_then(|c| normalize_proxy_mode(&c.mode))
+        .unwrap_or("rule")
+        .to_string();
+
+    // Sync detected mode back to live state and native tray
+    let display_mode = format_display_mode(&mode);
+    *state.backend_mode.write() = display_mode.clone();
+    {
+        let mut rt = state.runtime.write();
+        rt.latest_tick.backend_mode = display_mode;
+    }
+    refresh_tray_presentation(app_handle, state);
+
+    let (groups, nodes) = build_proxies_and_groups(raw_proxies, &mode);
+    let (verge_profiles, client_app_detected) = local_meta_res.unwrap_or_default();
+
+    let native_subs = providers_res
+        .map(build_provider_subscriptions)
+        .unwrap_or_default();
+
+    let subscriptions = if !native_subs.is_empty() {
+        native_subs
+    } else {
+        let mut live_quotas = state.live_profile_quotas.write();
+        verge_profiles
+            .into_iter()
+            .map(|p| {
+                let mut card = p.card;
+                if let Some(live) = live_quotas.get(&card.id) {
+                    let profile_is_newer = card.updated_at.is_some_and(|ts| ts > live.fetched_at);
+                    if profile_is_newer {
+                        live_quotas.remove(&card.id);
+                    } else {
+                        card.subscription_info = Some(live.info.clone());
+                    }
+                }
+                card
+            })
+            .collect()
+    };
+
+    Ok(ProxiesSnapshotDto {
+        mode,
+        groups,
+        nodes,
+        subscriptions,
+        client_app_detected,
+    })
+}
+
+#[tauri::command]
+pub async fn get_proxies_snapshot(
+    app_handle: AppHandle,
+    state: State<'_, Arc<AppState>>,
+) -> Result<ProxiesSnapshotDto, String> {
+    fetch_proxies_snapshot_inner(&app_handle, state.inner()).await
+}
+
+#[tauri::command]
+pub async fn select_proxy_node(
+    state: State<'_, Arc<AppState>>,
+    group: String,
+    node: String,
+) -> Result<(), String> {
+    let (url, secret) = {
+        let cfg = state.settings.read();
+        (cfg.controller_url.clone(), cfg.secret.clone())
+    };
+    state
+        .rest_client
+        .select_proxy(&url, &secret, &group, &node)
+        .await
+}
+
+#[tauri::command]
+pub async fn test_proxy_delay(
+    state: State<'_, Arc<AppState>>,
+    node: String,
+) -> Result<Option<u32>, String> {
+    let (url, secret, test_url, timeout_ms) = {
+        let cfg = state.settings.read();
+        (
+            cfg.controller_url.clone(),
+            cfg.secret.clone(),
+            cfg.delay_test_url.clone(),
+            cfg.delay_test_timeout_ms.clamp(1000, 15000),
+        )
+    };
+    state
+        .rest_client
+        .test_proxy_delay(&url, &secret, &node, &test_url, timeout_ms)
+        .await
+}
+
+#[tauri::command]
+pub async fn test_group_delay(
+    state: State<'_, Arc<AppState>>,
+    group: String,
+) -> Result<HashMap<String, u32>, String> {
+    let (url, secret, test_url, timeout_ms) = {
+        let cfg = state.settings.read();
+        (
+            cfg.controller_url.clone(),
+            cfg.secret.clone(),
+            cfg.delay_test_url.clone(),
+            cfg.delay_test_timeout_ms.clamp(1000, 15000),
+        )
+    };
+    state
+        .rest_client
+        .test_group_delay(&url, &secret, &group, &test_url, timeout_ms)
+        .await
+}
+
+#[tauri::command]
+pub async fn update_proxy_provider(
+    app_handle: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    name: String,
+) -> Result<ProxiesSnapshotDto, String> {
+    let (url, secret) = {
+        let cfg = state.settings.read();
+        (cfg.controller_url.clone(), cfg.secret.clone())
+    };
+    state
+        .rest_client
+        .update_proxy_provider(&url, &secret, &name)
+        .await?;
+    fetch_proxies_snapshot_inner(&app_handle, state.inner()).await
+}
+
+#[tauri::command]
+pub async fn refresh_profile_userinfo(
+    state: State<'_, Arc<AppState>>,
+    profile_id: String,
+) -> Result<Option<SubscriptionInfoDto>, String> {
+    let profiles = tokio::task::spawn_blocking(read_clash_verge_remote_profiles)
+        .await
+        .map_err(|e| e.to_string())?;
+    let target = profiles
+        .into_iter()
+        .find(|p| p.card.id == profile_id)
+        .ok_or_else(|| "未找到对应的本地订阅配置".to_string())?;
+    if target.url.trim().is_empty() {
+        return Err("该订阅配置缺少远程链接".to_string());
+    }
+
+    let (controller_url, secret) = {
+        let cfg = state.settings.read();
+        (cfg.controller_url.clone(), cfg.secret.clone())
+    };
+    let local_proxy_port = state
+        .rest_client
+        .fetch_configs(&controller_url, &secret)
+        .await
+        .ok()
+        .and_then(|c| {
+            if c.mixed_port > 0 {
+                Some(c.mixed_port)
+            } else if c.port > 0 {
+                Some(c.port)
+            } else {
+                None
+            }
+        });
+
+    let result =
+        fetch_subscription_userinfo(&target.url, target.prefer_proxy, local_proxy_port).await?;
+    if let Some(ref info) = result {
+        state.live_profile_quotas.write().insert(
+            profile_id,
+            LiveProfileQuota {
+                info: info.clone(),
+                fetched_at: chrono::Utc::now().timestamp(),
+            },
+        );
+    }
+    Ok(result)
+}
+
+#[tauri::command]
+pub fn open_clash_client(client_name: String) -> Result<(), String> {
+    launch_clash_client(&client_name)
 }

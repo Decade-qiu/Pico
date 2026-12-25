@@ -22,6 +22,14 @@ pub struct AppSettings {
     pub language: String,
     #[serde(default = "default_overview_refresh_sec")]
     pub overview_refresh_sec: u32,
+    #[serde(default = "default_delay_test_url")]
+    pub delay_test_url: String,
+    #[serde(default = "default_delay_test_timeout_ms")]
+    pub delay_test_timeout_ms: u32,
+    #[serde(default)]
+    pub hide_unavailable_nodes: bool,
+    #[serde(default = "default_proxy_sort_mode")]
+    pub proxy_sort_mode: String,
 }
 
 fn default_minute_days() -> u32 {
@@ -40,6 +48,18 @@ fn default_overview_refresh_sec() -> u32 {
     1
 }
 
+pub fn default_delay_test_url() -> String {
+    "http://www.gstatic.com/generate_204".to_string()
+}
+
+fn default_delay_test_timeout_ms() -> u32 {
+    5000
+}
+
+fn default_proxy_sort_mode() -> String {
+    "default".to_string()
+}
+
 impl Default for AppSettings {
     fn default() -> Self {
         Self {
@@ -52,6 +72,10 @@ impl Default for AppSettings {
             retention_hour_days: 90,
             language: default_language(),
             overview_refresh_sec: default_overview_refresh_sec(),
+            delay_test_url: default_delay_test_url(),
+            delay_test_timeout_ms: default_delay_test_timeout_ms(),
+            hide_unavailable_nodes: false,
+            proxy_sort_mode: default_proxy_sort_mode(),
         }
     }
 }

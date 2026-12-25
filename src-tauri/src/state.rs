@@ -2,6 +2,7 @@ use crate::collector::closed_ring::{ClosedRingBuffer, ConnViewQuery, LiveConnIte
 use crate::collector::second_ring::SecondRingBuffer;
 use crate::config::AppSettings;
 use crate::mihomo::client::MihomoRestClient;
+use crate::mihomo::models::SubscriptionInfoDto;
 use parking_lot::RwLock;
 use rustc_hash::FxHashMap;
 use serde::Serialize;
@@ -68,9 +69,16 @@ pub struct TrayHandles {
     pub direct_item: tauri::menu::MenuItem<tauri::Wry>,
     pub top_apps_item: tauri::menu::MenuItem<tauri::Wry>,
     pub open_item: tauri::menu::MenuItem<tauri::Wry>,
+    pub proxies_item: tauri::menu::MenuItem<tauri::Wry>,
     pub pause_item: tauri::menu::MenuItem<tauri::Wry>,
     pub restart_item: tauri::menu::MenuItem<tauri::Wry>,
     pub quit_item: tauri::menu::MenuItem<tauri::Wry>,
+}
+
+#[derive(Debug, Clone)]
+pub struct LiveProfileQuota {
+    pub info: SubscriptionInfoDto,
+    pub fetched_at: i64,
 }
 
 pub struct AppState {
@@ -80,6 +88,8 @@ pub struct AppState {
     pub settings: RwLock<AppSettings>,
     pub settings_tx: watch::Sender<AppSettings>,
     pub rest_client: MihomoRestClient,
+    pub backend_mode: RwLock<String>,
+    pub live_profile_quotas: RwLock<FxHashMap<String, LiveProfileQuota>>,
     pub runtime: RwLock<LiveRuntimeStore>,
     pub wave_subs: RwLock<FxHashMap<u64, Channel<RealtimeWaveTick>>>,
     pub conn_subs: RwLock<FxHashMap<u64, ConnViewSub>>,
@@ -107,6 +117,8 @@ impl AppState {
             settings: RwLock::new(initial_settings),
             settings_tx,
             rest_client: MihomoRestClient::new(),
+            backend_mode: RwLock::new("Rule".to_string()),
+            live_profile_quotas: RwLock::new(FxHashMap::default()),
             runtime: RwLock::new(LiveRuntimeStore::default()),
             wave_subs: RwLock::new(FxHashMap::default()),
             conn_subs: RwLock::new(FxHashMap::default()),

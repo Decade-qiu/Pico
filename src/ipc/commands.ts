@@ -4,9 +4,11 @@ import type {
   DiscoveredBackend,
   DomainMode,
   OverviewSnapshot,
+  ProxiesSnapshotDto,
   ProxyMode,
   RankItem,
   StorageStats,
+  SubscriptionInfoDto,
   TrafficFilter,
 } from "./types";
 
@@ -123,6 +125,10 @@ export async function getSettings(): Promise<AppSettings> {
       retentionHourDays: 90,
       language: "zh",
       overviewRefreshSec: 1,
+      delayTestUrl: "http://www.gstatic.com/generate_204",
+      delayTestTimeoutMs: 5000,
+      hideUnavailableNodes: false,
+      proxySortMode: "default",
     };
   }
   return invoke<AppSettings>("get_settings");
@@ -131,4 +137,48 @@ export async function getSettings(): Promise<AppSettings> {
 export async function saveSettings(settings: AppSettings): Promise<AppSettings> {
   if (!isTauri()) return settings;
   return invoke<AppSettings>("save_settings", { settings });
+}
+
+export async function getProxiesSnapshot(): Promise<ProxiesSnapshotDto> {
+  if (!isTauri()) {
+    return {
+      mode: "rule",
+      groups: [],
+      nodes: {},
+      subscriptions: [],
+    };
+  }
+  return invoke<ProxiesSnapshotDto>("get_proxies_snapshot");
+}
+
+export async function selectProxyNode(group: string, node: string): Promise<void> {
+  if (!isTauri()) return;
+  return invoke<void>("select_proxy_node", { group, node });
+}
+
+export async function testProxyDelay(node: string): Promise<number | null> {
+  if (!isTauri()) return null;
+  return invoke<number | null>("test_proxy_delay", { node });
+}
+
+export async function testGroupDelay(group: string): Promise<Record<string, number>> {
+  if (!isTauri()) return {};
+  return invoke<Record<string, number>>("test_group_delay", { group });
+}
+
+export async function updateProxyProvider(name: string): Promise<ProxiesSnapshotDto> {
+  if (!isTauri()) return getProxiesSnapshot();
+  return invoke<ProxiesSnapshotDto>("update_proxy_provider", { name });
+}
+
+export async function refreshProfileUserinfo(
+  profileId: string
+): Promise<SubscriptionInfoDto | null> {
+  if (!isTauri()) return null;
+  return invoke<SubscriptionInfoDto | null>("refresh_profile_userinfo", { profileId });
+}
+
+export async function openClashClient(clientName: string): Promise<void> {
+  if (!isTauri()) return;
+  return invoke<void>("open_clash_client", { clientName });
 }

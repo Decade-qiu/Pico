@@ -5,6 +5,7 @@ import { VibrancySidebar } from "./components/layout/VibrancySidebar";
 import { subscribeRealtimeWave } from "./ipc/channels";
 import { ConnectionsPage } from "./pages/ConnectionsPage";
 import { OverviewPage } from "./pages/OverviewPage";
+import { ProxiesPage } from "./pages/ProxiesPage";
 import { SettingsPage } from "./pages/SettingsPage";
 import {
   activePage,
@@ -54,6 +55,7 @@ export function App() {
         if (
           ev.payload === "overview" ||
           ev.payload === "connections" ||
+          ev.payload === "proxies" ||
           ev.payload === "settings"
         ) {
           setActivePage(ev.payload);
@@ -84,6 +86,9 @@ export function App() {
       } else if (e.metaKey && e.key === "2") {
         e.preventDefault();
         setActivePage("connections");
+      } else if (e.metaKey && e.key === "3") {
+        e.preventDefault();
+        setActivePage("proxies");
       } else if (e.key === "Escape" && activePage() === "overview") {
         const tag = (e.target as HTMLElement | null)?.tagName;
         if (tag !== "INPUT" && tag !== "TEXTAREA") {
@@ -142,6 +147,9 @@ export function App() {
           </Match>
           <Match when={activePage() === "connections"}>
             <ConnectionsPage />
+          </Match>
+          <Match when={activePage() === "proxies"}>
+            <ProxiesPage />
           </Match>
           <Match when={activePage() === "settings"}>
             <SettingsPage />

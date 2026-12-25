@@ -36,6 +36,11 @@ import {
 import { formatBytes } from "../utils/format";
 
 const REFRESH_OPTIONS = [1, 3, 5, 15, 0] as const;
+const DELAY_TIMEOUT_OPTIONS = [3000, 5000, 8000] as const;
+const DELAY_URL_PRESETS = [
+  { label: "Google 204", url: "http://www.gstatic.com/generate_204" },
+  { label: "Cloudflare 204", url: "https://cp.cloudflare.com/generate_204" },
+] as const;
 
 const SETTINGS_TABS: { id: SettingsTab; labelKey: I18nKey }[] = [
   { id: "connection", labelKey: "settings.tab.connection" },
@@ -140,6 +145,19 @@ export function SettingsPage() {
       });
       setForm(updated);
       setAppSettings(updated);
+      flashToast(t("settings.saved"));
+    } catch (e) {
+      setSaveError(String(e));
+    }
+  };
+
+  const handleSaveDelayUrl = async () => {
+    setSaveError(null);
+    try {
+      const updated = await updateAppSettingsPatch({
+        delayTestUrl: form().delayTestUrl,
+      });
+      setForm(updated);
       flashToast(t("settings.saved"));
     } catch (e) {
       setSaveError(String(e));
@@ -634,6 +652,139 @@ export function SettingsPage() {
                 >
                   {t("settings.bgTip")}
                 </p>
+              </section>
+
+              {/* Proxies & Latency Test Settings */}
+              <section class="space-y-2">
+                <div
+                  class="px-1 text-[11px] font-semibold uppercase tracking-wider"
+                  style={{ color: "var(--label-tertiary)" }}
+                >
+                  {t("settings.section.proxies")}
+                </div>
+
+                <div class="macos-settings-group text-xs">
+                  {/* Delay Test URL */}
+                  <div class="macos-settings-row !items-start">
+                    <div class="min-w-0 pt-0.5">
+                      <div class="font-medium text-[13px]">
+                        {t("settings.delayTestUrl")}
+                      </div>
+                      <div
+                        class="mt-0.5 text-[11.5px]"
+                        style={{ color: "var(--label-secondary)" }}
+                      >
+                        {t("settings.delayTestUrlDesc")}
+                      </div>
+                    </div>
+                    <div class="w-80 shrink-0 space-y-1.5">
+                      <div class="flex items-center gap-2">
+                        <input
+                          type="text"
+                          value={form().delayTestUrl}
+                          onInput={(e) =>
+                            setForm({ ...form(), delayTestUrl: e.currentTarget.value })
+                          }
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter") {
+                              void handleSaveDelayUrl();
+                            }
+                          }}
+                          placeholder="http://www.gstatic.com/generate_204"
+                          class="macos-input flex-1 min-w-0 px-2.5 py-1.5 font-mono text-xs"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => void handleSaveDelayUrl()}
+                          class="px-2.5 py-1.5 rounded-lg font-medium cursor-pointer shrink-0 transition-colors"
+                          style={{
+                            background: "var(--accent-soft)",
+                            color: "var(--accent)",
+                          }}
+                        >
+                          {t("settings.save")}
+                        </button>
+                      </div>
+                      <div class="flex items-center gap-1.5 flex-wrap">
+                        <For each={DELAY_URL_PRESETS}>
+                          {(preset) => (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                void handleImmediatePatch({ delayTestUrl: preset.url })
+                              }
+                              class="px-2 py-0.5 rounded-md text-[10.5px] font-medium cursor-pointer transition-colors"
+                              style={{
+                                background:
+                                  form().delayTestUrl === preset.url
+                                    ? "var(--accent-soft)"
+                                    : "var(--surface-control)",
+                                color:
+                                  form().delayTestUrl === preset.url
+                                    ? "var(--accent)"
+                                    : "var(--label-secondary)",
+                              }}
+                            >
+                              {preset.label}
+                            </button>
+                          )}
+                        </For>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Delay Timeout */}
+                  <div class="macos-settings-row">
+                    <div class="min-w-0">
+                      <div class="font-medium text-[13px]">
+                        {t("settings.delayTimeout")}
+                      </div>
+                      <div
+                        class="mt-0.5 text-[11.5px]"
+                        style={{ color: "var(--label-secondary)" }}
+                      >
+                        {t("settings.delayTimeoutDesc")}
+                      </div>
+                    </div>
+                    <div class="macos-segmented shrink-0 tabular-nums">
+                      <For each={DELAY_TIMEOUT_OPTIONS}>
+                        {(ms) => (
+                          <button
+                            type="button"
+                            data-active={form().delayTestTimeoutMs === ms}
+                            onClick={() =>
+                              void handleImmediatePatch({ delayTestTimeoutMs: ms })
+                            }
+                            class="macos-segmented-btn"
+                          >
+                            {ms} ms
+                          </button>
+                        )}
+                      </For>
+                    </div>
+                  </div>
+                </div>
+
+                <Show when={saveError() || savedToast()}>
+                  <div class="flex items-center justify-end gap-3 px-1">
+                    <Show when={saveError()}>
+                      <span
+                        class="text-xs font-medium"
+                        style={{ color: "var(--status-danger)" }}
+                      >
+                        {saveError()}
+                      </span>
+                    </Show>
+                    <Show when={savedToast()}>
+                      <span
+                        class="text-xs font-medium"
+                        style={{ color: "var(--status-ok)" }}
+                      >
+                        {savedToast()}
+                      </span>
+                    </Show>
+                  </div>
+                </Show>
               </section>
             </Match>
 

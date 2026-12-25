@@ -1,10 +1,31 @@
-use super::models::MihomoConfigResp;
+use super::models::{MihomoConfigResp, RawProvidersResp, RawProxiesResp, RawProxyDelayResp};
 use futures_util::stream::{self, StreamExt};
+use reqwest::StatusCode;
+use serde_json::json;
+use std::collections::HashMap;
+use std::fmt::Write as _;
 use std::time::Duration;
+use url::Url;
+
+/// RFC 3986 strict path-segment percent encoding.
+/// Ensures node/group/provider names containing CJK, flag emojis, spaces, `/`, `|`, `%`, `#`, `?`
+/// are safely encoded in Mihomo REST paths.
+pub fn encode_path_segment(segment: &str) -> String {
+    let mut out = String::with_capacity(segment.len());
+    for byte in segment.as_bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~') {
+            out.push(*byte as char);
+        } else {
+            let _ = write!(out, "%{byte:02X}");
+        }
+    }
+    out
+}
 
 #[derive(Clone)]
 pub struct MihomoRestClient {
     http: reqwest::Client,
+    action_http: reqwest::Client,
 }
 
 impl MihomoRestClient {
@@ -14,7 +35,12 @@ impl MihomoRestClient {
             .timeout(Duration::from_secs(3))
             .build()
             .unwrap_or_default();
-        Self { http }
+        let action_http = reqwest::Client::builder()
+            .no_proxy()
+            .timeout(Duration::from_secs(18))
+            .build()
+            .unwrap_or_default();
+        Self { http, action_http }
     }
 
     pub async fn fetch_version(&self, base_url: &str, secret: &str) -> Result<String, String> {
@@ -54,6 +80,255 @@ impl MihomoRestClient {
             .map_err(|e| e.to_string())
     }
 
+    pub async fn fetch_proxies(
+        &self,
+        base_url: &str,
+        secret: &str,
+    ) -> Result<RawProxiesResp, String> {
+        let url = format!("{}/proxies", base_url.trim_end_matches('/'));
+        let mut req = self.http.get(url);
+        if !secret.is_empty() {
+            req = req.bearer_auth(secret);
+        }
+        let resp = req.send().await.map_err(|e| e.to_string())?;
+        if !resp.status().is_success() {
+            return Err(format!("HTTP {}", resp.status()));
+        }
+        resp.json::<RawProxiesResp>()
+            .await
+            .map_err(|e| e.to_string())
+    }
+
+    pub async fn select_proxy(
+        &self,
+        base_url: &str,
+        secret: &str,
+        group: &str,
+        node: &str,
+    ) -> Result<(), String> {
+        let encoded_group = encode_path_segment(group);
+        let url = format!(
+            "{}/proxies/{}",
+            base_url.trim_end_matches('/'),
+            encoded_group
+        );
+        let mut req = self.http.put(url).json(&json!({ "name": node }));
+        if !secret.is_empty() {
+            req = req.bearer_auth(secret);
+        }
+        let resp = req.send().await.map_err(|e| e.to_string())?;
+        if !resp.status().is_success() {
+            let status = resp.status();
+            let detail = resp.text().await.unwrap_or_default();
+            return Err(if detail.is_empty() {
+                format!("HTTP {status}")
+            } else {
+                format!("HTTP {status}: {detail}")
+            });
+        }
+        Ok(())
+    }
+
+    pub async fn test_proxy_delay(
+        &self,
+        base_url: &str,
+        secret: &str,
+        node: &str,
+        test_url: &str,
+        timeout_ms: u32,
+    ) -> Result<Option<u32>, String> {
+        let encoded_node = encode_path_segment(node);
+        let endpoint = format!(
+            "{}/proxies/{}/delay",
+            base_url.trim_end_matches('/'),
+            encoded_node
+        );
+        let timeout_str = timeout_ms.to_string();
+        let url = Url::parse_with_params(
+            &endpoint,
+            &[("url", test_url), ("timeout", timeout_str.as_str())],
+        )
+        .map_err(|e| e.to_string())?;
+
+        let req_timeout = Duration::from_millis(u64::from(timeout_ms).saturating_add(3000));
+        let mut req = self.action_http.get(url).timeout(req_timeout);
+        if !secret.is_empty() {
+            req = req.bearer_auth(secret);
+        }
+        let resp = match req.send().await {
+            Ok(r) => r,
+            Err(e) if e.is_timeout() => return Ok(None),
+            Err(e) => return Err(e.to_string()),
+        };
+
+        let status = resp.status();
+        if status.is_success() {
+            let parsed = resp
+                .json::<RawProxyDelayResp>()
+                .await
+                .map_err(|e| e.to_string())?;
+            return Ok((parsed.delay > 0).then_some(parsed.delay));
+        }
+
+        if matches!(
+            status,
+            StatusCode::REQUEST_TIMEOUT
+                | StatusCode::SERVICE_UNAVAILABLE
+                | StatusCode::GATEWAY_TIMEOUT
+        ) {
+            return Ok(None);
+        }
+
+        Err(format!("HTTP {status}"))
+    }
+
+    pub async fn test_group_delay(
+        &self,
+        base_url: &str,
+        secret: &str,
+        group: &str,
+        test_url: &str,
+        timeout_ms: u32,
+    ) -> Result<HashMap<String, u32>, String> {
+        let encoded_group = encode_path_segment(group);
+        let endpoint = format!(
+            "{}/group/{}/delay",
+            base_url.trim_end_matches('/'),
+            encoded_group
+        );
+        let timeout_str = timeout_ms.to_string();
+        let url = Url::parse_with_params(
+            &endpoint,
+            &[("url", test_url), ("timeout", timeout_str.as_str())],
+        )
+        .map_err(|e| e.to_string())?;
+
+        let req_timeout = Duration::from_millis(u64::from(timeout_ms).saturating_add(5000));
+        let mut req = self.action_http.get(url).timeout(req_timeout);
+        if !secret.is_empty() {
+            req = req.bearer_auth(secret);
+        }
+
+        let resp = match req.send().await {
+            Ok(r) => r,
+            Err(e) if e.is_timeout() => return Ok(HashMap::new()),
+            Err(e) => return Err(e.to_string()),
+        };
+
+        let status = resp.status();
+        if status.is_success() {
+            let parsed = resp
+                .json::<HashMap<String, u32>>()
+                .await
+                .map_err(|e| e.to_string())?;
+            return Ok(parsed.into_iter().filter(|(_, d)| *d > 0).collect());
+        }
+
+        if matches!(
+            status,
+            StatusCode::REQUEST_TIMEOUT
+                | StatusCode::SERVICE_UNAVAILABLE
+                | StatusCode::GATEWAY_TIMEOUT
+        ) {
+            return Ok(HashMap::new());
+        }
+
+        // Legacy cores without `/group/:name/delay` return 404: fall back to 8-way concurrent single-node tests.
+        if status == StatusCode::NOT_FOUND {
+            let proxies = self.fetch_proxies(base_url, secret).await?;
+            let members = proxies
+                .proxies
+                .get(group)
+                .and_then(|g| g.all.clone())
+                .unwrap_or_default();
+            let client = self.clone();
+            let base = base_url.to_string();
+            let secret = secret.to_string();
+            let test_url = test_url.to_string();
+
+            let pairs: Vec<(String, u32)> = stream::iter(members)
+                .filter(|name| {
+                    let upper = name.to_ascii_uppercase();
+                    let skip = matches!(
+                        upper.as_str(),
+                        "DIRECT" | "REJECT" | "REJECT-DROP" | "PASS" | "COMPATIBLE"
+                    );
+                    async move { !skip }
+                })
+                .map(|node_name| {
+                    let client = client.clone();
+                    let base = base.clone();
+                    let secret = secret.clone();
+                    let test_url = test_url.clone();
+                    async move {
+                        match client
+                            .test_proxy_delay(&base, &secret, &node_name, &test_url, timeout_ms)
+                            .await
+                        {
+                            Ok(Some(delay)) => Some((node_name, delay)),
+                            _ => None,
+                        }
+                    }
+                })
+                .buffer_unordered(8)
+                .filter_map(|opt| async move { opt })
+                .collect()
+                .await;
+
+            return Ok(pairs.into_iter().collect());
+        }
+
+        Err(format!("HTTP {status}"))
+    }
+
+    pub async fn fetch_proxy_providers(
+        &self,
+        base_url: &str,
+        secret: &str,
+    ) -> Result<RawProvidersResp, String> {
+        let url = format!("{}/providers/proxies", base_url.trim_end_matches('/'));
+        let mut req = self.http.get(url);
+        if !secret.is_empty() {
+            req = req.bearer_auth(secret);
+        }
+        let resp = req.send().await.map_err(|e| e.to_string())?;
+        if !resp.status().is_success() {
+            return Err(format!("HTTP {}", resp.status()));
+        }
+        resp.json::<RawProvidersResp>()
+            .await
+            .map_err(|e| e.to_string())
+    }
+
+    pub async fn update_proxy_provider(
+        &self,
+        base_url: &str,
+        secret: &str,
+        provider_name: &str,
+    ) -> Result<(), String> {
+        let encoded_name = encode_path_segment(provider_name);
+        let url = format!(
+            "{}/providers/proxies/{}",
+            base_url.trim_end_matches('/'),
+            encoded_name
+        );
+        let mut req = self.action_http.put(url);
+        if !secret.is_empty() {
+            req = req.bearer_auth(secret);
+        }
+        let resp = req.send().await.map_err(|e| e.to_string())?;
+        if !resp.status().is_success() {
+            let status = resp.status();
+            let detail = resp.text().await.unwrap_or_default();
+            return Err(if detail.is_empty() {
+                format!("HTTP {status}")
+            } else {
+                format!("HTTP {status}: {detail}")
+            });
+        }
+        Ok(())
+    }
+
     pub async fn close_connections(
         &self,
         base_url: &str,
@@ -81,7 +356,8 @@ impl MihomoRestClient {
                 let count = stream::iter(list)
                     .map(|id| {
                         let http = http.clone();
-                        let url = format!("{base}/connections/{id}");
+                        let encoded_id = encode_path_segment(&id);
+                        let url = format!("{base}/connections/{encoded_id}");
                         let secret = secret.clone();
                         async move {
                             let mut req = http.delete(url);
@@ -97,5 +373,22 @@ impl MihomoRestClient {
                 Ok(count)
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::encode_path_segment;
+
+    #[test]
+    fn encodes_special_proxy_names() {
+        assert_eq!(
+            encode_path_segment("HK-01_test.node~1"),
+            "HK-01_test.node~1"
+        );
+        assert_eq!(
+            encode_path_segment("🇭🇰 香港 | IPLC/01 %20"),
+            "%F0%9F%87%AD%F0%9F%87%B0%20%E9%A6%99%E6%B8%AF%20%7C%20IPLC%2F01%20%2520"
+        );
     }
 }

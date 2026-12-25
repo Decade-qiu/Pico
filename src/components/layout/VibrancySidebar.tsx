@@ -13,6 +13,7 @@ import { formatBytes, formatCompactBytes, formatRate } from "../../utils/format"
 import {
   ConnectionsIcon,
   OverviewIcon,
+  ProxiesIcon,
   SettingsIcon,
   SidebarToggleIcon,
 } from "../common/Icons";
@@ -38,6 +39,13 @@ const PRIMARY_NAV: NavDef[] = [
     badge: () => latestTick().activeConns,
     icon: (collapsed) => (
       <ConnectionsIcon class={collapsed ? "w-5 h-5 shrink-0" : "w-4 h-4 shrink-0"} />
+    ),
+  },
+  {
+    id: "proxies",
+    labelKey: "nav.proxies",
+    icon: (collapsed) => (
+      <ProxiesIcon class={collapsed ? "w-5 h-5 shrink-0" : "w-4 h-4 shrink-0"} />
     ),
   },
 ];

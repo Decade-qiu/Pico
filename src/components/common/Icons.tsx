@@ -310,3 +310,89 @@ export function ArrowRightIcon(props: IconProps) {
     </svg>
   );
 }
+
+export function ProxiesIcon(props: IconProps) {
+  return (
+    <svg
+      viewBox="0 0 18 18"
+      class={props.class ?? "w-4 h-4 shrink-0"}
+      fill="none"
+      stroke="currentColor"
+      stroke-width="1.55"
+      stroke-linecap="round"
+      stroke-linejoin="round"
+    >
+      <circle cx="9" cy="9" r="6.2" />
+      <path d="M2.9 9h12.2" />
+      <path d="M9 2.8a9.5 9.5 0 0 1 2.4 6.2A9.5 9.5 0 0 1 9 15.2a9.5 9.5 0 0 1-2.4-6.2A9.5 9.5 0 0 1 9 2.8Z" />
+    </svg>
+  );
+}
+
+export function BoltIcon(props: IconProps) {
+  return (
+    <svg
+      viewBox="0 0 16 16"
+      class={props.class ?? "w-3.5 h-3.5 shrink-0"}
+      fill="none"
+      stroke="currentColor"
+      stroke-width="1.55"
+      stroke-linecap="round"
+      stroke-linejoin="round"
+    >
+      <path d="M9.1 1.9L3.5 9h4.3l-.9 5.1L12.5 7H8.2l.9-5.1Z" />
+    </svg>
+  );
+}
+
+export function SubscriptionIcon(props: IconProps) {
+  return (
+    <svg
+      viewBox="0 0 16 16"
+      class={props.class ?? "w-3.5 h-3.5 shrink-0"}
+      fill="none"
+      stroke="currentColor"
+      stroke-width="1.5"
+      stroke-linecap="round"
+      stroke-linejoin="round"
+    >
+      <path d="M2.5 5.4L8 2.4l5.5 3L8 8.4l-5.5-3Z" />
+      <path d="M2.5 8.5L8 11.5l5.5-3" />
+      <path d="M2.5 11.3L8 14.2l5.5-2.9" opacity="0.65" />
+    </svg>
+  );
+}
+
+export function ExternalLinkIcon(props: IconProps) {
+  return (
+    <svg
+      viewBox="0 0 16 16"
+      class={props.class ?? "w-3.5 h-3.5 shrink-0"}
+      fill="none"
+      stroke="currentColor"
+      stroke-width="1.55"
+      stroke-linecap="round"
+      stroke-linejoin="round"
+    >
+      <path d="M9.5 2.5h4v4" />
+      <path d="M13.5 2.5L7.5 8.5" />
+      <path d="M12.2 9.2v3.1a1.2 1.2 0 0 1-1.2 1.2H3.7a1.2 1.2 0 0 1-1.2-1.2V5a1.2 1.2 0 0 1 1.2-1.2h3.1" />
+    </svg>
+  );
+}
+
+export function CheckIcon(props: IconProps) {
+  return (
+    <svg
+      viewBox="0 0 16 16"
+      class={props.class ?? "w-3.5 h-3.5 shrink-0"}
+      fill="none"
+      stroke="currentColor"
+      stroke-width="1.8"
+      stroke-linecap="round"
+      stroke-linejoin="round"
+    >
+      <path d="M3.2 8.4l3.1 3.1 6.5-6.6" />
+    </svg>
+  );
+}

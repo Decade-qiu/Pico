@@ -163,22 +163,24 @@ pub fn spawn_collector_loop(app_handle: AppHandle, state: Arc<AppState>) {
             }
 
             // Probe /configs once on connect to detect mode & find-process-mode
-            let (backend_mode, find_process_off) = match state
+            let (initial_mode, find_process_off) = match state
                 .rest_client
                 .fetch_configs(&cfg.controller_url, &cfg.secret)
                 .await
             {
                 Ok(c) => {
-                    let mode = if c.mode.is_empty() {
-                        "Rule".to_string()
-                    } else {
-                        c.mode
+                    let mode = match c.mode.trim().to_ascii_lowercase().as_str() {
+                        "global" => "Global".to_string(),
+                        "direct" => "Direct".to_string(),
+                        "rule" | "" => "Rule".to_string(),
+                        _ => c.mode,
                     };
                     let fp_off = c.find_process_mode.eq_ignore_ascii_case("off");
                     (mode, fp_off)
                 }
                 Err(_) => ("Rule".to_string(), false),
             };
+            *state.backend_mode.write() = initial_mode;
 
             let ws_url = match build_ws_url(&cfg.controller_url, "connections", &cfg.secret) {
                 Ok(url) => url,
@@ -637,6 +639,7 @@ pub fn spawn_collector_loop(app_handle: AppHandle, state: Arc<AppState>) {
                         top_apps_vec.sort_unstable_by_key(|a| std::cmp::Reverse(a.1));
                         top_apps_vec.truncate(3);
 
+                        let current_mode = state.backend_mode.read().clone();
                         let wave_tick = RealtimeWaveTick {
                             ts: tick_ts,
                             up_rate: frame_up_rate,
@@ -648,7 +651,7 @@ pub fn spawn_collector_loop(app_handle: AppHandle, state: Arc<AppState>) {
                             active_conns: tracked_map.len(),
                             core_memory_bytes: snapshot.memory.unwrap_or(0),
                             connected: true,
-                            backend_mode: backend_mode.clone(),
+                            backend_mode: current_mode,
                             find_process_off,
                         };
 

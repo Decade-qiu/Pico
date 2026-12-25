@@ -44,6 +44,10 @@ const [appSettings, setAppSettings] = createSignal<AppSettings>({
   retentionHourDays: 90,
   language: "zh",
   overviewRefreshSec: 1,
+  delayTestUrl: "http://www.gstatic.com/generate_204",
+  delayTestTimeoutMs: 5000,
+  hideUnavailableNodes: false,
+  proxySortMode: "default",
 });
 
 export async function loadInitialSettings() {

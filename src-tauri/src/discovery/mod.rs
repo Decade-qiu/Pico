@@ -1,3 +1,5 @@
+pub mod profiles;
+
 use serde::Serialize;
 use serde_yaml::Value;
 use std::env;

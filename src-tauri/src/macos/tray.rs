@@ -28,6 +28,14 @@ fn fmt_bytes_compact(bytes: u64) -> String {
     }
 }
 
+fn display_mode_label(mode: &str) -> &'static str {
+    match mode.trim().to_ascii_lowercase().as_str() {
+        "global" => "Global",
+        "direct" => "Direct",
+        _ => "Rule",
+    }
+}
+
 pub fn setup_native_tray(app: &AppHandle, state: Arc<AppState>) -> Result<(), String> {
     let is_en = state.settings.read().language == "en";
     let status_item = MenuItem::with_id(
@@ -92,6 +100,18 @@ pub fn setup_native_tray(app: &AppHandle, state: Arc<AppState>) -> Result<(), St
         Some("CmdOrCtrl+O"),
     )
     .map_err(|e| e.to_string())?;
+    let proxies_item = MenuItem::with_id(
+        app,
+        "open_proxies",
+        if is_en {
+            "Proxies & Subscriptions"
+        } else {
+            "节点与订阅"
+        },
+        true,
+        None::<&str>,
+    )
+    .map_err(|e| e.to_string())?;
     let pause_item = MenuItem::with_id(
         app,
         "toggle_pause",
@@ -131,6 +151,7 @@ pub fn setup_native_tray(app: &AppHandle, state: Arc<AppState>) -> Result<(), St
             &top_apps_item,
             &sep1,
             &open_item,
+            &proxies_item,
             &pause_item,
             &sep2,
             &restart_item,
@@ -145,6 +166,7 @@ pub fn setup_native_tray(app: &AppHandle, state: Arc<AppState>) -> Result<(), St
         direct_item,
         top_apps_item,
         open_item,
+        proxies_item,
         pause_item,
         restart_item,
         quit_item,
@@ -184,6 +206,9 @@ pub fn setup_native_tray(app: &AppHandle, state: Arc<AppState>) -> Result<(), St
             }
             "top_apps" => {
                 open_main_at_page(app_handle, "connections");
+            }
+            "open_proxies" => {
+                open_main_at_page(app_handle, "proxies");
             }
             "open_main" => {
                 let _ = show_or_create_main_window(app_handle);
@@ -237,6 +262,7 @@ pub fn refresh_tray_presentation(app: &AppHandle, state: &Arc<AppState>) {
         let rt = state.runtime.read();
         (rt.latest_tick.clone(), rt.top_live_apps.clone())
     };
+    let current_mode = display_mode_label(&state.backend_mode.read());
     let is_paused = state.paused.load(Ordering::Relaxed);
     let (show_speed, is_en) = {
         let cfg = state.settings.read();
@@ -252,9 +278,9 @@ pub fn refresh_tray_presentation(app: &AppHandle, state: &Arc<AppState>) {
             }
         } else if tick.connected {
             if is_en {
-                format!("● Connected ({})", tick.backend_mode)
+                format!("● Connected ({current_mode})")
             } else {
-                format!("● 已连接 Mihomo ({})", tick.backend_mode)
+                format!("● 已连接 Mihomo ({current_mode})")
             }
         } else if is_en {
             "○ Disconnected (Reconnecting...)".to_string()
@@ -303,6 +329,11 @@ pub fn refresh_tray_presentation(app: &AppHandle, state: &Arc<AppState>) {
             "Open Pico Dashboard"
         } else {
             "打开 Pico 分析面板"
+        });
+        let _ = handles.proxies_item.set_text(if is_en {
+            "Proxies & Subscriptions"
+        } else {
+            "节点与订阅"
         });
         let _ = handles.pause_item.set_text(if is_paused {
             if is_en {
