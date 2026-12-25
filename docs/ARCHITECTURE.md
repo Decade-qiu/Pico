@@ -17,6 +17,7 @@ flowchart LR
     Ring1s["SecondRingBuffer\nIn-memory 120s per-second ring"]
     LiveStore["LiveRuntimeStore\nActive conns + closed ring"]
     Acc["MinuteAccumulator\nIn-memory minute pre-aggregation"]
+    ProxyCtrl["Mihomo REST & Profiles\nProxy switch · Delay tests · Dual-track subs"]
     DB[("SQLite WAL\nminute / hour / day + process")]
     IconWorker["Async Icon Extractor\nInfo.plist / sips / NSWorkspace"]
   end
@@ -24,10 +25,12 @@ flowchart LR
   subgraph Frontend["SolidJS Desktop UI (src)"]
     Overview["Overview\n4-KPI · Curves · 4D Drill-Down"]
     Conns["Connections\n60s Wave · Virtual Table"]
+    Proxies["Proxies & Subscriptions\nGroups · Latency · Quota"]
     Settings["3-Tab Settings\nConnection · General · Storage"]
   end
 
   Mihomo -->|"1s WS frames"| Engine
+  Mihomo <-->|"On-demand REST (.no_proxy)"| ProxyCtrl
   Engine --> Ring1s
   Engine --> LiveStore
   Engine --> Acc
@@ -36,6 +39,7 @@ flowchart LR
   Ring1s -->|"<= 120s queries"| Overview
   DB -->|"> 120s DEFERRED snapshot"| Overview
   LiveStore -->|"On-demand Tauri Channels"| Conns
+  ProxyCtrl -->|"On-demand IPC"| Proxies
   DB -->|"Footprint & maintenance"| Settings
 ```
 
@@ -69,6 +73,13 @@ To deliver both **1-second live precision (`1m`)** and **fast 30-day analytics**
 - **Cold-start & silent launch**: Initial window creation starts hidden and reveals on the first SolidJS paint (`requestAnimationFrame`, with a 450ms Rust fallback). `--silent` login autostart skips window creation until the user opens Pico manually.
 - **Graceful shutdown**: Quitting from the tray signals `shutdown_tx` and waits up to 1s for the collector to flush all in-memory buckets before exiting.
 
-### 2.5 Visualization & Multi-Instance Isolation
+### 2.5 On-Demand Proxy Control & Dual-Track Subscriptions (`mihomo/client.rs` + `discovery/profiles.rs`)
+- **Zero background polling**: Policy groups, node latencies, and subscription metadata are fetched strictly on demand (page mount, Hide-on-Close window reopen while on the Proxies view, or manual refresh) with request sequencing to discard stale in-flight responses.
+- **Safe REST client & path encoding**: Latency tests and provider updates use a dedicated longer-timeout `action_http` client (also enforcing `.no_proxy()`). All node, group, and provider names are RFC 3986 path-segment percent-encoded to support CJK, emoji, spaces, `|`, `/`, and `%`. Group delay tests call `GET /group/:name/delay` and automatically fall back to 8-way concurrent single-node probes on HTTP 404.
+- **Dual-track subscriptions**:
+  - **Native `proxy-providers`**: Detects HTTP proxy providers via `GET /providers/proxies`, displays quota/expiration, and supports in-app hot reload via `PUT /providers/proxies/:name`.
+  - **Clash Verge Rev remote profiles**: When no HTTP proxy providers are configured, reads local `profiles.yaml` read-only (keeping subscription URLs backend-only) to display quota/expiration, supports read-only `subscription-userinfo` header refresh cached in `AppState::live_profile_quotas` without mutating Clash files or Mihomo `/configs`, and offers a quick launch action to update in Clash Verge.
+
+### 2.6 Visualization & Multi-Instance Isolation
 - **Monotone smooth curves (`utils/chartScale.ts`)**: Custom Fritsch-Carlson monotone cubic Hermite spline builder for uPlot prevents negative undershoot below `0` and peak overshoot, paired with vertical gradient fills and base-1024 pseudo-log / linear scales.
-- **Database isolation (`PICO_DATA_DIR`)**: Setting `PICO_DATA_DIR` directs settings, SQLite files, and icon caches to a separate directory so local development (`make dev-isolated`) never interferes with a 24/7 production `Pico.app`.
+- **Database & autostart isolation (`PICO_DATA_DIR`)**: Setting `PICO_DATA_DIR` directs settings, SQLite files, and icon caches to a separate directory so local development (`make dev-isolated`) never interferes with a 24/7 production `Pico.app`. Debug and `PICO_DATA_DIR` runs also skip OS login-item (`autolaunch`) mutations so dev binaries never register duplicate startup entries.

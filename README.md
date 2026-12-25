@@ -32,7 +32,7 @@
 
 Pico is a local-first, ultra-lightweight desktop companion (~4 MB macOS DMG) for **Mihomo / Clash** traffic analytics and real-time monitoring. It connects directly to your local External Controller API, records traffic silently in the background, and shows exactly which apps, child processes, domains, routing rules, and proxy nodes consume your bandwidth.
 
-Use **Overview** (`⌘1`) for proxy/direct totals, interactive smooth traffic curves from `1m` (true 1-second resolution) up to `30d`, and cross-dimensional filtering across apps, processes, domains, rules, and nodes; **Connections** (`⌘2`) for a live 60-second throughput oscilloscope and searchable active/closed connection inspector; and **Settings** (`⌘,`) for controller setup, preferences, and local storage maintenance. Closing the window (`⌘W`) hides it and suspends all UI rendering and IPC streams so reopening is instant with zero flicker.
+Use **Overview** (`⌘1`) for proxy/direct totals, interactive smooth traffic curves from `1m` (true 1-second resolution) up to `30d`, and cross-dimensional filtering across apps, processes, domains, rules, and nodes; **Connections** (`⌘2`) for a live 60-second throughput oscilloscope and searchable active/closed connection inspector; **Proxies** (`⌘3`) for policy group node switching, single-node and batch latency testing, and subscription quota tracking; and **Settings** (`⌘,`) for controller setup, latency probe preferences, and local storage maintenance. Closing the window (`⌘W`) hides it and suspends all UI rendering and IPC streams so reopening is instant with zero flicker.
 
 ## Why Pico
 
@@ -40,6 +40,7 @@ Use **Overview** (`⌘1`) for proxy/direct totals, interactive smooth traffic cu
 - **Multi-resolution curves with clean scales.** Switch between `1m` (in-memory 1s ring buffer), `1h`, `Today`, `7d`, and `30d`, drag to zoom any slice, and toggle between base-1024 pseudo-log and linear scales with overshoot-free monotone splines.
 - **Local-first, tiered SQLite storage.** History stays strictly on your machine in SQLite (WAL mode) with automatic minute → hourly → daily rollup and retention—no accounts, no telemetry.
 - **Native feel, near-zero idle overhead.** Crafted for macOS with a translucent vibrancy sidebar, unified toolbar, borderless grouped cards, and menu bar residency. Hidden windows unsubscribe from all live streams, dropping WebKit CPU to ~`0%`.
+- **Lightweight proxy & subscription control.** Switch `Selector` policy group nodes directly via the Mihomo API, run single-node or full-group latency tests with configurable HTTP 204 targets, and track subscription quota/expiration with native `proxy-providers` hot reload or read-only Clash Verge Rev profile quota refresh—with zero background polling.
 - **Zero-config discovery & bilingual UI.** Automatically discovers local Clash/Mihomo client configs and controller ports, with instant English / Simplified Chinese switching.
 
 ## Supported Clients

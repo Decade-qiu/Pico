@@ -14,7 +14,7 @@ Default storage locations:
 Override at runtime with `PICO_DATA_DIR`. Contents:
 - `data/local.db` (`-wal` / `-shm`): SQLite traffic statistics database
 - `icons/`: Extracted application icon cache (`v2_*.png`)
-- `settings.json`: Controller endpoint, secret, language, refresh cadence, and retention settings
+- `settings.json`: Controller endpoint, secret, language, refresh cadence, retention policy, and proxy latency/list preferences
 
 ---
 
@@ -54,5 +54,7 @@ Target hostname resolution uses the priority order: `metadata.sniffHost` → `me
 ### 3.4 What Is the `MATCH` Rule?
 `MATCH` is the final catch-all fallback rule in a Clash / Mihomo ruleset. Any connection that does not match an earlier explicit rule (`GeoSite`, `DOMAIN-SUFFIX`, `RULE-SET`, etc.) falls through to `MATCH` and routes to its configured fallback policy group.
 
-### 3.5 Preventing Local Proxy Loops
-Because Clash system proxy often exports `HTTP_PROXY` pointing to `127.0.0.1:7890`, all internal HTTP clients querying the local Mihomo External Controller explicitly enforce `.no_proxy()` so discovery, version tests, and connection close requests always connect directly to loopback.
+### 3.5 Preventing Local Proxy Loops & Safe Subscription Probes
+Because Clash system proxy often exports `HTTP_PROXY` pointing to `127.0.0.1:7890`, all internal HTTP clients querying the local Mihomo External Controller explicitly enforce `.no_proxy()` so discovery, version checks, proxy queries/switching, delay probes, provider updates, and connection close requests always connect directly to loopback.
+
+For read-only Clash Verge Rev remote profile quota checks (`refresh_profile_userinfo`), Pico inspects only the remote `subscription-userinfo` HTTP response header (trying direct/local-proxy fallback and dropping the body immediately), caches fresher values in memory while Pico runs, and never modifies Clash Verge's `profiles.yaml` or overwrites Mihomo's `/configs`.

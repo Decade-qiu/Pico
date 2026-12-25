@@ -13,7 +13,7 @@ Guide for AI agents and contributors developing, verifying, and shipping **Pico*
 src-tauri/src/
 ├── collector/   # Mihomo WS engine, app/icon resolver, 120s second ring, closed-conn ring
 ├── db/          # SQLite schema migrations, DictCache, batch writer, rollup/GC, queries
-├── discovery/   # Local Clash/Mihomo config & port auto-discovery
+├── discovery/   # Local Clash/Mihomo config & port auto-discovery, read-only Clash Verge profiles
 ├── ipc/         # Tauri invoke commands and realtime stream channels
 ├── macos/       # Hide-on-close window manager, system tray, pico-icon:// protocol
 ├── mihomo/      # REST client, WS URL builder, API models
@@ -24,8 +24,8 @@ src/
 ├── components/  # charts (uPlot), common (icons, pickers), layout (sidebar, toolbar), tables
 ├── i18n/        # zh / en reactive dictionary
 ├── ipc/         # Typed Tauri invoke & channel wrappers
-├── pages/       # OverviewPage, ConnectionsPage, SettingsPage (Connection / General / Storage)
-├── stores/      # appStore, filterStore, connectionsStore
+├── pages/       # OverviewPage, ConnectionsPage, ProxiesPage, SettingsPage (Connection / General / Storage)
+├── stores/      # appStore, filterStore, connectionsStore, proxiesStore
 ├── styles/      # app.css (light & dark macOS semantic design tokens)
 └── utils/       # Byte/rate formatters and monotone spline / binary scale helpers
 ```
@@ -35,7 +35,7 @@ src/
 ## Non-Negotiable Rules
 
 ### 1. Always Develop Against an Isolated Database
-- **Always run `make dev-isolated`** (`make dev` defaults to `dev-isolated` and writes to `.pico-dev-data/`).
+- **Always run `make dev-isolated`** (`make dev` defaults to `dev-isolated` and writes to `.pico-dev-data/`). Debug and `PICO_DATA_DIR` runs automatically skip OS `autolaunch` mutations so dev binaries never register duplicate login items.
 - **Never** run `make dev-shared` or bare `pnpm tauri dev` while the production `/Applications/Pico.app` is running. Two instances writing to the same SQLite database will double-count every connection delta and contend on writes.
 - Only use `make dev-shared` if production `Pico.app` has been explicitly quit from the menu bar first.
 
