@@ -33,6 +33,7 @@ export function App() {
     }
 
     let unlistenVis: (() => void) | undefined;
+    let unlistenNav: (() => void) | undefined;
     let disposed = false;
 
     if (isTauri()) {
@@ -46,6 +47,20 @@ export function App() {
       }).then((fn) => {
         if (disposed) fn();
         else unlistenVis = fn;
+      });
+
+      void listen<string>("pico://navigate", (ev) => {
+        if (disposed) return;
+        if (
+          ev.payload === "overview" ||
+          ev.payload === "connections" ||
+          ev.payload === "settings"
+        ) {
+          setActivePage(ev.payload);
+        }
+      }).then((fn) => {
+        if (disposed) fn();
+        else unlistenNav = fn;
       });
     }
 
@@ -81,6 +96,7 @@ export function App() {
     onCleanup(() => {
       disposed = true;
       unlistenVis?.();
+      unlistenNav?.();
       document.removeEventListener("visibilitychange", onDocVisibility);
       window.removeEventListener("keydown", onKeyDown);
     });

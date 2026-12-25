@@ -69,6 +69,7 @@ pub struct TrayHandles {
     pub top_apps_item: tauri::menu::MenuItem<tauri::Wry>,
     pub open_item: tauri::menu::MenuItem<tauri::Wry>,
     pub pause_item: tauri::menu::MenuItem<tauri::Wry>,
+    pub restart_item: tauri::menu::MenuItem<tauri::Wry>,
     pub quit_item: tauri::menu::MenuItem<tauri::Wry>,
 }
 

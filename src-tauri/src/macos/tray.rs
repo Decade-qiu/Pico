@@ -5,8 +5,8 @@ use std::sync::Arc;
 use std::time::Duration;
 use tauri::image::Image;
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
-use tauri::tray::TrayIconBuilder;
-use tauri::AppHandle;
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+use tauri::{AppHandle, Emitter, Manager};
 
 const TRAY_ID: &str = "pico-tray";
 
@@ -38,7 +38,7 @@ pub fn setup_native_tray(app: &AppHandle, state: Arc<AppState>) -> Result<(), St
         } else {
             "● 等待连接 Mihomo..."
         },
-        false,
+        true,
         None::<&str>,
     )
     .map_err(|e| e.to_string())?;
@@ -50,7 +50,7 @@ pub fn setup_native_tray(app: &AppHandle, state: Arc<AppState>) -> Result<(), St
         } else {
             "今日代理: 0 B"
         },
-        false,
+        true,
         None::<&str>,
     )
     .map_err(|e| e.to_string())?;
@@ -62,7 +62,7 @@ pub fn setup_native_tray(app: &AppHandle, state: Arc<AppState>) -> Result<(), St
         } else {
             "今日直连: 0 B"
         },
-        false,
+        true,
         None::<&str>,
     )
     .map_err(|e| e.to_string())?;
@@ -74,7 +74,7 @@ pub fn setup_native_tray(app: &AppHandle, state: Arc<AppState>) -> Result<(), St
         } else {
             "实时排行: 空闲"
         },
-        false,
+        true,
         None::<&str>,
     )
     .map_err(|e| e.to_string())?;
@@ -105,6 +105,14 @@ pub fn setup_native_tray(app: &AppHandle, state: Arc<AppState>) -> Result<(), St
     )
     .map_err(|e| e.to_string())?;
     let sep2 = PredefinedMenuItem::separator(app).map_err(|e| e.to_string())?;
+    let restart_item = MenuItem::with_id(
+        app,
+        "restart_pico",
+        if is_en { "Restart Pico" } else { "重启 Pico" },
+        true,
+        None::<&str>,
+    )
+    .map_err(|e| e.to_string())?;
     let quit_item = MenuItem::with_id(
         app,
         "quit_pico",
@@ -125,6 +133,7 @@ pub fn setup_native_tray(app: &AppHandle, state: Arc<AppState>) -> Result<(), St
             &open_item,
             &pause_item,
             &sep2,
+            &restart_item,
             &quit_item,
         ],
     )
@@ -137,6 +146,7 @@ pub fn setup_native_tray(app: &AppHandle, state: Arc<AppState>) -> Result<(), St
         top_apps_item,
         open_item,
         pause_item,
+        restart_item,
         quit_item,
     });
 
@@ -152,8 +162,29 @@ pub fn setup_native_tray(app: &AppHandle, state: Arc<AppState>) -> Result<(), St
         .icon_templated(icon)
         .tooltip("Pico — Clash / Mihomo 流量统计")
         .menu(&menu)
-        .show_menu_on_left_click(true)
+        .show_menu_on_left_click(false)
+        .show_menu_on_right_click(true)
+        .on_tray_icon_event(|tray, event| {
+            if let TrayIconEvent::Click {
+                button: MouseButton::Left,
+                button_state: MouseButtonState::Up,
+                ..
+            } = event
+            {
+                let _ = show_or_create_main_window(tray.app_handle());
+            }
+        })
         .on_menu_event(move |app_handle, event| match event.id().as_ref() {
+            "status" => {
+                let connected = state_for_menu.runtime.read().latest_tick.connected;
+                open_main_at_page(app_handle, if connected { "overview" } else { "settings" });
+            }
+            "today_proxy" | "today_direct" => {
+                open_main_at_page(app_handle, "overview");
+            }
+            "top_apps" => {
+                open_main_at_page(app_handle, "connections");
+            }
             "open_main" => {
                 let _ = show_or_create_main_window(app_handle);
             }
@@ -161,19 +192,11 @@ pub fn setup_native_tray(app: &AppHandle, state: Arc<AppState>) -> Result<(), St
                 state_for_menu.paused.fetch_xor(true, Ordering::SeqCst);
                 refresh_tray_presentation(app_handle, &state_for_menu);
             }
+            "restart_pico" => {
+                trigger_graceful_exit_or_restart(app_handle, &state_for_menu, true);
+            }
             "quit_pico" => {
-                state_for_menu.explicit_quit.store(true, Ordering::SeqCst);
-                let _ = state_for_menu.shutdown_tx.send(true);
-                let mut flush_done_rx = state_for_menu.flush_done_tx.subscribe();
-                let app = app_handle.clone();
-                tauri::async_runtime::spawn(async move {
-                    let _ = tokio::time::timeout(
-                        Duration::from_secs(1),
-                        flush_done_rx.wait_for(|&done| done),
-                    )
-                    .await;
-                    app.exit(0);
-                });
+                trigger_graceful_exit_or_restart(app_handle, &state_for_menu, false);
             }
             _ => {}
         })
@@ -181,6 +204,32 @@ pub fn setup_native_tray(app: &AppHandle, state: Arc<AppState>) -> Result<(), St
         .map_err(|e| e.to_string())?;
 
     Ok(())
+}
+
+fn open_main_at_page(app_handle: &AppHandle, page: &str) {
+    if show_or_create_main_window(app_handle).is_ok() {
+        if let Some(win) = app_handle.get_webview_window("main") {
+            let _ = win.emit("pico://navigate", page);
+        }
+    }
+}
+
+fn trigger_graceful_exit_or_restart(app_handle: &AppHandle, state: &Arc<AppState>, restart: bool) {
+    if state.explicit_quit.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let _ = state.shutdown_tx.send(true);
+    let mut flush_done_rx = state.flush_done_tx.subscribe();
+    let app = app_handle.clone();
+    tauri::async_runtime::spawn(async move {
+        let _ = tokio::time::timeout(Duration::from_secs(1), flush_done_rx.wait_for(|&done| done))
+            .await;
+        if restart {
+            app.request_restart();
+        } else {
+            app.exit(0);
+        }
+    });
 }
 
 pub fn refresh_tray_presentation(app: &AppHandle, state: &Arc<AppState>) {
@@ -266,6 +315,9 @@ pub fn refresh_tray_presentation(app: &AppHandle, state: &Arc<AppState>) {
         } else {
             "暂停流量采集"
         });
+        let _ = handles
+            .restart_item
+            .set_text(if is_en { "Restart Pico" } else { "重启 Pico" });
         let _ = handles
             .quit_item
             .set_text(if is_en { "Quit Pico" } else { "退出 Pico" });

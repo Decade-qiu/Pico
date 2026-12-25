@@ -166,7 +166,7 @@ const zh = {
   "settings.showTraySpeed": "菜单栏显示实时网速",
   "settings.showTraySpeedDesc": "默认关闭以保持极低系统重绘开销",
   "settings.bgTip":
-    "关闭主窗口 (⌘W) 后自动隐藏窗口并彻底暂停前端渲染与数据订阅，再次打开秒开无闪烁，后台以极低开销持续静默采集。",
+    "关闭主窗口 (⌘W) 后自动隐藏窗口与 Dock 图标，仅保留顶部菜单栏常驻并彻底暂停前端渲染与数据订阅，再次打开秒开无闪烁，后台以极低开销持续静默采集。",
   "settings.save": "保存更改",
   "settings.saved": "已保存并生效",
 
@@ -374,7 +374,7 @@ const en: Record<I18nKey, string> = {
   "settings.showTraySpeed": "Show Live Speed in Menu Bar",
   "settings.showTraySpeedDesc": "Disabled by default to minimize menu bar redraws",
   "settings.bgTip":
-    "Closing the window (⌘W) hides it and pauses all UI rendering and IPC streams for instant flicker-free reopen while collection continues silently.",
+    "Closing the window (⌘W) hides the window and Dock icon while keeping Pico resident in the menu bar, pausing UI rendering and IPC streams for instant flicker-free reopen.",
   "settings.save": "Save Changes",
   "settings.saved": "Saved & applied",
 

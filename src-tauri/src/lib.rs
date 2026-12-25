@@ -22,7 +22,8 @@ use tauri_plugin_autostart::MacosLauncher;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    let app = tauri::Builder::default()
+    #[cfg_attr(not(target_os = "macos"), allow(unused_mut))]
+    let mut app = tauri::Builder::default()
         .plugin(tauri_plugin_autostart::init(
             MacosLauncher::LaunchAgent,
             Some(vec!["--silent"]),
@@ -88,9 +89,14 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("error while building Pico Tauri application");
 
+    // Silent launch stays strictly in the menu bar without showing a Dock icon on macOS
+    #[cfg(target_os = "macos")]
+    if env::args().any(|a| a == "--silent") {
+        app.set_activation_policy(tauri::ActivationPolicy::Accessory);
+    }
+
     app.run(|app_handle, event| match event {
-        // Headless resident mode: closing the main window (Cmd+W) destroys the WebView
-        // to free 100% of WebKit memory, while preventing process exit unless explicitly quit.
+        // Headless resident mode: keep process alive in the menu bar unless explicitly quit or restarted.
         RunEvent::ExitRequested { api, code, .. } => {
             if let Some(state) = app_handle.try_state::<Arc<AppState>>() {
                 if !state.explicit_quit.load(Ordering::SeqCst) && code.is_none() {
