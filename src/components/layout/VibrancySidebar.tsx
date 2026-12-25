@@ -21,20 +21,24 @@ interface NavDef {
   id: NavPage;
   labelKey: I18nKey;
   badge?: () => number;
-  icon: () => JSX.Element;
+  icon: (collapsed: boolean) => JSX.Element;
 }
 
 const PRIMARY_NAV: NavDef[] = [
   {
     id: "overview",
     labelKey: "nav.overview",
-    icon: () => <OverviewIcon />,
+    icon: (collapsed) => (
+      <OverviewIcon class={collapsed ? "w-5 h-5 shrink-0" : "w-4 h-4 shrink-0"} />
+    ),
   },
   {
     id: "connections",
     labelKey: "nav.connections",
     badge: () => latestTick().activeConns,
-    icon: () => <ConnectionsIcon />,
+    icon: (collapsed) => (
+      <ConnectionsIcon class={collapsed ? "w-5 h-5 shrink-0" : "w-4 h-4 shrink-0"} />
+    ),
   },
 ];
 
@@ -51,14 +55,16 @@ export function VibrancySidebar() {
         data-active={isActive()}
         title={collapsed() ? t(item.labelKey) : undefined}
         onClick={() => setActivePage(item.id)}
-        class={`macos-nav-btn w-full flex items-center rounded-lg text-[13px] font-medium transition-colors cursor-pointer ${
+        class={`macos-nav-btn flex items-center text-[13px] font-medium transition-colors cursor-pointer ${
           collapsed()
-            ? "justify-center py-2 px-0 relative"
-            : "justify-between px-2.5 py-1.5"
+            ? "w-[42px] h-[42px] shrink-0 mx-auto justify-center rounded-[10px] relative"
+            : "w-full justify-between px-2.5 py-1.5 rounded-lg"
         }`}
       >
         <div class={`flex items-center ${collapsed() ? "" : "gap-2.5 min-w-0"}`}>
-          <span class={isActive() ? "opacity-100" : "opacity-75"}>{item.icon()}</span>
+          <span class={isActive() ? "opacity-100" : collapsed() ? "opacity-80" : "opacity-75"}>
+            {item.icon(collapsed())}
+          </span>
           <Show when={!collapsed()}>
             <span class="truncate">{t(item.labelKey)}</span>
           </Show>
@@ -78,7 +84,7 @@ export function VibrancySidebar() {
 
         <Show when={collapsed() && item.badge && count() > 0}>
           <span
-            class="absolute top-1 right-1.5 min-w-[14px] h-[14px] px-0.5 rounded-full text-[9px] leading-[14px] text-center tabular-nums font-semibold"
+            class="absolute top-0.5 right-0.5 min-w-[16px] h-[16px] px-1 rounded-full text-[9.5px] leading-[16px] text-center tabular-nums font-semibold"
             style={{
               background: isActive() ? "#ffffff" : "var(--accent)",
               color: isActive() ? "var(--accent)" : "#ffffff",
@@ -95,7 +101,7 @@ export function VibrancySidebar() {
     <aside
       style={{ "border-color": "var(--separator)" }}
       class={`shrink-0 h-full flex flex-col border-r bg-transparent transition-[width] duration-200 ease-out select-none ${
-        collapsed() ? "w-[84px]" : "w-[180px]"
+        collapsed() ? "w-[74px]" : "w-[180px]"
       }`}
     >
       {/* Top 52px macOS Traffic Lights Safe Area aligned with Unified Toolbar */}
@@ -118,15 +124,38 @@ export function VibrancySidebar() {
       {/* Brand Identity */}
       <div
         data-tauri-drag-region
-        class={`px-3 pb-3.5 pt-0.5 flex items-center ${
-          collapsed() ? "justify-center" : "gap-2.5"
+        class={`pb-3.5 pt-0.5 flex items-center ${
+          collapsed() ? "justify-center px-0" : "gap-2.5 px-3"
         }`}
       >
-        <img
-          src={picoLogoUrl}
-          alt="Pico"
-          class="w-7 h-7 rounded-[7px] shadow-2xs ring-1 ring-black/8 dark:ring-white/15 shrink-0 pointer-events-none"
-        />
+        <div
+          class="relative shrink-0"
+          title={
+            collapsed()
+              ? latestTick().connected
+                ? `Pico · Mihomo (${latestTick().backendMode})`
+                : `Pico · ${t("sidebar.waiting")}`
+              : undefined
+          }
+        >
+          <img
+            src={picoLogoUrl}
+            alt="Pico"
+            class={`shadow-2xs ring-1 ring-black/8 dark:ring-white/15 shrink-0 pointer-events-none transition-[width,height] duration-200 ${
+              collapsed() ? "w-8 h-8 rounded-[8px]" : "w-7 h-7 rounded-[7px]"
+            }`}
+          />
+          <Show when={collapsed()}>
+            <span
+              class="absolute -bottom-0.5 -right-0.5 w-2.5 h-2.5 rounded-full border-[1.5px] border-white/90 dark:border-[#1c1c1e]/90"
+              style={{
+                background: latestTick().connected
+                  ? "var(--status-ok)"
+                  : "var(--status-warn)",
+              }}
+            />
+          </Show>
+        </div>
         <Show when={!collapsed()}>
           <div class="min-w-0 pointer-events-none">
             <div class="text-[13.5px] font-semibold tracking-tight leading-none">Pico</div>
@@ -153,20 +182,30 @@ export function VibrancySidebar() {
       </div>
 
       {/* Core Workspaces */}
-      <nav class="flex-1 px-2 py-0.5 space-y-0.5">
+      <nav
+        class={`flex-1 px-2 py-0.5 ${
+          collapsed() ? "space-y-1.5 flex flex-col items-center" : "space-y-0.5"
+        }`}
+      >
         <For each={PRIMARY_NAV}>{(item) => renderNavButton(item)}</For>
       </nav>
 
       {/* Bottom Utility Zone: Settings + Live Telemetry Card */}
-      <div class="px-2 pb-2.5 pt-2 space-y-2">
+      <div
+        class={`px-2 pb-2.5 pt-2 space-y-2 ${
+          collapsed() ? "flex flex-col items-center" : ""
+        }`}
+      >
         <div
-          class="border-t pt-2"
+          class={`border-t pt-2 ${collapsed() ? "w-[42px] flex justify-center" : "w-full"}`}
           style={{ "border-color": "var(--separator)" }}
         >
           {renderNavButton({
             id: "settings",
             labelKey: "nav.settings",
-            icon: () => <SettingsIcon />,
+            icon: (isCollapsed) => (
+              <SettingsIcon class={isCollapsed ? "w-5 h-5 shrink-0" : "w-4 h-4 shrink-0"} />
+            ),
           })}
         </div>
 
@@ -179,32 +218,39 @@ export function VibrancySidebar() {
               onClick={() => setActivePage("connections")}
               style={{
                 background: "var(--surface-subtle)",
+                "box-shadow": "inset 0 0 0 0.5px var(--separator)",
               }}
-              class="w-full py-2 px-1 rounded-xl flex flex-col items-center gap-1 text-[10px] tabular-nums cursor-pointer hover:bg-black/[0.045] dark:hover:bg-white/[0.06] transition-colors"
+              class="w-full py-2 px-2 rounded-[11px] flex flex-col gap-1.5 tabular-nums cursor-pointer hover:bg-black/[0.045] dark:hover:bg-white/[0.06] transition-colors"
               title={`${t("sidebar.downRate")}: ${formatRate(latestTick().downRate)} · ${t(
                 "sidebar.upRate"
-              )}: ${formatRate(latestTick().upRate)}`}
+              )}: ${formatRate(latestTick().upRate)} · ${t("sidebar.todayProxy")}: ${formatBytes(
+                latestTick().todayProxyDown + latestTick().todayProxyUp
+              )}`}
             >
-              <span
-                class="w-1.5 h-1.5 rounded-full"
-                style={{
-                  background: latestTick().connected
-                    ? "var(--status-ok)"
-                    : "var(--status-warn)",
-                }}
-              />
-              <span
-                class="font-semibold truncate max-w-full leading-tight"
-                style={{ color: "var(--metric-down)" }}
-              >
-                {formatCompactBytes(latestTick().downRate)}
-              </span>
-              <span
-                class="font-medium truncate max-w-full leading-tight opacity-85"
-                style={{ color: "var(--metric-up)" }}
-              >
-                {formatCompactBytes(latestTick().upRate)}
-              </span>
+              <div class="w-full flex items-center justify-between gap-1 leading-none">
+                <span
+                  class="w-[5px] h-[5px] rounded-full shrink-0"
+                  style={{ background: "var(--metric-down)" }}
+                />
+                <span
+                  class="text-[10px] font-semibold tracking-tight truncate"
+                  style={{ color: "var(--metric-down)" }}
+                >
+                  {formatCompactBytes(latestTick().downRate)}
+                </span>
+              </div>
+              <div class="w-full flex items-center justify-between gap-1 leading-none">
+                <span
+                  class="w-[5px] h-[5px] rounded-full shrink-0"
+                  style={{ background: "var(--metric-up)" }}
+                />
+                <span
+                  class="text-[10px] font-medium tracking-tight truncate opacity-90"
+                  style={{ color: "var(--metric-up)" }}
+                >
+                  {formatCompactBytes(latestTick().upRate)}
+                </span>
+              </div>
             </button>
           }
         >
