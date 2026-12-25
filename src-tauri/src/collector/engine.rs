@@ -22,6 +22,8 @@ use tauri::AppHandle;
 use tokio::sync::{mpsc, oneshot};
 use tokio_tungstenite::connect_async;
 
+const BACKGROUND_FLUSH_INTERVAL_SEC: i64 = 30;
+
 struct TrackedConn {
     dims: ResolvedDims,
     meta: Arc<SecondMeta>,
@@ -1097,7 +1099,7 @@ pub fn spawn_collector_loop(app_handle: AppHandle, state: Arc<AppState>) {
                         }
 
                         // Adaptive WAL flush interval: responsive (1-5s) while desktop UI is open,
-                        // full 60s minute-aligned batching when running headless in background
+                        // 30s batching when running headless in background
                         // (with immediate sync flush on foreground queries / window reveal / pause / shutdown).
                         let flush_interval_sec: i64 = if !state.wave_subs.read().is_empty() {
                             let pref = state.settings.read().overview_refresh_sec;
@@ -1107,7 +1109,7 @@ pub fn spawn_collector_loop(app_handle: AppHandle, state: Arc<AppState>) {
                                 i64::from(pref.clamp(1, 15))
                             }
                         } else {
-                            60
+                            BACKGROUND_FLUSH_INTERVAL_SEC
                         };
                         if tick_ts - last_flush_ts >= flush_interval_sec || accumulator.len() >= 1500 {
                             match try_flush_accumulator(&mut accumulator, &mut db_conn, session_id, tick_ts, &state) {

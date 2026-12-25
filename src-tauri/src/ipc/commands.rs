@@ -35,7 +35,7 @@ pub async fn get_overview_snapshot(
     domain_mode: String,
     proxy_mode: String,
 ) -> Result<OverviewSnapshot, String> {
-    // Live sub-2-minute windows (e.g. "Last 1m") serve genuine 1-second resolution from memory
+    // Live windows up to 5 minutes (e.g. "1m", "5m") serve genuine 1-second resolution from memory
     // ONLY when the ring buffer covers the requested range; historical short zooms fall back to SQLite.
     let now_ts = chrono::Utc::now().timestamp();
     {

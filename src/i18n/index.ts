@@ -18,8 +18,9 @@ const zh = {
 
   // Time presets & Scope
   "time.1m": "1 分钟",
+  "time.5m": "5 分钟",
   "time.1h": "1 小时",
-  "time.today": "今日",
+  "time.24h": "24 小时",
   "time.7d": "7 天",
   "time.30d": "30 天",
   "scope.all": "全部",
@@ -286,8 +287,9 @@ const en: Record<I18nKey, string> = {
   "sidebar.connected": "Connected",
 
   "time.1m": "1m",
+  "time.5m": "5m",
   "time.1h": "1h",
-  "time.today": "Today",
+  "time.24h": "24h",
   "time.7d": "7d",
   "time.30d": "30d",
   "scope.all": "All",

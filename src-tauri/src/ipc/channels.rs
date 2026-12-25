@@ -14,7 +14,7 @@ pub fn subscribe_realtime_wave(
     let initial = state.runtime.read().latest_tick.clone();
     let _ = on_event.send(initial);
     state.wave_subs.write().insert(id, on_event);
-    // Flush any minute buckets buffered during headless 60s batching as soon as UI subscribes
+    // Flush any minute buckets buffered during headless 30s batching as soon as UI subscribes
     state.trigger_flush_async();
     id
 }

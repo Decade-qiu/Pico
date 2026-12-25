@@ -1,7 +1,7 @@
 import { createMemo, createSignal } from "solid-js";
 import type { DomainMode, ProxyMode, TrafficFilter, TrafficScope } from "../ipc/types";
 
-export type TimePreset = "1m" | "1h" | "today" | "7d" | "30d";
+export type TimePreset = "1m" | "5m" | "1h" | "24h" | "7d" | "30d";
 export type ChartScaleMode = "log" | "linear";
 
 export interface FilterChip {
@@ -12,7 +12,7 @@ export interface FilterChip {
   label: string;
 }
 
-const [preset, setPreset] = createSignal<TimePreset>("today");
+const [preset, setPreset] = createSignal<TimePreset>("24h");
 const [trafficScope, setTrafficScope] = createSignal<TrafficScope>("proxy");
 const [domainMode, setDomainMode] = createSignal<DomainMode>("root");
 const [proxyMode, setProxyMode] = createSignal<ProxyMode>("exit");
@@ -25,16 +25,13 @@ const [refreshTick, setRefreshTick] = createSignal<number>(0);
 function computeRange(p: TimePreset): [number, number] {
   const now = Math.floor(Date.now() / 1000);
   if (p === "1m") return [now - 59, now];
+  if (p === "5m") return [now - 299, now];
   const currentMin = now - (now % 60);
   // Half-open [start, end) upper bound so SQLite `bucket_ts < end_ts` includes the live minute
   // without leaking into the next whole minute/hour/day bucket on boundary seconds.
   const endExclusive = now + 1;
   if (p === "1h") return [currentMin - 59 * 60, endExclusive];
-  if (p === "today") {
-    const d = new Date();
-    d.setHours(0, 0, 0, 0);
-    return [Math.floor(d.getTime() / 1000), endExclusive];
-  }
+  if (p === "24h") return [currentMin - (24 * 3600 - 60), endExclusive];
   if (p === "30d") return [currentMin - (30 * 86400 - 60), endExclusive];
   return [currentMin - (7 * 86400 - 60), endExclusive];
 }

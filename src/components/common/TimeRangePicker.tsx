@@ -4,8 +4,9 @@ import { customRange, preset, selectPreset, type TimePreset } from "../../stores
 
 const PRESETS: { id: TimePreset; labelKey: I18nKey }[] = [
   { id: "1m", labelKey: "time.1m" },
+  { id: "5m", labelKey: "time.5m" },
   { id: "1h", labelKey: "time.1h" },
-  { id: "today", labelKey: "time.today" },
+  { id: "24h", labelKey: "time.24h" },
   { id: "7d", labelKey: "time.7d" },
   { id: "30d", labelKey: "time.30d" },
 ];

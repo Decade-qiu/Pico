@@ -1,5 +1,5 @@
 use crate::collector::accumulator::{AppProcBucketKey, BucketKey, BucketValue, ProcFactKey};
-use rusqlite::{params, Connection};
+use rusqlite::{params, Connection, TransactionBehavior};
 use rustc_hash::FxHashMap;
 
 pub fn start_sampling_session(
@@ -31,7 +31,9 @@ pub fn flush_minute_buckets(
         return Ok(());
     }
 
-    let tx = conn.transaction().map_err(|e| e.to_string())?;
+    let tx = conn
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(|e| e.to_string())?;
     if !buckets.is_empty() {
         let mut stmt = tx
             .prepare_cached(

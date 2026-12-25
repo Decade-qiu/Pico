@@ -237,7 +237,7 @@ fn trigger_graceful_exit_or_restart(app_handle: &AppHandle, state: &Arc<AppState
     let mut flush_done_rx = state.flush_done_tx.subscribe();
     let app = app_handle.clone();
     tauri::async_runtime::spawn(async move {
-        let _ = tokio::time::timeout(Duration::from_secs(1), flush_done_rx.wait_for(|&done| done))
+        let _ = tokio::time::timeout(Duration::from_secs(2), flush_done_rx.wait_for(|&done| done))
             .await;
         if restart {
             app.request_restart();

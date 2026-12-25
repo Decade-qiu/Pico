@@ -1,5 +1,5 @@
 use chrono::{Local, NaiveDate, TimeZone};
-use rusqlite::{params, Connection};
+use rusqlite::{params, Connection, TransactionBehavior};
 use rustc_hash::FxHashSet;
 use std::collections::BTreeSet;
 
@@ -77,7 +77,9 @@ where
         .and_then(|v| v.parse().ok())
         .unwrap_or(0);
 
-    let tx = conn.transaction().map_err(|e| e.to_string())?;
+    let tx = conn
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(|e| e.to_string())?;
 
     // 1. Rollup completed hours from stats_minute -> stats_hour (collapsing subdomains to root_id)
     if current_hour_start > last_hour_rolled {

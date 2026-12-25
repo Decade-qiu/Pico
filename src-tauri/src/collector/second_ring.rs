@@ -40,6 +40,9 @@ pub struct SecondFrame {
     pub deltas: Vec<SecondDelta>,
 }
 
+const MAX_RING_SPAN_SEC: i64 = 300;
+const MAX_RING_FRAMES: usize = 360;
+
 pub struct SecondRingBuffer {
     frames: VecDeque<SecondFrame>,
     max_frames: usize,
@@ -48,8 +51,8 @@ pub struct SecondRingBuffer {
 impl Default for SecondRingBuffer {
     fn default() -> Self {
         Self {
-            frames: VecDeque::with_capacity(128),
-            max_frames: 120,
+            frames: VecDeque::with_capacity(MAX_RING_FRAMES + 8),
+            max_frames: MAX_RING_FRAMES,
         }
     }
 }
@@ -72,11 +75,11 @@ impl SecondRingBuffer {
         self.frames.front().map(|f| f.ts)
     }
 
-    /// Returns true only when `[start_ts, end_ts]` is a live sub-2-minute window
+    /// Returns true only when `[start_ts, end_ts]` is a live sub-5-minute window
     /// fully covered by the in-memory ring buffer; historical short zooms or
     /// cold-start windows fall back to SQLite `stats_minute`.
     pub fn covers_range(&self, start_ts: i64, end_ts: i64, now_ts: i64) -> bool {
-        if end_ts < start_ts || end_ts - start_ts > 120 {
+        if end_ts < start_ts || end_ts - start_ts > MAX_RING_SPAN_SEC {
             return false;
         }
         if end_ts < now_ts - 5 {
@@ -176,7 +179,7 @@ impl SecondRingBuffer {
         let scope = filter.effective_scope();
         let start_ts = filter.start_ts;
         let end_ts = filter.end_ts.max(start_ts + 1);
-        let span = (end_ts - start_ts).clamp(1, 120) as usize;
+        let span = (end_ts - start_ts).clamp(1, MAX_RING_SPAN_SEC) as usize;
 
         let mut proxy_up = 0u64;
         let mut proxy_down = 0u64;
@@ -626,16 +629,17 @@ mod tests {
         assert!(!ring.covers_range(now - 59, now, now));
         assert!(ring.covers_range(now - 10, now, now));
 
-        // Full 120s buffered
+        // Full 360s buffered covers both 1m and 5m live presets
         let mut full_ring = SecondRingBuffer::default();
-        for ts in (now - 119)..=now {
+        for ts in (now - 359)..=now {
             full_ring.push_frame(ts, vec![]);
         }
         assert!(full_ring.covers_range(now - 59, now, now));
+        assert!(full_ring.covers_range(now - 299, now, now));
         // Historical 60s zoom 30 minutes ago must fall back to SQLite
         assert!(!full_ring.covers_range(now - 1860, now - 1800, now));
-        // Span > 120s must fall back to SQLite
-        assert!(!full_ring.covers_range(now - 121, now, now));
+        // Span > 300s must fall back to SQLite
+        assert!(!full_ring.covers_range(now - 301, now, now));
     }
 
     #[test]
