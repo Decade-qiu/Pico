@@ -1,0 +1,76 @@
+# AGENTS.md
+
+Guide for AI agents and contributors developing, verifying, and shipping **Pico**.
+
+---
+
+## Stack & Project Layout
+
+- **Backend & Shell**: Tauri v2 + Rust (`tokio`, `rusqlite` WAL, `tokio-tungstenite`, `reqwest`)
+- **Frontend**: SolidJS + TypeScript + Tailwind CSS v4 + uPlot + `@tanstack/solid-virtual`
+
+```text
+src-tauri/src/
+├── collector/   # Mihomo WS engine, app/icon resolver, 120s second ring, closed-conn ring
+├── db/          # SQLite schema migrations, DictCache, batch writer, rollup/GC, queries
+├── discovery/   # Local Clash/Mihomo config & port auto-discovery
+├── ipc/         # Tauri invoke commands and realtime stream channels
+├── macos/       # Hide-on-close window manager, system tray, pico-icon:// protocol
+├── mihomo/      # REST client, WS URL builder, API models
+├── config.rs    # settings.json persistence
+└── state.rs     # Shared AppState & LiveRuntimeStore
+
+src/
+├── components/  # charts (uPlot), common (icons, pickers), layout (sidebar, toolbar), tables
+├── i18n/        # zh / en reactive dictionary
+├── ipc/         # Typed Tauri invoke & channel wrappers
+├── pages/       # OverviewPage, ConnectionsPage, SettingsPage (Connection / General / Storage)
+├── stores/      # appStore, filterStore, connectionsStore
+├── styles/      # app.css (light & dark macOS semantic design tokens)
+└── utils/       # Byte/rate formatters and monotone spline / binary scale helpers
+```
+
+---
+
+## Non-Negotiable Rules
+
+### 1. Always Develop Against an Isolated Database
+- **Always run `make dev-isolated`** (`make dev` defaults to `dev-isolated` and writes to `.pico-dev-data/`).
+- **Never** run `make dev-shared` or bare `pnpm tauri dev` while the production `/Applications/Pico.app` is running. Two instances writing to the same SQLite database will double-count every connection delta and contend on writes.
+- Only use `make dev-shared` if production `Pico.app` has been explicitly quit from the menu bar first.
+
+### 2. Security & Local Proxy Safety
+- Never hardcode personal API secrets, custom controller ports, node names, or local absolute paths into source code, configs, or tracked docs.
+- Every `reqwest::Client` targeting the local Mihomo controller must call `.no_proxy()` so requests never loop through the system proxy port.
+
+### 3. UI, i18n & Cross-Platform Guardrails
+- **Design tokens & icons**: Use CSS variables from [src/styles/app.css](src/styles/app.css) and linear SVG icons from [src/components/common/Icons.tsx](src/components/common/Icons.tsx). Never mix raw system emojis into UI controls. All live-updating numbers must use `tabular-nums` with stable widths to prevent jitter.
+- **Bilingual parity**: Keep both `zh` and `en` dictionaries in sync in [src/i18n/index.ts](src/i18n/index.ts).
+- **Cross-platform builds**: Gate all macOS-only APIs (`window_vibrancy`, `TitleBarStyle`, `plutil`/`sips`/`osascript`) behind `#[cfg(target_os = "macos")]` so CI stays green on macOS, Windows, and Linux.
+- **IPC & capability sync**: When adding or editing Tauri commands or window/event calls, update `src-tauri/src/ipc/commands.rs`, `src-tauri/src/lib.rs` (`generate_handler!`), `src-tauri/capabilities/default.json`, `src/ipc/types.ts`, and `src/ipc/commands.ts` together.
+
+---
+
+## Development & Verification Workflow
+
+Run these commands after making changes:
+
+```bash
+# 1. Format Rust code (when editing src-tauri/)
+make fmt
+
+# 2. Mandatory full quality gate (must pass with 0 errors and 0 warnings)
+make check
+# Runs:
+#   pnpm build                                                        # tsc --noEmit && vite build
+#   cargo fmt --manifest-path src-tauri/Cargo.toml -- --check
+#   cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
+
+# 3. Run locally with an isolated database
+make dev-isolated
+```
+
+### Pre-Commit Checklist
+- [ ] `make check` passes with zero errors and zero Clippy warnings.
+- [ ] For chart or layout edits, verify both light and dark modes, zero console errors, smooth curve rendering, and cross-filtering.
+- [ ] For release verification, run `make build` (or `make install-mac`) and ensure `.pico-dev-data/` and `docs/dev/` remain untracked.

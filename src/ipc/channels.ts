@@ -1,0 +1,36 @@
+import { Channel, invoke } from "@tauri-apps/api/core";
+import type { ConnViewQuery, LiveConnItem, RealtimeWaveTick } from "./types";
+
+const isTauri = () => typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+
+export async function subscribeRealtimeWave(
+  onTick: (tick: RealtimeWaveTick) => void
+): Promise<() => void> {
+  if (!isTauri()) {
+    return () => {};
+  }
+  const channel = new Channel<RealtimeWaveTick>();
+  channel.onmessage = onTick;
+  const subId = await invoke<number>("subscribe_realtime_wave", { onEvent: channel });
+  return () => {
+    void invoke("unsubscribe_stream", { subId });
+  };
+}
+
+export async function subscribeConnectionsView(
+  query: ConnViewQuery,
+  onFrame: (items: LiveConnItem[]) => void
+): Promise<() => void> {
+  if (!isTauri()) {
+    return () => {};
+  }
+  const channel = new Channel<LiveConnItem[]>();
+  channel.onmessage = onFrame;
+  const subId = await invoke<number>("subscribe_connections_view", {
+    query,
+    onEvent: channel,
+  });
+  return () => {
+    void invoke("unsubscribe_stream", { subId });
+  };
+}

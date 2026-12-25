@@ -1,0 +1,110 @@
+mod collector;
+mod config;
+mod db;
+mod discovery;
+mod ipc;
+mod macos;
+mod mihomo;
+mod state;
+
+use crate::collector::engine::spawn_collector_loop;
+use crate::config::{load_or_init_settings, persist_settings};
+use crate::discovery::discover_local_backends;
+use crate::macos::icon_scheme::handle_pico_icon_request;
+use crate::macos::tray::setup_native_tray;
+use crate::macos::window::show_or_create_main_window;
+use crate::state::AppState;
+use std::env;
+use std::sync::atomic::Ordering;
+use std::sync::Arc;
+use tauri::{Manager, RunEvent};
+use tauri_plugin_autostart::MacosLauncher;
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    let app = tauri::Builder::default()
+        .plugin(tauri_plugin_autostart::init(
+            MacosLauncher::LaunchAgent,
+            Some(vec!["--silent"]),
+        ))
+        .register_uri_scheme_protocol("pico-icon", handle_pico_icon_request)
+        .setup(|app| {
+            let app_data_dir = match env::var("PICO_DATA_DIR") {
+                Ok(dir) if !dir.trim().is_empty() => std::path::PathBuf::from(dir.trim()),
+                _ => app.path().app_data_dir().map_err(|e| e.to_string())?,
+            };
+            let (initial_settings, is_first_run) = load_or_init_settings(&app_data_dir);
+            let state = AppState::new(app_data_dir.clone(), initial_settings);
+
+            // Ensure SQLite DB and schema exist immediately before any frontend IPC queries
+            let _ = db::open_writer_connection(&state.db_path)?;
+
+            app.manage(Arc::clone(&state));
+            setup_native_tray(app.handle(), Arc::clone(&state))?;
+
+            // Zero-config first launch auto-discovery
+            if is_first_run {
+                let state_boot = Arc::clone(&state);
+                tauri::async_runtime::spawn(async move {
+                    let found = discover_local_backends().await;
+                    if let Some(best) = found.into_iter().find(|b| b.reachable) {
+                        let mut next = state_boot.settings.read().clone();
+                        next.controller_url = best.controller_url;
+                        next.socket_path = best.socket_path;
+                        next.secret = best.secret;
+                        let _ = persist_settings(&state_boot.app_data_dir, &next);
+                        *state_boot.settings.write() = next.clone();
+                        let _ = state_boot.settings_tx.send(next);
+                    }
+                });
+            }
+
+            spawn_collector_loop(app.handle().clone(), Arc::clone(&state));
+
+            let silent_launch = env::args().any(|a| a == "--silent");
+            if !silent_launch {
+                show_or_create_main_window(app.handle())?;
+            }
+
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            ipc::commands::get_overview_snapshot,
+            ipc::commands::get_domain_children,
+            ipc::commands::get_app_processes,
+            ipc::commands::get_storage_stats,
+            ipc::commands::compact_database,
+            ipc::commands::clear_icon_cache,
+            ipc::commands::open_data_dir,
+            ipc::commands::test_controller_connection,
+            ipc::commands::close_connections,
+            ipc::commands::discover_controllers,
+            ipc::commands::get_settings,
+            ipc::commands::save_settings,
+            ipc::channels::subscribe_realtime_wave,
+            ipc::channels::subscribe_connections_view,
+            ipc::channels::unsubscribe_stream,
+        ])
+        .build(tauri::generate_context!())
+        .expect("error while building Pico Tauri application");
+
+    app.run(|app_handle, event| match event {
+        // Headless resident mode: closing the main window (Cmd+W) destroys the WebView
+        // to free 100% of WebKit memory, while preventing process exit unless explicitly quit.
+        RunEvent::ExitRequested { api, code, .. } => {
+            if let Some(state) = app_handle.try_state::<Arc<AppState>>() {
+                if !state.explicit_quit.load(Ordering::SeqCst) && code.is_none() {
+                    api.prevent_exit();
+                }
+            }
+        }
+        #[cfg(target_os = "macos")]
+        RunEvent::Reopen {
+            has_visible_windows,
+            ..
+        } if !has_visible_windows => {
+            let _ = show_or_create_main_window(app_handle);
+        }
+        _ => {}
+    });
+}

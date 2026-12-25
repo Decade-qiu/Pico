@@ -1,0 +1,312 @@
+interface IconProps {
+  class?: string;
+}
+
+export function OverviewIcon(props: IconProps) {
+  return (
+    <svg
+      viewBox="0 0 18 18"
+      class={props.class ?? "w-4 h-4 shrink-0"}
+      fill="none"
+      stroke="currentColor"
+      stroke-width="1.55"
+      stroke-linecap="round"
+      stroke-linejoin="round"
+    >
+      <path d="M2.5 13.5l3.5-4 3 2.5 4.2-6 2.3 1.8" />
+      <path d="M2.5 15.2h13" opacity="0.45" />
+    </svg>
+  );
+}
+
+export function ConnectionsIcon(props: IconProps) {
+  return (
+    <svg
+      viewBox="0 0 18 18"
+      class={props.class ?? "w-4 h-4 shrink-0"}
+      fill="none"
+      stroke="currentColor"
+      stroke-width="1.55"
+      stroke-linecap="round"
+      stroke-linejoin="round"
+    >
+      <path d="M2 9h2.8l2-4.8 3.2 9.6 2.1-4.8H16" />
+    </svg>
+  );
+}
+
+export function SettingsIcon(props: IconProps) {
+  return (
+    <svg
+      viewBox="0 0 18 18"
+      class={props.class ?? "w-4 h-4 shrink-0"}
+      fill="none"
+      stroke="currentColor"
+      stroke-width="1.55"
+      stroke-linecap="round"
+      stroke-linejoin="round"
+    >
+      <path d="M2.5 5.2h3.8M10.7 5.2h4.8M2.5 12.8h6.8M13.7 12.8h1.8" />
+      <circle cx="8.5" cy="5.2" r="2.1" />
+      <circle cx="11.5" cy="12.8" r="2.1" />
+    </svg>
+  );
+}
+
+export function SidebarToggleIcon(props: IconProps) {
+  return (
+    <svg
+      viewBox="0 0 18 18"
+      class={props.class ?? "w-4 h-4 shrink-0"}
+      fill="none"
+      stroke="currentColor"
+      stroke-width="1.5"
+      stroke-linecap="round"
+      stroke-linejoin="round"
+    >
+      <rect x="2.2" y="3" width="13.6" height="12" rx="2.4" />
+      <path d="M6.8 3.2v11.6" />
+    </svg>
+  );
+}
+
+export function RefreshIcon(props: IconProps) {
+  return (
+    <svg
+      viewBox="0 0 16 16"
+      class={props.class ?? "w-3.5 h-3.5 shrink-0"}
+      fill="none"
+      stroke="currentColor"
+      stroke-width="1.55"
+      stroke-linecap="round"
+      stroke-linejoin="round"
+    >
+      <path d="M13.5 8a5.5 5.5 0 1 1-1.4-3.7" />
+      <path d="M13.5 2.8v2.7h-2.7" />
+    </svg>
+  );
+}
+
+export function SearchIcon(props: IconProps) {
+  return (
+    <svg
+      viewBox="0 0 16 16"
+      class={props.class ?? "w-3.5 h-3.5 shrink-0"}
+      fill="none"
+      stroke="currentColor"
+      stroke-width="1.55"
+      stroke-linecap="round"
+      stroke-linejoin="round"
+    >
+      <circle cx="7.2" cy="7.2" r="4.5" />
+      <path d="M10.6 10.6L13.8 13.8" />
+    </svg>
+  );
+}
+
+export function ChevronRightIcon(props: IconProps) {
+  return (
+    <svg
+      viewBox="0 0 14 14"
+      class={props.class ?? "w-3 h-3 shrink-0"}
+      fill="none"
+      stroke="currentColor"
+      stroke-width="1.7"
+      stroke-linecap="round"
+      stroke-linejoin="round"
+    >
+      <path d="M5 3.2L8.8 7L5 10.8" />
+    </svg>
+  );
+}
+
+export function EyeIcon(props: IconProps) {
+  return (
+    <svg
+      viewBox="0 0 16 16"
+      class={props.class ?? "w-3.5 h-3.5 shrink-0"}
+      fill="none"
+      stroke="currentColor"
+      stroke-width="1.5"
+      stroke-linecap="round"
+      stroke-linejoin="round"
+    >
+      <path d="M1.8 8s2.3-4.2 6.2-4.2S14.2 8 14.2 8s-2.3 4.2-6.2 4.2S1.8 8 1.8 8Z" />
+      <circle cx="8" cy="8" r="1.8" />
+    </svg>
+  );
+}
+
+export function EyeOffIcon(props: IconProps) {
+  return (
+    <svg
+      viewBox="0 0 16 16"
+      class={props.class ?? "w-3.5 h-3.5 shrink-0"}
+      fill="none"
+      stroke="currentColor"
+      stroke-width="1.5"
+      stroke-linecap="round"
+      stroke-linejoin="round"
+    >
+      <path d="M2.2 2.2l11.6 11.6" />
+      <path d="M6.4 4.1A6.5 6.5 0 0 1 8 3.8c3.9 0 6.2 4.2 6.2 4.2a10.4 10.4 0 0 1-1.9 2.4" />
+      <path d="M9.6 11.9A6.5 6.5 0 0 1 8 12.2C4.1 12.2 1.8 8 1.8 8a10.6 10.6 0 0 1 2.4-2.8" />
+    </svg>
+  );
+}
+
+export function PauseIcon(props: IconProps) {
+  return (
+    <svg
+      viewBox="0 0 16 16"
+      class={props.class ?? "w-3.5 h-3.5 shrink-0"}
+      fill="currentColor"
+    >
+      <rect x="4" y="3.2" width="2.6" height="9.6" rx="0.9" />
+      <rect x="9.4" y="3.2" width="2.6" height="9.6" rx="0.9" />
+    </svg>
+  );
+}
+
+export function PlayIcon(props: IconProps) {
+  return (
+    <svg
+      viewBox="0 0 16 16"
+      class={props.class ?? "w-3.5 h-3.5 shrink-0"}
+      fill="currentColor"
+    >
+      <path d="M4.6 3.4a.8.8 0 0 1 1.2-.7l7.1 4.6a.8.8 0 0 1 0 1.4l-7.1 4.6a.8.8 0 0 1-1.2-.7V3.4Z" />
+    </svg>
+  );
+}
+
+export function CloseIcon(props: IconProps) {
+  return (
+    <svg
+      viewBox="0 0 14 14"
+      class={props.class ?? "w-3 h-3 shrink-0"}
+      fill="none"
+      stroke="currentColor"
+      stroke-width="1.65"
+      stroke-linecap="round"
+    >
+      <path d="M3.5 3.5l7 7M10.5 3.5l-7 7" />
+    </svg>
+  );
+}
+
+export function FolderIcon(props: IconProps) {
+  return (
+    <svg
+      viewBox="0 0 16 16"
+      class={props.class ?? "w-3.5 h-3.5 shrink-0"}
+      fill="none"
+      stroke="currentColor"
+      stroke-width="1.5"
+      stroke-linecap="round"
+      stroke-linejoin="round"
+    >
+      <path d="M2 4.5A1.5 1.5 0 0 1 3.5 3h2.8l1.4 1.5h4.8A1.5 1.5 0 0 1 14 6v5.5a1.5 1.5 0 0 1-1.5 1.5h-9A1.5 1.5 0 0 1 2 11.5v-7Z" />
+    </svg>
+  );
+}
+
+export function CompactIcon(props: IconProps) {
+  return (
+    <svg
+      viewBox="0 0 16 16"
+      class={props.class ?? "w-3.5 h-3.5 shrink-0"}
+      fill="none"
+      stroke="currentColor"
+      stroke-width="1.5"
+      stroke-linecap="round"
+      stroke-linejoin="round"
+    >
+      <path d="M8 2v4M5.8 4.2L8 6.4l2.2-2.2" />
+      <path d="M8 14v-4M5.8 11.8L8 9.6l2.2 2.2" />
+      <path d="M2.5 8h11" opacity="0.5" />
+    </svg>
+  );
+}
+
+export function TrashIcon(props: IconProps) {
+  return (
+    <svg
+      viewBox="0 0 16 16"
+      class={props.class ?? "w-3.5 h-3.5 shrink-0"}
+      fill="none"
+      stroke="currentColor"
+      stroke-width="1.5"
+      stroke-linecap="round"
+      stroke-linejoin="round"
+    >
+      <path d="M2.8 4.5h10.4M6 4.5V3.2A1.2 1.2 0 0 1 7.2 2h1.6A1.2 1.2 0 0 1 10 3.2v1.3" />
+      <path d="M4.2 4.5l.6 8.3a1.2 1.2 0 0 0 1.2 1.2h4a1.2 1.2 0 0 0 1.2-1.2l.6-8.3" />
+    </svg>
+  );
+}
+
+export function FilterIcon(props: IconProps) {
+  return (
+    <svg
+      viewBox="0 0 16 16"
+      class={props.class ?? "w-3.5 h-3.5 shrink-0"}
+      fill="none"
+      stroke="currentColor"
+      stroke-width="1.5"
+      stroke-linecap="round"
+      stroke-linejoin="round"
+    >
+      <path d="M2.5 3.5h11L9.4 8.2v4.1l-2.8 1.2V8.2L2.5 3.5Z" />
+    </svg>
+  );
+}
+
+export function BanIcon(props: IconProps) {
+  return (
+    <svg
+      viewBox="0 0 16 16"
+      class={props.class ?? "w-3.5 h-3.5 shrink-0"}
+      fill="none"
+      stroke="currentColor"
+      stroke-width="1.5"
+      stroke-linecap="round"
+    >
+      <circle cx="8" cy="8" r="5.5" />
+      <path d="M4.2 4.2l7.6 7.6" />
+    </svg>
+  );
+}
+
+export function CopyIcon(props: IconProps) {
+  return (
+    <svg
+      viewBox="0 0 16 16"
+      class={props.class ?? "w-3.5 h-3.5 shrink-0"}
+      fill="none"
+      stroke="currentColor"
+      stroke-width="1.5"
+      stroke-linecap="round"
+      stroke-linejoin="round"
+    >
+      <rect x="5.5" y="5.5" width="8" height="8" rx="1.5" />
+      <path d="M3.5 10.5H3a1.2 1.2 0 0 1-1.2-1.2V3A1.2 1.2 0 0 1 3 1.8h6.3A1.2 1.2 0 0 1 10.5 3v.5" />
+    </svg>
+  );
+}
+
+export function ArrowRightIcon(props: IconProps) {
+  return (
+    <svg
+      viewBox="0 0 14 14"
+      class={props.class ?? "w-3 h-3 shrink-0"}
+      fill="none"
+      stroke="currentColor"
+      stroke-width="1.55"
+      stroke-linecap="round"
+      stroke-linejoin="round"
+    >
+      <path d="M2.5 7h9M8 3.5L11.5 7 8 10.5" />
+    </svg>
+  );
+}

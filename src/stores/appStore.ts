@@ -1,0 +1,97 @@
+import { createSignal } from "solid-js";
+import { setLocale, type Locale } from "../i18n";
+import { getSettings, saveSettings } from "../ipc/commands";
+import type { AppSettings, NavPage, RealtimeWaveTick, SettingsTab } from "../ipc/types";
+import { setConnSearch, setConnTab } from "./connectionsStore";
+
+const [activePage, setActivePage] = createSignal<NavPage>("overview");
+const [settingsTab, setSettingsTab] = createSignal<SettingsTab>("connection");
+const [windowVisible, setWindowVisible] = createSignal<boolean>(true);
+
+const initialCollapsed =
+  typeof localStorage !== "undefined" && localStorage.getItem("pico.sidebarCollapsed") === "1";
+const [sidebarCollapsed, _setSidebarCollapsed] = createSignal<boolean>(initialCollapsed);
+
+export function setSidebarCollapsed(next: boolean) {
+  _setSidebarCollapsed(next);
+  if (typeof localStorage !== "undefined") {
+    localStorage.setItem("pico.sidebarCollapsed", next ? "1" : "0");
+  }
+}
+
+export function toggleSidebar() {
+  setSidebarCollapsed(!sidebarCollapsed());
+}
+
+export function openSettings(tab?: SettingsTab) {
+  if (tab) setSettingsTab(tab);
+  setActivePage("settings");
+}
+
+export function inspectInConnections(searchTerm: string) {
+  setConnTab("active");
+  setConnSearch(searchTerm);
+  setActivePage("connections");
+}
+
+const [appSettings, setAppSettings] = createSignal<AppSettings>({
+  controllerUrl: "http://127.0.0.1:9090",
+  socketPath: "",
+  secret: "",
+  autoStart: false,
+  showTraySpeed: false,
+  retentionMinuteDays: 7,
+  retentionHourDays: 90,
+  language: "zh",
+  overviewRefreshSec: 1,
+});
+
+export async function loadInitialSettings() {
+  try {
+    const cfg = await getSettings();
+    setAppSettings(cfg);
+    setLocale(cfg.language === "en" ? "en" : "zh");
+  } catch {
+    // ignore fallback
+  }
+}
+
+export async function updateAppSettingsPatch(patch: Partial<AppSettings>): Promise<AppSettings> {
+  const merged: AppSettings = { ...appSettings(), ...patch };
+  if (patch.language) {
+    setLocale(patch.language as Locale);
+  }
+  const saved = await saveSettings(merged);
+  setAppSettings(saved);
+  setLocale(saved.language === "en" ? "en" : "zh");
+  return saved;
+}
+
+const [latestTick, setLatestTick] = createSignal<RealtimeWaveTick>({
+  ts: Math.floor(Date.now() / 1000),
+  upRate: 0,
+  downRate: 0,
+  todayProxyUp: 0,
+  todayProxyDown: 0,
+  todayDirectUp: 0,
+  todayDirectDown: 0,
+  activeConns: 0,
+  coreMemoryBytes: 0,
+  connected: false,
+  backendMode: "Rule",
+  findProcessOff: false,
+});
+
+export {
+  activePage,
+  appSettings,
+  latestTick,
+  setActivePage,
+  setAppSettings,
+  setLatestTick,
+  setSettingsTab,
+  setWindowVisible,
+  settingsTab,
+  sidebarCollapsed,
+  windowVisible,
+};

@@ -1,0 +1,275 @@
+import { For, type JSX, Show } from "solid-js";
+import picoLogoUrl from "../../assets/pico-logo.png";
+import { t, type I18nKey } from "../../i18n";
+import type { NavPage } from "../../ipc/types";
+import {
+  activePage,
+  latestTick,
+  setActivePage,
+  sidebarCollapsed,
+  toggleSidebar,
+} from "../../stores/appStore";
+import { formatBytes, formatCompactBytes, formatRate } from "../../utils/format";
+import {
+  ConnectionsIcon,
+  OverviewIcon,
+  SettingsIcon,
+  SidebarToggleIcon,
+} from "../common/Icons";
+
+interface NavDef {
+  id: NavPage;
+  labelKey: I18nKey;
+  badge?: () => number;
+  icon: () => JSX.Element;
+}
+
+const PRIMARY_NAV: NavDef[] = [
+  {
+    id: "overview",
+    labelKey: "nav.overview",
+    icon: () => <OverviewIcon />,
+  },
+  {
+    id: "connections",
+    labelKey: "nav.connections",
+    badge: () => latestTick().activeConns,
+    icon: () => <ConnectionsIcon />,
+  },
+];
+
+export function VibrancySidebar() {
+  const collapsed = () => sidebarCollapsed();
+
+  const renderNavButton = (item: NavDef) => {
+    const isActive = () => activePage() === item.id;
+    const count = () => item.badge?.() ?? 0;
+
+    return (
+      <button
+        type="button"
+        data-active={isActive()}
+        title={collapsed() ? t(item.labelKey) : undefined}
+        onClick={() => setActivePage(item.id)}
+        class={`macos-nav-btn w-full flex items-center rounded-lg text-[13px] font-medium transition-colors cursor-pointer ${
+          collapsed()
+            ? "justify-center py-2 px-0 relative"
+            : "justify-between px-2.5 py-1.5"
+        }`}
+      >
+        <div class={`flex items-center ${collapsed() ? "" : "gap-2.5 min-w-0"}`}>
+          <span class={isActive() ? "opacity-100" : "opacity-75"}>{item.icon()}</span>
+          <Show when={!collapsed()}>
+            <span class="truncate">{t(item.labelKey)}</span>
+          </Show>
+        </div>
+
+        <Show when={!collapsed() && item.badge}>
+          <span
+            class="text-[11px] min-w-[22px] text-center px-1.5 py-0.2 rounded-full tabular-nums shrink-0"
+            style={{
+              background: isActive() ? "rgba(255,255,255,0.22)" : "var(--surface-control)",
+              color: isActive() ? "#ffffff" : "var(--label-secondary)",
+            }}
+          >
+            {count()}
+          </span>
+        </Show>
+
+        <Show when={collapsed() && item.badge && count() > 0}>
+          <span
+            class="absolute top-1 right-1.5 min-w-[14px] h-[14px] px-0.5 rounded-full text-[9px] leading-[14px] text-center tabular-nums font-semibold"
+            style={{
+              background: isActive() ? "#ffffff" : "var(--accent)",
+              color: isActive() ? "var(--accent)" : "#ffffff",
+            }}
+          >
+            {count() > 99 ? "99" : count()}
+          </span>
+        </Show>
+      </button>
+    );
+  };
+
+  return (
+    <aside
+      style={{ "border-color": "var(--separator)" }}
+      class={`shrink-0 h-full flex flex-col border-r bg-transparent transition-[width] duration-200 ease-out select-none ${
+        collapsed() ? "w-[84px]" : "w-[180px]"
+      }`}
+    >
+      {/* Top 52px macOS Traffic Lights Safe Area aligned with Unified Toolbar */}
+      <div
+        data-tauri-drag-region
+        class="h-[52px] shrink-0 flex items-center justify-end px-2.5"
+      >
+        <Show when={!collapsed()}>
+          <button
+            type="button"
+            onClick={toggleSidebar}
+            title={t("sidebar.collapse")}
+            class="macos-icon-btn"
+          >
+            <SidebarToggleIcon />
+          </button>
+        </Show>
+      </div>
+
+      {/* Brand Identity */}
+      <div
+        data-tauri-drag-region
+        class={`px-3 pb-3.5 pt-0.5 flex items-center ${
+          collapsed() ? "justify-center" : "gap-2.5"
+        }`}
+      >
+        <img
+          src={picoLogoUrl}
+          alt="Pico"
+          class="w-7 h-7 rounded-[7px] shadow-2xs ring-1 ring-black/8 dark:ring-white/15 shrink-0 pointer-events-none"
+        />
+        <Show when={!collapsed()}>
+          <div class="min-w-0 pointer-events-none">
+            <div class="text-[13.5px] font-semibold tracking-tight leading-none">Pico</div>
+            <div
+              class="text-[10.5px] mt-1 flex items-center gap-1.5 leading-none"
+              style={{ color: "var(--label-secondary)" }}
+            >
+              <span
+                class="w-1.5 h-1.5 rounded-full shrink-0"
+                style={{
+                  background: latestTick().connected
+                    ? "var(--status-ok)"
+                    : "var(--status-warn)",
+                }}
+              />
+              <span class="truncate">
+                {latestTick().connected
+                  ? `Mihomo · ${latestTick().backendMode}`
+                  : t("sidebar.waiting")}
+              </span>
+            </div>
+          </div>
+        </Show>
+      </div>
+
+      {/* Core Workspaces */}
+      <nav class="flex-1 px-2 py-0.5 space-y-0.5">
+        <For each={PRIMARY_NAV}>{(item) => renderNavButton(item)}</For>
+      </nav>
+
+      {/* Bottom Utility Zone: Settings + Live Telemetry Card */}
+      <div class="px-2 pb-2.5 pt-2 space-y-2">
+        <div
+          class="border-t pt-2"
+          style={{ "border-color": "var(--separator)" }}
+        >
+          {renderNavButton({
+            id: "settings",
+            labelKey: "nav.settings",
+            icon: () => <SettingsIcon />,
+          })}
+        </div>
+
+        {/* Sole persistent live-speed widget (clicking jumps to Live Connections) */}
+        <Show
+          when={!collapsed()}
+          fallback={
+            <button
+              type="button"
+              onClick={() => setActivePage("connections")}
+              style={{
+                background: "var(--surface-subtle)",
+              }}
+              class="w-full py-2 px-1 rounded-xl flex flex-col items-center gap-1 text-[10px] tabular-nums cursor-pointer hover:bg-black/[0.045] dark:hover:bg-white/[0.06] transition-colors"
+              title={`${t("sidebar.downRate")}: ${formatRate(latestTick().downRate)} · ${t(
+                "sidebar.upRate"
+              )}: ${formatRate(latestTick().upRate)}`}
+            >
+              <span
+                class="w-1.5 h-1.5 rounded-full"
+                style={{
+                  background: latestTick().connected
+                    ? "var(--status-ok)"
+                    : "var(--status-warn)",
+                }}
+              />
+              <span
+                class="font-semibold truncate max-w-full leading-tight"
+                style={{ color: "var(--metric-down)" }}
+              >
+                {formatCompactBytes(latestTick().downRate)}
+              </span>
+              <span
+                class="font-medium truncate max-w-full leading-tight opacity-85"
+                style={{ color: "var(--metric-up)" }}
+              >
+                {formatCompactBytes(latestTick().upRate)}
+              </span>
+            </button>
+          }
+        >
+          <button
+            type="button"
+            onClick={() => setActivePage("connections")}
+            style={{
+              background: "var(--surface-subtle)",
+            }}
+            class="w-full text-left p-2.5 rounded-xl space-y-1.5 cursor-pointer hover:bg-black/[0.045] dark:hover:bg-white/[0.055] transition-colors"
+          >
+            <div class="space-y-1 tabular-nums text-[11px]">
+              <div class="flex items-center justify-between gap-1">
+                <span
+                  class="flex items-center gap-1.5 text-[10.5px]"
+                  style={{ color: "var(--label-secondary)" }}
+                >
+                  <span
+                    class="w-1.5 h-1.5 rounded-full shrink-0"
+                    style={{ background: "var(--metric-down)" }}
+                  />
+                  {t("sidebar.downRate")}
+                </span>
+                <span
+                  class="font-semibold text-right min-w-[74px]"
+                  style={{ color: "var(--metric-down)" }}
+                >
+                  {formatRate(latestTick().downRate)}
+                </span>
+              </div>
+              <div class="flex items-center justify-between gap-1">
+                <span
+                  class="flex items-center gap-1.5 text-[10.5px]"
+                  style={{ color: "var(--label-secondary)" }}
+                >
+                  <span
+                    class="w-1.5 h-1.5 rounded-full shrink-0"
+                    style={{ background: "var(--metric-up)" }}
+                  />
+                  {t("sidebar.upRate")}
+                </span>
+                <span
+                  class="font-semibold text-right min-w-[74px]"
+                  style={{ color: "var(--metric-up)" }}
+                >
+                  {formatRate(latestTick().upRate)}
+                </span>
+              </div>
+            </div>
+
+            <div
+              class="flex items-center justify-between pt-1.5 border-t text-[10.5px] tabular-nums"
+              style={{
+                "border-color": "var(--separator)",
+                color: "var(--label-secondary)",
+              }}
+            >
+              <span>{t("sidebar.todayProxy")}</span>
+              <span class="font-medium" style={{ color: "var(--label-primary)" }}>
+                {formatBytes(latestTick().todayProxyDown + latestTick().todayProxyUp)}
+              </span>
+            </div>
+          </button>
+        </Show>
+      </div>
+    </aside>
+  );
+}

@@ -1,0 +1,165 @@
+use rusqlite::Connection;
+
+pub fn run_migrations(conn: &Connection) -> Result<(), String> {
+    conn.execute_batch(
+        "
+        CREATE TABLE IF NOT EXISTS meta_kv (
+            key   TEXT PRIMARY KEY,
+            value TEXT NOT NULL
+        ) WITHOUT ROWID;
+
+        CREATE TABLE IF NOT EXISTS dim_apps (
+            id           INTEGER PRIMARY KEY AUTOINCREMENT,
+            app_key      TEXT NOT NULL UNIQUE,
+            display_name TEXT NOT NULL,
+            bundle_id    TEXT,
+            bundle_path  TEXT,
+            icon_cache   TEXT
+        );
+
+        CREATE TABLE IF NOT EXISTS dim_domains (
+            id      INTEGER PRIMARY KEY AUTOINCREMENT,
+            domain  TEXT NOT NULL UNIQUE,
+            root_id INTEGER NOT NULL,
+            is_ip   INTEGER NOT NULL DEFAULT 0
+        );
+        CREATE INDEX IF NOT EXISTS idx_dim_domains_root_id ON dim_domains(root_id);
+
+        CREATE TABLE IF NOT EXISTS dim_proxies (
+            id          INTEGER PRIMARY KEY AUTOINCREMENT,
+            chain_full  TEXT NOT NULL UNIQUE,
+            exit_node   TEXT NOT NULL,
+            entry_group TEXT NOT NULL,
+            proxy_type  INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_dim_proxies_type_exit ON dim_proxies(proxy_type, exit_node);
+
+        CREATE TABLE IF NOT EXISTS dim_rules (
+            id           INTEGER PRIMARY KEY AUTOINCREMENT,
+            rule_full    TEXT NOT NULL UNIQUE,
+            rule_type    TEXT NOT NULL,
+            rule_payload TEXT NOT NULL DEFAULT ''
+        );
+
+        CREATE TABLE IF NOT EXISTS dim_clients (
+            id        INTEGER PRIMARY KEY AUTOINCREMENT,
+            source_ip TEXT NOT NULL UNIQUE,
+            alias     TEXT NOT NULL DEFAULT ''
+        );
+
+        CREATE TABLE IF NOT EXISTS dim_processes (
+            id           INTEGER PRIMARY KEY AUTOINCREMENT,
+            app_id       INTEGER NOT NULL,
+            process_name TEXT NOT NULL,
+            UNIQUE(app_id, process_name)
+        );
+        CREATE INDEX IF NOT EXISTS idx_dim_processes_app_id ON dim_processes(app_id);
+
+        CREATE TABLE IF NOT EXISTS stats_app_process_minute (
+            bucket_ts  INTEGER NOT NULL,
+            app_id     INTEGER NOT NULL,
+            process_id INTEGER NOT NULL,
+            proxy_type INTEGER NOT NULL,
+            up_bytes   INTEGER NOT NULL DEFAULT 0,
+            down_bytes INTEGER NOT NULL DEFAULT 0,
+            conn_count INTEGER NOT NULL DEFAULT 0,
+            PRIMARY KEY (bucket_ts, app_id, process_id, proxy_type)
+        ) WITHOUT ROWID;
+
+        CREATE TABLE IF NOT EXISTS stats_app_process_hour (
+            bucket_ts  INTEGER NOT NULL,
+            app_id     INTEGER NOT NULL,
+            process_id INTEGER NOT NULL,
+            proxy_type INTEGER NOT NULL,
+            up_bytes   INTEGER NOT NULL DEFAULT 0,
+            down_bytes INTEGER NOT NULL DEFAULT 0,
+            conn_count INTEGER NOT NULL DEFAULT 0,
+            PRIMARY KEY (bucket_ts, app_id, process_id, proxy_type)
+        ) WITHOUT ROWID;
+
+        CREATE TABLE IF NOT EXISTS stats_process_minute (
+            bucket_ts  INTEGER NOT NULL,
+            app_id     INTEGER NOT NULL,
+            process_id INTEGER NOT NULL,
+            domain_id  INTEGER NOT NULL,
+            proxy_id   INTEGER NOT NULL,
+            rule_id    INTEGER NOT NULL,
+            client_id  INTEGER NOT NULL DEFAULT 1,
+            protocol   INTEGER NOT NULL,
+            up_bytes   INTEGER NOT NULL DEFAULT 0,
+            down_bytes INTEGER NOT NULL DEFAULT 0,
+            conn_count INTEGER NOT NULL DEFAULT 0,
+            PRIMARY KEY (bucket_ts, app_id, process_id, domain_id, proxy_id, rule_id, client_id, protocol)
+        ) WITHOUT ROWID;
+
+        CREATE TABLE IF NOT EXISTS stats_process_hour (
+            bucket_ts  INTEGER NOT NULL,
+            app_id     INTEGER NOT NULL,
+            process_id INTEGER NOT NULL,
+            domain_id  INTEGER NOT NULL,
+            proxy_id   INTEGER NOT NULL,
+            rule_id    INTEGER NOT NULL,
+            client_id  INTEGER NOT NULL DEFAULT 1,
+            protocol   INTEGER NOT NULL,
+            up_bytes   INTEGER NOT NULL DEFAULT 0,
+            down_bytes INTEGER NOT NULL DEFAULT 0,
+            conn_count INTEGER NOT NULL DEFAULT 0,
+            PRIMARY KEY (bucket_ts, app_id, process_id, domain_id, proxy_id, rule_id, client_id, protocol)
+        ) WITHOUT ROWID;
+
+        CREATE TABLE IF NOT EXISTS stats_minute (
+            bucket_ts  INTEGER NOT NULL,
+            app_id     INTEGER NOT NULL,
+            domain_id  INTEGER NOT NULL,
+            proxy_id   INTEGER NOT NULL,
+            rule_id    INTEGER NOT NULL,
+            client_id  INTEGER NOT NULL DEFAULT 1,
+            protocol   INTEGER NOT NULL,
+            up_bytes   INTEGER NOT NULL DEFAULT 0,
+            down_bytes INTEGER NOT NULL DEFAULT 0,
+            conn_count INTEGER NOT NULL DEFAULT 0,
+            PRIMARY KEY (bucket_ts, app_id, domain_id, proxy_id, rule_id, client_id, protocol)
+        ) WITHOUT ROWID;
+
+        CREATE TABLE IF NOT EXISTS stats_hour (
+            bucket_ts  INTEGER NOT NULL,
+            app_id     INTEGER NOT NULL,
+            domain_id  INTEGER NOT NULL,
+            proxy_id   INTEGER NOT NULL,
+            rule_id    INTEGER NOT NULL,
+            client_id  INTEGER NOT NULL DEFAULT 1,
+            protocol   INTEGER NOT NULL,
+            up_bytes   INTEGER NOT NULL DEFAULT 0,
+            down_bytes INTEGER NOT NULL DEFAULT 0,
+            conn_count INTEGER NOT NULL DEFAULT 0,
+            PRIMARY KEY (bucket_ts, app_id, domain_id, proxy_id, rule_id, client_id, protocol)
+        ) WITHOUT ROWID;
+
+        CREATE TABLE IF NOT EXISTS stats_day (
+            bucket_ts  INTEGER NOT NULL,
+            app_id     INTEGER NOT NULL,
+            domain_id  INTEGER NOT NULL,
+            proxy_id   INTEGER NOT NULL,
+            rule_id    INTEGER NOT NULL,
+            client_id  INTEGER NOT NULL DEFAULT 1,
+            protocol   INTEGER NOT NULL,
+            up_bytes   INTEGER NOT NULL DEFAULT 0,
+            down_bytes INTEGER NOT NULL DEFAULT 0,
+            conn_count INTEGER NOT NULL DEFAULT 0,
+            PRIMARY KEY (bucket_ts, app_id, domain_id, proxy_id, rule_id, client_id, protocol)
+        ) WITHOUT ROWID;
+
+        CREATE TABLE IF NOT EXISTS sampling_sessions (
+            id          INTEGER PRIMARY KEY AUTOINCREMENT,
+            start_ts    INTEGER NOT NULL,
+            end_ts      INTEGER NOT NULL,
+            backend_url TEXT NOT NULL DEFAULT ''
+        );
+        CREATE INDEX IF NOT EXISTS idx_sampling_sessions_range ON sampling_sessions(start_ts, end_ts);
+
+        INSERT OR IGNORE INTO dim_clients (id, source_ip, alias) VALUES (1, '127.0.0.1', '本机');
+        INSERT OR IGNORE INTO meta_kv (key, value) VALUES ('schema_version', '1');
+        ",
+    )
+    .map_err(|e| e.to_string())
+}

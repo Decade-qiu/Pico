@@ -1,0 +1,170 @@
+use crate::collector::closed_ring::{ClosedRingBuffer, ConnViewQuery, LiveConnItem};
+use crate::collector::second_ring::SecondRingBuffer;
+use crate::config::AppSettings;
+use crate::mihomo::client::MihomoRestClient;
+use parking_lot::RwLock;
+use rustc_hash::FxHashMap;
+use serde::Serialize;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicU64};
+use std::sync::Arc;
+use tauri::ipc::Channel;
+use tokio::sync::watch;
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RealtimeWaveTick {
+    pub ts: i64,
+    pub up_rate: u64,
+    pub down_rate: u64,
+    pub today_proxy_up: u64,
+    pub today_proxy_down: u64,
+    pub today_direct_up: u64,
+    pub today_direct_down: u64,
+    pub active_conns: usize,
+    pub core_memory_bytes: u64,
+    pub connected: bool,
+    pub backend_mode: String,
+    pub find_process_off: bool,
+}
+
+impl Default for RealtimeWaveTick {
+    fn default() -> Self {
+        Self {
+            ts: 0,
+            up_rate: 0,
+            down_rate: 0,
+            today_proxy_up: 0,
+            today_proxy_down: 0,
+            today_direct_up: 0,
+            today_direct_down: 0,
+            active_conns: 0,
+            core_memory_bytes: 0,
+            connected: false,
+            backend_mode: "Rule".to_string(),
+            find_process_off: false,
+        }
+    }
+}
+
+pub struct ConnViewSub {
+    pub query: ConnViewQuery,
+    pub channel: Channel<Vec<LiveConnItem>>,
+}
+
+#[derive(Default)]
+pub struct LiveRuntimeStore {
+    pub latest_tick: RealtimeWaveTick,
+    pub active_conns: Vec<LiveConnItem>,
+    pub closed_ring: ClosedRingBuffer,
+    pub second_ring: SecondRingBuffer,
+    pub app_icons: FxHashMap<u32, String>,
+    pub top_live_apps: Vec<(String, u64)>,
+}
+
+pub struct TrayHandles {
+    pub status_item: tauri::menu::MenuItem<tauri::Wry>,
+    pub proxy_item: tauri::menu::MenuItem<tauri::Wry>,
+    pub direct_item: tauri::menu::MenuItem<tauri::Wry>,
+    pub top_apps_item: tauri::menu::MenuItem<tauri::Wry>,
+    pub open_item: tauri::menu::MenuItem<tauri::Wry>,
+    pub pause_item: tauri::menu::MenuItem<tauri::Wry>,
+    pub quit_item: tauri::menu::MenuItem<tauri::Wry>,
+}
+
+pub struct AppState {
+    pub app_data_dir: PathBuf,
+    pub db_path: PathBuf,
+    pub icons_dir: PathBuf,
+    pub settings: RwLock<AppSettings>,
+    pub settings_tx: watch::Sender<AppSettings>,
+    pub rest_client: MihomoRestClient,
+    pub runtime: RwLock<LiveRuntimeStore>,
+    pub wave_subs: RwLock<FxHashMap<u64, Channel<RealtimeWaveTick>>>,
+    pub conn_subs: RwLock<FxHashMap<u64, ConnViewSub>>,
+    pub next_sub_id: AtomicU64,
+    pub icon_cache_epoch: AtomicU64,
+    pub paused: AtomicBool,
+    pub explicit_quit: AtomicBool,
+    pub shutdown_tx: watch::Sender<bool>,
+    pub flush_done_tx: watch::Sender<bool>,
+    pub tray_handles: RwLock<Option<TrayHandles>>,
+}
+
+impl AppState {
+    pub fn new(app_data_dir: PathBuf, initial_settings: AppSettings) -> Arc<Self> {
+        let db_path = crate::db::default_db_path(&app_data_dir);
+        let icons_dir = app_data_dir.join("icons");
+        let (settings_tx, _) = watch::channel(initial_settings.clone());
+        let (shutdown_tx, _) = watch::channel(false);
+        let (flush_done_tx, _) = watch::channel(false);
+
+        Arc::new(Self {
+            app_data_dir,
+            db_path,
+            icons_dir,
+            settings: RwLock::new(initial_settings),
+            settings_tx,
+            rest_client: MihomoRestClient::new(),
+            runtime: RwLock::new(LiveRuntimeStore::default()),
+            wave_subs: RwLock::new(FxHashMap::default()),
+            conn_subs: RwLock::new(FxHashMap::default()),
+            next_sub_id: AtomicU64::new(1),
+            icon_cache_epoch: AtomicU64::new(0),
+            paused: AtomicBool::new(false),
+            explicit_quit: AtomicBool::new(false),
+            shutdown_tx,
+            flush_done_tx,
+            tray_handles: RwLock::new(None),
+        })
+    }
+
+    pub fn filter_and_sort_conns(&self, query: &ConnViewQuery) -> Vec<LiveConnItem> {
+        let rt = self.runtime.read();
+        let needle = query.search.trim().to_ascii_lowercase();
+
+        let source_iter: Box<dyn Iterator<Item = &LiveConnItem> + '_> = if query.tab == "closed" {
+            Box::new(rt.closed_ring.iter())
+        } else {
+            Box::new(rt.active_conns.iter())
+        };
+
+        let mut list: Vec<LiveConnItem> = source_iter
+            .filter(|item| {
+                if query.only_proxy && !item.is_proxy {
+                    return false;
+                }
+                if !needle.is_empty() {
+                    let matched = item.app_name.to_ascii_lowercase().contains(&needle)
+                        || item.target.to_ascii_lowercase().contains(&needle)
+                        || item.exit_node.to_ascii_lowercase().contains(&needle)
+                        || item.rule.to_ascii_lowercase().contains(&needle);
+                    if !matched {
+                        return false;
+                    }
+                }
+                true
+            })
+            .cloned()
+            .collect();
+
+        list.sort_unstable_by(|a, b| {
+            let ord = match query.sort_by.as_str() {
+                "total" => (a.up_bytes + a.down_bytes).cmp(&(b.up_bytes + b.down_bytes)),
+                "time" => a.start_ts.cmp(&b.start_ts),
+                _ => (a.up_rate + a.down_rate).cmp(&(b.up_rate + b.down_rate)),
+            };
+            if query.desc {
+                ord.reverse()
+            } else {
+                ord
+            }
+        });
+
+        let cap = query.limit.clamp(10, 1000);
+        if list.len() > cap {
+            list.truncate(cap);
+        }
+        list
+    }
+}

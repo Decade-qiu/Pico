@@ -1,0 +1,26 @@
+# Dependencies
+node_modules/
+
+# Frontend build
+dist/
+dist-ssr/
+*.local
+
+# Rust / Tauri build
+src-tauri/target/
+src-tauri/gen/
+
+# Local SQLite databases
+*.db
+*.db-wal
+*.db-shm
+
+# macOS & IDE
+.DS_Store
+.vscode/
+.idea/
+*.log
+
+# Local dev notes & isolated dev data
+docs/dev/
+.pico-dev-data/
