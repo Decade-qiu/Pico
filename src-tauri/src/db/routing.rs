@@ -1111,40 +1111,41 @@ pub fn query_entity_profile_with_plan(
         // 4. Sub-items (real processes for App when tier != Day; full subdomains for Domain when tier <= Minute)
         if is_app && !sub_items_archived {
             if let Some(aid) = resolved_app_id {
-                const PCOLS: &str =
-                    "bucket_ts, app_id, process_id, proxy_type, up_bytes, down_bytes, conn_count";
-                let proc_source = build_app_proc_source(
-                    to_query_tier(plan.data_tier),
-                    filter.start_ts,
-                    filter.end_ts,
-                    last_hourly,
-                    Some(aid),
-                    "f",
-                    PCOLS,
-                );
-                let proc_sql = format!(
-                    "SELECT dp.id, dp.process_name,
-                            SUM(f.up_bytes), SUM(f.down_bytes),
-                            SUM(CASE WHEN f.proxy_type = 1 THEN f.up_bytes + f.down_bytes ELSE 0 END),
-                            SUM(CASE WHEN f.proxy_type = 0 THEN f.up_bytes + f.down_bytes ELSE 0 END),
-                            SUM(f.conn_count)
-                     FROM {}
-                     JOIN dim_processes dp ON f.process_id = dp.id
-                     WHERE f.app_id = ?1 AND f.bucket_ts >= ?2 AND f.bucket_ts < ?3
-                     GROUP BY dp.id, dp.process_name
-                     ORDER BY (SUM(f.up_bytes) + SUM(f.down_bytes)) DESC, dp.process_name ASC
-                     LIMIT {MAX_PROFILE_SUB_ITEMS}",
-                    proc_source.sql
-                );
-                let mut stmt = tx.prepare(&proc_sql).map_err(|e| e.to_string())?;
-                let rows = stmt
-                    .query_map(
-                        [
-                            SqlValue::Integer(i64::from(aid)),
-                            SqlValue::Integer(proc_source.effective_start_ts),
-                            SqlValue::Integer(proc_source.effective_end_ts),
-                        ],
-                        |r| {
+                if filter.has_non_app_dim_filter() {
+                    let proc_source = build_fact_source(
+                        to_query_tier(plan.data_tier),
+                        filter.start_ts,
+                        filter.end_ts,
+                        last_hourly,
+                        0,
+                        true,
+                    );
+                    let (proc_where, proc_params) = build_where(
+                        &filter,
+                        proc_source.effective_start_ts,
+                        proc_source.effective_end_ts,
+                        false,
+                    );
+                    let proc_sql = format!(
+                        "SELECT dp.id, dp.process_name,
+                                SUM(f.up_bytes), SUM(f.down_bytes),
+                                SUM(CASE WHEN p.proxy_type = 1 THEN f.up_bytes + f.down_bytes ELSE 0 END),
+                                SUM(CASE WHEN p.proxy_type = 0 THEN f.up_bytes + f.down_bytes ELSE 0 END),
+                                SUM(f.conn_count)
+                         FROM {}
+                         JOIN dim_domains d ON f.domain_id = d.id
+                         JOIN dim_domains dr ON d.root_id = dr.id
+                         JOIN dim_proxies p ON f.proxy_id = p.id
+                         JOIN dim_processes dp ON f.process_id = dp.id
+                         WHERE {proc_where}
+                         GROUP BY dp.id, dp.process_name
+                         ORDER BY (SUM(f.up_bytes) + SUM(f.down_bytes)) DESC, dp.process_name ASC
+                         LIMIT {MAX_PROFILE_SUB_ITEMS}",
+                        proc_source.sql
+                    );
+                    let mut stmt = tx.prepare(&proc_sql).map_err(|e| e.to_string())?;
+                    let rows = stmt
+                        .query_map(params_from_iter(proc_params), |r| {
                             let up = r.get::<_, i64>(2)? as u64;
                             let dn = r.get::<_, i64>(3)? as u64;
                             Ok(ProfileSubItemDto {
@@ -1157,10 +1158,61 @@ pub fn query_entity_profile_with_plan(
                                 direct_bytes: r.get::<_, i64>(5)? as u64,
                                 conn_count: r.get::<_, i64>(6)? as u64,
                             })
-                        },
-                    )
-                    .map_err(|e| e.to_string())?;
-                sub_items = rows.filter_map(Result::ok).collect();
+                        })
+                        .map_err(|e| e.to_string())?;
+                    sub_items = rows.filter_map(Result::ok).collect();
+                } else {
+                    const PCOLS: &str =
+                        "bucket_ts, app_id, process_id, proxy_type, up_bytes, down_bytes, conn_count";
+                    let proc_source = build_app_proc_source(
+                        to_query_tier(plan.data_tier),
+                        filter.start_ts,
+                        filter.end_ts,
+                        last_hourly,
+                        Some(aid),
+                        "f",
+                        PCOLS,
+                    );
+                    let proc_sql = format!(
+                        "SELECT dp.id, dp.process_name,
+                                SUM(f.up_bytes), SUM(f.down_bytes),
+                                SUM(CASE WHEN f.proxy_type = 1 THEN f.up_bytes + f.down_bytes ELSE 0 END),
+                                SUM(CASE WHEN f.proxy_type = 0 THEN f.up_bytes + f.down_bytes ELSE 0 END),
+                                SUM(f.conn_count)
+                         FROM {}
+                         JOIN dim_processes dp ON f.process_id = dp.id
+                         WHERE f.app_id = ?1 AND f.bucket_ts >= ?2 AND f.bucket_ts < ?3
+                         GROUP BY dp.id, dp.process_name
+                         ORDER BY (SUM(f.up_bytes) + SUM(f.down_bytes)) DESC, dp.process_name ASC
+                         LIMIT {MAX_PROFILE_SUB_ITEMS}",
+                        proc_source.sql
+                    );
+                    let mut stmt = tx.prepare(&proc_sql).map_err(|e| e.to_string())?;
+                    let rows = stmt
+                        .query_map(
+                            [
+                                SqlValue::Integer(i64::from(aid)),
+                                SqlValue::Integer(proc_source.effective_start_ts),
+                                SqlValue::Integer(proc_source.effective_end_ts),
+                            ],
+                            |r| {
+                                let up = r.get::<_, i64>(2)? as u64;
+                                let dn = r.get::<_, i64>(3)? as u64;
+                                Ok(ProfileSubItemDto {
+                                    id: Some(r.get::<_, u32>(0)?),
+                                    name: r.get(1)?,
+                                    up_bytes: up,
+                                    down_bytes: dn,
+                                    total_bytes: up + dn,
+                                    proxy_bytes: r.get::<_, i64>(4)? as u64,
+                                    direct_bytes: r.get::<_, i64>(5)? as u64,
+                                    conn_count: r.get::<_, i64>(6)? as u64,
+                                })
+                            },
+                        )
+                        .map_err(|e| e.to_string())?;
+                    sub_items = rows.filter_map(Result::ok).collect();
+                }
             }
         } else if !is_app && !sub_items_archived && !is_ip {
             let sub_sql = format!(
@@ -1733,6 +1785,16 @@ mod tests {
                 rusqlite::params![bucket0, app.id, proc_id],
             )
             .unwrap();
+            tx.execute(
+                "INSERT INTO stats_process_minute VALUES (?1,?2,?3,?4,?5,?6,1,1,100000,900000,10)",
+                rusqlite::params![bucket0, app.id, proc_id, dom_split_a, p_proxy, r_match],
+            )
+            .unwrap();
+            tx.execute(
+                "INSERT INTO stats_process_minute VALUES (?1,?2,?3,?4,?5,?6,1,2,50000,450000,5)",
+                rusqlite::params![bucket0, app.id, proc_id, dom_split_b, p_direct, r_direct],
+            )
+            .unwrap();
             tx.commit().unwrap();
         }
 
@@ -1779,6 +1841,38 @@ mod tests {
             .iter()
             .any(|r| r.chain_full == "Proxy > Auto > HK-01"));
         assert!(prof.sub_items.iter().any(|s| s.name == "Browser Helper"));
+
+        // 1b. App entity profile with protocol filter queries full-dimension process table
+        let prof_udp = query_entity_profile_with_plan(
+            &mut conn,
+            &plan,
+            &EntityProfileRequest {
+                entity_type: "app".to_string(),
+                app_id: None,
+                app_key: Some("browser".to_string()),
+                app_name: None,
+                domain: None,
+                intent: RangeIntent::Explicit {
+                    start_ts: bucket0,
+                    end_ts: bucket1 + 60,
+                },
+                zoom: None,
+                anchor_ts: Some(bucket1 + 60),
+                filter: HistoryDimensionFilter {
+                    protocol: Some("udp".to_string()),
+                    ..Default::default()
+                },
+            },
+            &LiveCoverageSnapshot::default(),
+            0,
+            7,
+            30,
+        )
+        .unwrap();
+        assert_eq!(prof_udp.sub_items.len(), 1);
+        assert_eq!(prof_udp.sub_items[0].name, "Browser Helper");
+        assert_eq!(prof_udp.sub_items[0].total_bytes, 500_000);
+        assert_eq!(prof_udp.sub_items[0].direct_bytes, 500_000);
 
         // 2. Split-route audit even when top bar requests Proxy-only scope
         let split = query_routing_audit_with_plan(

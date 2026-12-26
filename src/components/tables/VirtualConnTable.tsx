@@ -19,6 +19,7 @@ import {
 import { AppIcon } from "../common/AppIcon";
 import { CopyRuleMenu } from "../common/CopyRuleMenu";
 import { CloseIcon, CopyIcon, RouteIcon } from "../common/Icons";
+import { dimensionFilter } from "../../stores/filterStore";
 import { openEntityProfile } from "../../stores/profileStore";
 import { isIpLiteral } from "../../utils/clashRule";
 
@@ -289,6 +290,11 @@ export function VirtualConnTable(props: VirtualConnTableProps) {
                     entityType: "app",
                     appName: conn().appName,
                     label: conn().appName,
+                    auditContext: {
+                      intent: { kind: "rolling", preset: "24h" },
+                      anchorTs: Math.floor(Date.now() / 1000),
+                      filter: dimensionFilter("all", "all"),
+                    },
                   })
                 }
                 class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10.5px] font-medium border cursor-pointer transition-colors"
@@ -308,6 +314,11 @@ export function VirtualConnTable(props: VirtualConnTableProps) {
                     entityType: "domain",
                     domain: conn().target,
                     label: conn().target,
+                    auditContext: {
+                      intent: { kind: "rolling", preset: "24h" },
+                      anchorTs: Math.floor(Date.now() / 1000),
+                      filter: dimensionFilter("all", "all"),
+                    },
                   })
                 }
                 class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10.5px] font-medium border cursor-pointer transition-colors"
