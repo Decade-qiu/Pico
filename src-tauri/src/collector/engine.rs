@@ -5,9 +5,12 @@ use crate::collector::normalizer::{
     classify_proxy_chains, encode_protocol, extract_target_and_root, normalize_rule,
 };
 use crate::collector::second_ring::{SecondDelta, SecondMeta};
+use crate::db::coverage::CoverageRecorder;
 use crate::db::dict_cache::{DictCache, LazyDictTx};
 use crate::db::rollup::{local_day_bounds, run_periodic_rollup_and_gc};
-use crate::db::writer::{flush_minute_buckets, start_sampling_session};
+use crate::db::writer::{
+    flush_coverage_only, flush_minute_buckets_with_coverage, start_sampling_session,
+};
 use crate::macos::tray::{refresh_tray_presentation, refresh_tray_title_only};
 use crate::mihomo::models::ConnectionsSnapshot;
 use crate::mihomo::stream::build_ws_url;
@@ -157,8 +160,13 @@ fn apply_committed_new_conns(
     }
 }
 
+fn sync_live_coverage(state: &AppState, coverage: &CoverageRecorder) {
+    *state.live_coverage.write() = coverage.export_snapshot();
+}
+
 fn try_flush_accumulator(
     accumulator: &mut MinuteAccumulator,
+    coverage: &mut CoverageRecorder,
     db_conn: &mut Connection,
     session_id: Option<i64>,
     now_ts: i64,
@@ -168,35 +176,71 @@ fn try_flush_accumulator(
         state
             .accumulator_has_pending
             .store(false, Ordering::Release);
+        state
+            .accumulator_oldest_bucket_ts
+            .store(i64::MAX, Ordering::Release);
         return Ok(false);
     }
     let (buckets, proc_buckets, proc_fact_buckets) = accumulator.take_all();
-    match flush_minute_buckets(
+    match flush_minute_buckets_with_coverage(
         db_conn,
         &buckets,
         &proc_buckets,
         &proc_fact_buckets,
         session_id,
         now_ts,
+        Some(coverage),
     ) {
         Ok(()) => {
             state
                 .accumulator_has_pending
                 .store(false, Ordering::Release);
+            state
+                .accumulator_oldest_bucket_ts
+                .store(i64::MAX, Ordering::Release);
+            sync_live_coverage(state, coverage);
             Ok(true)
         }
         Err(e) => {
             accumulator.merge_back(buckets, proc_buckets, proc_fact_buckets);
             state.accumulator_has_pending.store(true, Ordering::Release);
+            if let Some(oldest) = accumulator.oldest_bucket_ts() {
+                state
+                    .accumulator_oldest_bucket_ts
+                    .store(oldest, Ordering::Release);
+            }
             Err(e)
         }
     }
 }
 
+/// Flushes both minute buckets and coverage state transitions on explicit lifecycle boundaries
+/// (pause, disconnect, reconnect, shutdown) without adding any periodic idle writes.
+fn flush_on_state_transition(
+    accumulator: &mut MinuteAccumulator,
+    coverage: &mut CoverageRecorder,
+    db_conn: &mut Connection,
+    session_id: Option<i64>,
+    now_ts: i64,
+    state: &AppState,
+) -> Result<bool, String> {
+    if !accumulator.is_empty() {
+        return try_flush_accumulator(accumulator, coverage, db_conn, session_id, now_ts, state);
+    }
+    if coverage.has_unflushed_transitions() || coverage.open_is_active() {
+        flush_coverage_only(db_conn, coverage, session_id, now_ts)?;
+        sync_live_coverage(state, coverage);
+        return Ok(true);
+    }
+    Ok(false)
+}
+
+#[allow(clippy::too_many_arguments)]
 fn handle_flush_requests(
     first: Option<oneshot::Sender<()>>,
     flush_req_rx: &mut mpsc::UnboundedReceiver<Option<oneshot::Sender<()>>>,
     accumulator: &mut MinuteAccumulator,
+    coverage: &mut CoverageRecorder,
     db_conn: &mut Connection,
     session_id: Option<i64>,
     state: &AppState,
@@ -213,7 +257,7 @@ fn handle_flush_requests(
     }
 
     let now = chrono::Utc::now().timestamp();
-    match try_flush_accumulator(accumulator, db_conn, session_id, now, state) {
+    match try_flush_accumulator(accumulator, coverage, db_conn, session_id, now, state) {
         Ok(flushed) => {
             if flushed {
                 *last_flush_ts = now;
@@ -246,6 +290,7 @@ fn collect_protected_domains(
 #[allow(clippy::too_many_arguments)]
 fn run_rollup_cycle(
     accumulator: &mut MinuteAccumulator,
+    coverage: &mut CoverageRecorder,
     db_conn: &mut Connection,
     dict_cache: &mut DictCache,
     dict_cache_dirty: &mut bool,
@@ -258,7 +303,7 @@ fn run_rollup_cycle(
     last_flush_ts: &mut i64,
     last_rollup_ts: &mut i64,
 ) {
-    match try_flush_accumulator(accumulator, db_conn, session_id, now_ts, state) {
+    match try_flush_accumulator(accumulator, coverage, db_conn, session_id, now_ts, state) {
         Ok(flushed) => {
             if flushed {
                 *last_flush_ts = now_ts;
@@ -384,6 +429,7 @@ pub fn spawn_collector_loop(app_handle: AppHandle, state: Arc<AppState>) {
         let mut icon_attempted_keys: FxHashSet<String> = FxHashSet::default();
         let mut seen_icon_epoch = state.icon_cache_epoch.load(Ordering::Relaxed);
         let mut accumulator = MinuteAccumulator::default();
+        let mut coverage = CoverageRecorder::default();
         let mut backoff_ms = 1000u64;
         let mut last_ws_err_logged = false;
 
@@ -396,9 +442,16 @@ pub fn spawn_collector_loop(app_handle: AppHandle, state: Arc<AppState>) {
         loop {
             if *shutdown_rx.borrow() {
                 let now = chrono::Utc::now().timestamp();
-                if let Err(e) =
-                    try_flush_accumulator(&mut accumulator, &mut db_conn, None, now, &state)
-                {
+                coverage.on_shutdown(now);
+                sync_live_coverage(&state, &coverage);
+                if let Err(e) = flush_on_state_transition(
+                    &mut accumulator,
+                    &mut coverage,
+                    &mut db_conn,
+                    None,
+                    now,
+                    &state,
+                ) {
                     eprintln!("[pico] failed to flush buckets on shutdown: {e}");
                 }
                 let _ = state.flush_done_tx.send(true);
@@ -411,6 +464,7 @@ pub fn spawn_collector_loop(app_handle: AppHandle, state: Arc<AppState>) {
             if now_ts - last_rollup_ts >= 1800 {
                 run_rollup_cycle(
                     &mut accumulator,
+                    &mut coverage,
                     &mut db_conn,
                     &mut dict_cache,
                     &mut dict_cache_dirty,
@@ -452,6 +506,17 @@ pub fn spawn_collector_loop(app_handle: AppHandle, state: Arc<AppState>) {
                         "[pico] invalid controller URL '{}': {e}",
                         cfg.controller_url
                     );
+                    let disc_ts = chrono::Utc::now().timestamp();
+                    coverage.on_disconnected(disc_ts, "invalid_controller");
+                    sync_live_coverage(&state, &coverage);
+                    let _ = flush_on_state_transition(
+                        &mut accumulator,
+                        &mut coverage,
+                        &mut db_conn,
+                        None,
+                        disc_ts,
+                        &state,
+                    );
                     let sleep = tokio::time::sleep(Duration::from_secs(3));
                     tokio::pin!(sleep);
                     loop {
@@ -462,6 +527,7 @@ pub fn spawn_collector_loop(app_handle: AppHandle, state: Arc<AppState>) {
                                     first_req,
                                     &mut flush_req_rx,
                                     &mut accumulator,
+                                    &mut coverage,
                                     &mut db_conn,
                                     None,
                                     &state,
@@ -472,7 +538,9 @@ pub fn spawn_collector_loop(app_handle: AppHandle, state: Arc<AppState>) {
                             _ = shutdown_rx.changed() => {
                                 if *shutdown_rx.borrow() {
                                     let now = chrono::Utc::now().timestamp();
-                                    if let Err(fe) = try_flush_accumulator(&mut accumulator, &mut db_conn, None, now, &state) {
+                                    coverage.on_shutdown(now);
+                                    sync_live_coverage(&state, &coverage);
+                                    if let Err(fe) = flush_on_state_transition(&mut accumulator, &mut coverage, &mut db_conn, None, now, &state) {
                                         eprintln!("[pico] failed to flush buckets on shutdown: {fe}");
                                     }
                                     let _ = state.flush_done_tx.send(true);
@@ -499,6 +567,17 @@ pub fn spawn_collector_loop(app_handle: AppHandle, state: Arc<AppState>) {
                         );
                         last_ws_err_logged = true;
                     }
+                    let disc_ts = chrono::Utc::now().timestamp();
+                    coverage.on_disconnected(disc_ts, "connect_failed");
+                    sync_live_coverage(&state, &coverage);
+                    let _ = flush_on_state_transition(
+                        &mut accumulator,
+                        &mut coverage,
+                        &mut db_conn,
+                        None,
+                        disc_ts,
+                        &state,
+                    );
                     mark_disconnected(&app_handle, &state);
                     let sleep = tokio::time::sleep(Duration::from_millis(backoff_ms));
                     tokio::pin!(sleep);
@@ -510,6 +589,7 @@ pub fn spawn_collector_loop(app_handle: AppHandle, state: Arc<AppState>) {
                                     first_req,
                                     &mut flush_req_rx,
                                     &mut accumulator,
+                                    &mut coverage,
                                     &mut db_conn,
                                     None,
                                     &state,
@@ -524,7 +604,9 @@ pub fn spawn_collector_loop(app_handle: AppHandle, state: Arc<AppState>) {
                             _ = shutdown_rx.changed() => {
                                 if *shutdown_rx.borrow() {
                                     let now = chrono::Utc::now().timestamp();
-                                    if let Err(fe) = try_flush_accumulator(&mut accumulator, &mut db_conn, None, now, &state) {
+                                    coverage.on_shutdown(now);
+                                    sync_live_coverage(&state, &coverage);
+                                    if let Err(fe) = flush_on_state_transition(&mut accumulator, &mut coverage, &mut db_conn, None, now, &state) {
                                         eprintln!("[pico] failed to flush buckets on shutdown: {fe}");
                                     }
                                     let _ = state.flush_done_tx.send(true);
@@ -569,7 +651,9 @@ pub fn spawn_collector_loop(app_handle: AppHandle, state: Arc<AppState>) {
                     _ = shutdown_rx.changed() => {
                         if *shutdown_rx.borrow() {
                             let now = chrono::Utc::now().timestamp();
-                            if let Err(e) = try_flush_accumulator(&mut accumulator, &mut db_conn, session_id, now, &state) {
+                            coverage.on_shutdown(now);
+                            sync_live_coverage(&state, &coverage);
+                            if let Err(e) = flush_on_state_transition(&mut accumulator, &mut coverage, &mut db_conn, session_id, now, &state) {
                                 eprintln!("[pico] failed to flush buckets on shutdown: {e}");
                             }
                             let _ = state.flush_done_tx.send(true);
@@ -578,7 +662,9 @@ pub fn spawn_collector_loop(app_handle: AppHandle, state: Arc<AppState>) {
                     }
                     _ = settings_rx.changed() => {
                         let now = chrono::Utc::now().timestamp();
-                        match try_flush_accumulator(&mut accumulator, &mut db_conn, session_id, now, &state) {
+                        coverage.on_disconnected(now, "settings_changed");
+                        sync_live_coverage(&state, &coverage);
+                        match flush_on_state_transition(&mut accumulator, &mut coverage, &mut db_conn, session_id, now, &state) {
                             Ok(flushed) => {
                                 if flushed {
                                     last_flush_ts = now;
@@ -595,6 +681,7 @@ pub fn spawn_collector_loop(app_handle: AppHandle, state: Arc<AppState>) {
                             first_req,
                             &mut flush_req_rx,
                             &mut accumulator,
+                            &mut coverage,
                             &mut db_conn,
                             session_id,
                             &state,
@@ -617,6 +704,7 @@ pub fn spawn_collector_loop(app_handle: AppHandle, state: Arc<AppState>) {
                             let cur_cfg = state.settings.read().clone();
                             run_rollup_cycle(
                                 &mut accumulator,
+                                &mut coverage,
                                 &mut db_conn,
                                 &mut dict_cache,
                                 &mut dict_cache_dirty,
@@ -653,7 +741,9 @@ pub fn spawn_collector_loop(app_handle: AppHandle, state: Arc<AppState>) {
                             Some(Err(e)) => {
                                 eprintln!("[pico] Mihomo WebSocket stream error: {e}");
                                 let now = chrono::Utc::now().timestamp();
-                                match try_flush_accumulator(&mut accumulator, &mut db_conn, session_id, now, &state) {
+                                coverage.on_disconnected(now, "ws_error");
+                                sync_live_coverage(&state, &coverage);
+                                match flush_on_state_transition(&mut accumulator, &mut coverage, &mut db_conn, session_id, now, &state) {
                                     Ok(flushed) => {
                                         if flushed {
                                             last_flush_ts = now;
@@ -669,7 +759,9 @@ pub fn spawn_collector_loop(app_handle: AppHandle, state: Arc<AppState>) {
                             None => {
                                 eprintln!("[pico] Mihomo WebSocket stream closed by remote");
                                 let now = chrono::Utc::now().timestamp();
-                                match try_flush_accumulator(&mut accumulator, &mut db_conn, session_id, now, &state) {
+                                coverage.on_disconnected(now, "ws_closed");
+                                sync_live_coverage(&state, &coverage);
+                                match flush_on_state_transition(&mut accumulator, &mut coverage, &mut db_conn, session_id, now, &state) {
                                     Ok(flushed) => {
                                         if flushed {
                                             last_flush_ts = now;
@@ -691,7 +783,9 @@ pub fn spawn_collector_loop(app_handle: AppHandle, state: Arc<AppState>) {
                             if !was_paused {
                                 was_paused = true;
                                 let now = chrono::Utc::now().timestamp();
-                                match try_flush_accumulator(&mut accumulator, &mut db_conn, session_id, now, &state) {
+                                coverage.on_paused(now);
+                                sync_live_coverage(&state, &coverage);
+                                match flush_on_state_transition(&mut accumulator, &mut coverage, &mut db_conn, session_id, now, &state) {
                                     Ok(flushed) => {
                                         if flushed {
                                             last_flush_ts = now;
@@ -724,6 +818,9 @@ pub fn spawn_collector_loop(app_handle: AppHandle, state: Arc<AppState>) {
                             was_paused = false;
                             is_first_frame = true;
                             tracked_map.clear();
+                            let resume_ts = chrono::Utc::now().timestamp();
+                            coverage.on_resumed(resume_ts);
+                            sync_live_coverage(&state, &coverage);
                         }
 
                         let payload = msg.into_data();
@@ -732,6 +829,13 @@ pub fn spawn_collector_loop(app_handle: AppHandle, state: Arc<AppState>) {
                         };
 
                         let tick_ts = chrono::Utc::now().timestamp();
+                        let cov_transitioned = coverage.on_valid_frame(tick_ts);
+                        state
+                            .live_coverage_last_frame_ts
+                            .store(tick_ts, Ordering::Release);
+                        if cov_transitioned {
+                            sync_live_coverage(&state, &coverage);
+                        }
                         if tick_ts >= next_day_start || tick_ts < current_day_start {
                             let (new_start, new_next) = local_day_bounds(tick_ts);
                             if new_start != current_day_start {
@@ -1007,6 +1111,11 @@ pub fn spawn_collector_loop(app_handle: AppHandle, state: Arc<AppState>) {
 
                         if recorded_to_accumulator {
                             state.accumulator_has_pending.store(true, Ordering::Release);
+                            if let Some(oldest) = accumulator.oldest_bucket_ts() {
+                                state
+                                    .accumulator_oldest_bucket_ts
+                                    .store(oldest, Ordering::Release);
+                            }
                         }
                         if is_first_frame && !dict_resolution_err {
                             is_first_frame = false;
@@ -1112,7 +1221,7 @@ pub fn spawn_collector_loop(app_handle: AppHandle, state: Arc<AppState>) {
                             BACKGROUND_FLUSH_INTERVAL_SEC
                         };
                         if tick_ts - last_flush_ts >= flush_interval_sec || accumulator.len() >= 1500 {
-                            match try_flush_accumulator(&mut accumulator, &mut db_conn, session_id, tick_ts, &state) {
+                            match try_flush_accumulator(&mut accumulator, &mut coverage, &mut db_conn, session_id, tick_ts, &state) {
                                 Ok(_) => {
                                     last_flush_ts = tick_ts;
                                 }

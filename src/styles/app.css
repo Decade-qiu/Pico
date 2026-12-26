@@ -52,6 +52,17 @@
   --status-danger: #d93025;
   --status-danger-soft: rgba(217, 48, 37, 0.11);
 
+  /* Coverage Quality Bar Tokens */
+  --cov-collected: rgba(36, 161, 72, 0.55);
+  --cov-estimated: rgba(0, 122, 255, 0.38);
+  --cov-partial-a: rgba(199, 119, 0, 0.52);
+  --cov-partial-b: rgba(199, 119, 0, 0.14);
+  --cov-missing-a: rgba(217, 48, 37, 0.45);
+  --cov-missing-b: rgba(217, 48, 37, 0.1);
+  --cov-unknown-a: rgba(134, 134, 139, 0.36);
+  --cov-unknown-b: rgba(134, 134, 139, 0.08);
+  --cov-future: rgba(0, 0, 0, 0.045);
+
   --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.03), 0 0 0 0.5px rgba(0, 0, 0, 0.04);
   --shadow-segmented: 0 1px 2px rgba(0, 0, 0, 0.08), 0 0.5px 1px rgba(0, 0, 0, 0.05);
   --shadow-popover: 0 10px 30px rgba(0, 0, 0, 0.14), 0 2px 6px rgba(0, 0, 0, 0.06);
@@ -99,6 +110,16 @@
     --status-warn-soft: rgba(255, 159, 10, 0.16);
     --status-danger: #ff453a;
     --status-danger-soft: rgba(255, 69, 58, 0.16);
+
+    --cov-collected: rgba(48, 209, 88, 0.55);
+    --cov-estimated: rgba(10, 132, 255, 0.44);
+    --cov-partial-a: rgba(255, 159, 10, 0.56);
+    --cov-partial-b: rgba(255, 159, 10, 0.16);
+    --cov-missing-a: rgba(255, 69, 58, 0.52);
+    --cov-missing-b: rgba(255, 69, 58, 0.14);
+    --cov-unknown-a: rgba(152, 152, 157, 0.38);
+    --cov-unknown-b: rgba(152, 152, 157, 0.1);
+    --cov-future: rgba(255, 255, 255, 0.06);
 
     --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.22), 0 0 0 0.5px rgba(255, 255, 255, 0.04);
     --shadow-segmented: 0 1px 2px rgba(0, 0, 0, 0.35);
@@ -344,4 +365,42 @@ body,
 }
 .u-legend {
   display: none !important;
+}
+
+/* Textured coverage quality strips (accessible alongside text labels) */
+.cov-seg-collected {
+  background: var(--cov-collected);
+}
+.cov-seg-estimated {
+  background: var(--cov-estimated);
+}
+.cov-seg-partial {
+  background: repeating-linear-gradient(
+    -45deg,
+    var(--cov-partial-a),
+    var(--cov-partial-a) 3px,
+    var(--cov-partial-b) 3px,
+    var(--cov-partial-b) 6px
+  );
+}
+.cov-seg-uncollected {
+  background: repeating-linear-gradient(
+    -45deg,
+    var(--cov-missing-a),
+    var(--cov-missing-a) 3px,
+    var(--cov-missing-b) 3px,
+    var(--cov-missing-b) 6px
+  );
+}
+.cov-seg-unknown {
+  background: repeating-linear-gradient(
+    -45deg,
+    var(--cov-unknown-a),
+    var(--cov-unknown-a) 2.5px,
+    var(--cov-unknown-b) 2.5px,
+    var(--cov-unknown-b) 5px
+  );
+}
+.cov-seg-future {
+  background: var(--cov-future);
 }

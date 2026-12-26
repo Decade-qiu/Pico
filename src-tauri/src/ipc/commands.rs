@@ -1,9 +1,17 @@
 use crate::collector::second_ring::is_live_preset;
 use crate::config::{default_delay_test_url, persist_settings, AppSettings};
+use crate::db::history::{
+    history_dimension_page_from_ring, history_overview_from_ring, inspect_bucket_from_ring,
+    inspect_bucket_from_sqlite, query_history_dimension_page_with_plan,
+    query_history_overview_with_plan, BucketInspectRequest, BucketInspectionDto,
+    HistoryDimensionPageRequest, HistoryOverviewRequest, HistoryOverviewSnapshot,
+    RankedDimensionPage,
+};
 use crate::db::query::{
     query_app_processes, query_domain_children, query_overview_snapshot, query_storage_stats,
     OverviewSnapshot, RankItem, StorageStats, TrafficFilter,
 };
+use crate::db::time_range::{resolve_time_plan, validate_custom_local_range, LocalTimeValidation};
 use crate::db::{open_reader_connection, open_writer_connection};
 use crate::discovery::profiles::{
     detect_clash_client_app, fetch_subscription_userinfo, launch_clash_client,
@@ -91,6 +99,209 @@ pub async fn get_overview_snapshot(
 }
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub fn validate_custom_range(
+    start_date: String,
+    start_time: Option<String>,
+    start_utc_offset_sec: Option<i32>,
+    end_date: String,
+    end_time: Option<String>,
+    end_utc_offset_sec: Option<i32>,
+    anchor_ts: Option<i64>,
+) -> LocalTimeValidation {
+    let now_ts = anchor_ts.unwrap_or_else(|| chrono::Utc::now().timestamp());
+    validate_custom_local_range(
+        &start_date,
+        start_time.as_deref(),
+        start_utc_offset_sec,
+        &end_date,
+        end_time.as_deref(),
+        end_utc_offset_sec,
+        now_ts,
+    )
+}
+
+#[tauri::command]
+pub async fn get_history_overview(
+    state: State<'_, Arc<AppState>>,
+    request: HistoryOverviewRequest,
+) -> Result<HistoryOverviewSnapshot, String> {
+    let (retention_minute_days, retention_hour_days) = {
+        let cfg = state.settings.read();
+        (cfg.retention_minute_days, cfg.retention_hour_days)
+    };
+    let plan = resolve_time_plan(
+        &request.intent,
+        request.zoom,
+        &request.compare,
+        request.anchor_ts,
+        retention_minute_days,
+        retention_hour_days,
+    )?;
+
+    // Serve recent short zooms (e.g. 15s..300s inside 1m/5m live buffer) directly at 1s/5s precision
+    if plan.is_zoomed
+        && plan.compare.is_none()
+        && plan.display_end_ts - plan.display_start_ts <= 300
+    {
+        let now_ts = chrono::Utc::now().timestamp();
+        let inclusive_end = (plan.display_end_ts - 1).max(plan.display_start_ts);
+        let rt = state.runtime.read();
+        if rt
+            .second_ring
+            .covers_range(plan.display_start_ts, inclusive_end, now_ts)
+        {
+            return Ok(history_overview_from_ring(
+                &rt.second_ring,
+                &rt.app_icons,
+                &plan,
+                &request,
+            ));
+        }
+    }
+
+    // Flush at most once, and skip flushing completely for pure past intervals with no pending write dependency.
+    let flushed_ok = state
+        .request_flush_for_query_end(plan.query_end_ts, FOREGROUND_FLUSH_TIMEOUT)
+        .await;
+    let stale_flush_timeout = !flushed_ok;
+
+    let live_coverage = state.live_coverage.read().clone();
+    let live_active_last_ts = state.live_coverage_last_frame_ts.load(Ordering::Acquire);
+    let db_path = state.db_path.clone();
+
+    tokio::task::spawn_blocking(move || {
+        let mut conn = open_reader_connection(&db_path)?;
+        query_history_overview_with_plan(
+            &mut conn,
+            &plan,
+            &request,
+            &live_coverage,
+            live_active_last_ts,
+            retention_minute_days,
+            retention_hour_days,
+            stale_flush_timeout,
+        )
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn get_history_dimension_page(
+    state: State<'_, Arc<AppState>>,
+    request: HistoryDimensionPageRequest,
+) -> Result<RankedDimensionPage, String> {
+    let (retention_minute_days, retention_hour_days) = {
+        let cfg = state.settings.read();
+        (cfg.retention_minute_days, cfg.retention_hour_days)
+    };
+    let plan = resolve_time_plan(
+        &request.intent,
+        request.zoom,
+        &request.compare,
+        request.anchor_ts,
+        retention_minute_days,
+        retention_hour_days,
+    )?;
+
+    // Match get_history_overview's short-zoom SecondRingBuffer fast path so pagination /
+    // server-side search stays consistent with the zoomed 1s/5s chart and totals.
+    if plan.is_zoomed
+        && plan.compare.is_none()
+        && plan.display_end_ts - plan.display_start_ts <= 300
+    {
+        let now_ts = chrono::Utc::now().timestamp();
+        let inclusive_end = (plan.display_end_ts - 1).max(plan.display_start_ts);
+        let rt = state.runtime.read();
+        if rt
+            .second_ring
+            .covers_range(plan.display_start_ts, inclusive_end, now_ts)
+        {
+            return history_dimension_page_from_ring(
+                &rt.second_ring,
+                &rt.app_icons,
+                &plan,
+                &request,
+            );
+        }
+    }
+
+    let _ = state
+        .request_flush_for_query_end(plan.query_end_ts, FOREGROUND_FLUSH_TIMEOUT)
+        .await;
+
+    let live_coverage = state.live_coverage.read().clone();
+    let live_active_last_ts = state.live_coverage_last_frame_ts.load(Ordering::Acquire);
+    let db_path = state.db_path.clone();
+
+    tokio::task::spawn_blocking(move || {
+        let mut conn = open_reader_connection(&db_path)?;
+        query_history_dimension_page_with_plan(
+            &mut conn,
+            &plan,
+            &request,
+            &live_coverage,
+            live_active_last_ts,
+            retention_minute_days,
+            retention_hour_days,
+        )
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn inspect_time_bucket(
+    state: State<'_, Arc<AppState>>,
+    request: BucketInspectRequest,
+) -> Result<BucketInspectionDto, String> {
+    let now_ts = request
+        .anchor_ts
+        .unwrap_or_else(|| chrono::Utc::now().timestamp());
+    if request.prefer_live_ring {
+        let rt = state.runtime.read();
+        let inclusive_end = (request.end_ts - 1).max(request.start_ts);
+        if rt
+            .second_ring
+            .covers_range(request.start_ts, inclusive_end, now_ts)
+        {
+            return Ok(inspect_bucket_from_ring(
+                &rt.second_ring,
+                &rt.app_icons,
+                &request,
+            ));
+        }
+    }
+
+    let _ = state
+        .request_flush_for_query_end(request.end_ts, FOREGROUND_FLUSH_TIMEOUT)
+        .await;
+
+    let live_coverage = state.live_coverage.read().clone();
+    let live_active_last_ts = state.live_coverage_last_frame_ts.load(Ordering::Acquire);
+    let db_path = state.db_path.clone();
+    let (retention_minute_days, retention_hour_days) = {
+        let cfg = state.settings.read();
+        (cfg.retention_minute_days, cfg.retention_hour_days)
+    };
+
+    tokio::task::spawn_blocking(move || {
+        let mut conn = open_reader_connection(&db_path)?;
+        inspect_bucket_from_sqlite(
+            &mut conn,
+            &request,
+            &live_coverage,
+            live_active_last_ts,
+            retention_minute_days,
+            retention_hour_days,
+        )
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
 pub async fn close_connections(
     state: State<'_, Arc<AppState>>,
     ids: Option<Vec<String>>,
@@ -115,9 +326,11 @@ pub async fn get_domain_children(
     state: State<'_, Arc<AppState>>,
     filter: TrafficFilter,
     root_domain: String,
+    explicit_half_open: Option<bool>,
 ) -> Result<Vec<RankItem>, String> {
     let now_ts = chrono::Utc::now().timestamp();
-    {
+    let half_open = explicit_half_open.unwrap_or(false);
+    if !half_open {
         let rt = state.runtime.read();
         if rt
             .second_ring
@@ -127,8 +340,14 @@ pub async fn get_domain_children(
         }
     }
 
-    let filter = sqlite_filter(filter, now_ts);
-    state.request_flush_and_wait(FOREGROUND_FLUSH_TIMEOUT).await;
+    let filter = if half_open {
+        filter
+    } else {
+        sqlite_filter(filter, now_ts)
+    };
+    let _ = state
+        .request_flush_for_query_end(filter.end_ts, FOREGROUND_FLUSH_TIMEOUT)
+        .await;
 
     let db_path = state.db_path.clone();
     let (retention_minute_days, retention_hour_days) = {
@@ -154,9 +373,11 @@ pub async fn get_app_processes(
     state: State<'_, Arc<AppState>>,
     filter: TrafficFilter,
     app_id: u32,
+    explicit_half_open: Option<bool>,
 ) -> Result<Vec<RankItem>, String> {
     let now_ts = chrono::Utc::now().timestamp();
-    {
+    let half_open = explicit_half_open.unwrap_or(false);
+    if !half_open {
         let rt = state.runtime.read();
         if rt
             .second_ring
@@ -166,8 +387,14 @@ pub async fn get_app_processes(
         }
     }
 
-    let filter = sqlite_filter(filter, now_ts);
-    state.request_flush_and_wait(FOREGROUND_FLUSH_TIMEOUT).await;
+    let filter = if half_open {
+        filter
+    } else {
+        sqlite_filter(filter, now_ts)
+    };
+    let _ = state
+        .request_flush_for_query_end(filter.end_ts, FOREGROUND_FLUSH_TIMEOUT)
+        .await;
 
     let db_path = state.db_path.clone();
     let (retention_minute_days, retention_hour_days) = {

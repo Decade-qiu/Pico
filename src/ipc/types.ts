@@ -1,10 +1,323 @@
 export type DomainMode = "root" | "full";
 export type ProxyMode = "exit" | "group";
 export type DimensionKind = "app" | "domain" | "proxy" | "rule";
-export type TrafficScope = "all" | "proxy" | "direct";
+export type TrafficScope = "all" | "proxy" | "direct" | "proxy_and_direct";
 export type NavPage = "overview" | "connections" | "proxies" | "settings";
 export type SettingsTab = "connection" | "general" | "storage";
 export type ProxySortMode = "default" | "delay_asc" | "name_asc";
+export type RollingPreset = "1m" | "5m" | "1h" | "24h" | "7d" | "30d";
+export type CalendarPreset =
+  | "today"
+  | "yesterday"
+  | "this_week"
+  | "last_week"
+  | "this_month"
+  | "last_month";
+export type CompareMode = "off" | "previous_period" | "custom";
+export type RankSortMode = "total" | "delta_desc" | "delta_asc";
+export type CoverageState =
+  | "active"
+  | "paused"
+  | "disconnected"
+  | "partial"
+  | "unknown"
+  | "estimated";
+export type BucketCoverageState =
+  | "collected"
+  | "estimated"
+  | "partial"
+  | "uncollected"
+  | "unknown"
+  | "future";
+export type DeltaStatus =
+  | "off"
+  | "comparable"
+  | "new"
+  | "unchanged"
+  | "limited"
+  | "uncomparable";
+
+export type RangeIntent =
+  | { kind: "rolling"; preset: RollingPreset }
+  | { kind: "calendar"; preset: CalendarPreset }
+  | {
+      kind: "custom_local";
+      start_date: string;
+      start_time?: string;
+      start_utc_offset_sec?: number;
+      end_date: string;
+      end_time?: string;
+      end_utc_offset_sec?: number;
+    }
+  | { kind: "explicit"; start_ts: number; end_ts: number };
+
+export interface CompareConfig {
+  mode: CompareMode;
+  customStartDate?: string;
+  customStartTime?: string;
+  customStartUtcOffsetSec?: number;
+  customStartTs?: number;
+}
+
+export interface ExplicitRange {
+  startTs: number;
+  endTs: number;
+}
+
+export interface OffsetCandidate {
+  offsetSec: number;
+  label: string;
+  ts: number;
+}
+
+export interface LocalTimeValidation {
+  ok: boolean;
+  startTs?: number;
+  endTs?: number;
+  requestedEndTs?: number;
+  clippedToNow: boolean;
+  errorCode?: string;
+  suggestedStartTime?: string;
+  suggestedEndTime?: string;
+  startOffsetCandidates: OffsetCandidate[];
+  endOffsetCandidates: OffsetCandidate[];
+}
+
+export interface HistoryDimensionFilter {
+  onlyProxy: boolean;
+  trafficScope: TrafficScope;
+  includeApps: number[];
+  excludeApps: number[];
+  includeProcesses: number[];
+  excludeProcesses: number[];
+  includeDomains: string[];
+  excludeDomains: string[];
+  includeExitNodes: string[];
+  excludeExitNodes: string[];
+  includeEntryGroups: string[];
+  includeRules: number[];
+}
+
+export interface HistoryOverviewRequest {
+  intent: RangeIntent;
+  zoom?: ExplicitRange | null;
+  compare: CompareConfig;
+  anchorTs?: number | null;
+  filter: HistoryDimensionFilter;
+  domainMode: DomainMode;
+  proxyMode: ProxyMode;
+  pageSize?: number;
+  appSort?: RankSortMode;
+  domainSort?: RankSortMode;
+  proxySort?: RankSortMode;
+  ruleSort?: RankSortMode;
+}
+
+export interface HistoryDimensionPageRequest {
+  intent: RangeIntent;
+  zoom?: ExplicitRange | null;
+  compare: CompareConfig;
+  anchorTs?: number | null;
+  filter: HistoryDimensionFilter;
+  dimension: DimensionKind;
+  domainMode: DomainMode;
+  proxyMode: ProxyMode;
+  sort: RankSortMode;
+  search?: string;
+  offset: number;
+  limit: number;
+}
+
+export interface BucketInspectRequest {
+  startTs: number;
+  endTs: number;
+  parentStartTs?: number;
+  parentEndTs?: number;
+  filter: HistoryDimensionFilter;
+  domainMode: DomainMode;
+  proxyMode: ProxyMode;
+  preferLiveRing: boolean;
+  anchorTs?: number | null;
+}
+
+export interface ResolvedRangeMeta {
+  requestedStartTs: number;
+  requestedEndTs: number;
+  effectiveStartTs: number;
+  effectiveEndTs: number;
+  cutoffTs: number;
+  utcOffsetSec: number;
+  timezoneLabel: string;
+  isFixedHistory: boolean;
+  isClippedToNow: boolean;
+  isZoomed: boolean;
+  dataTier: "second" | "minute" | "hour" | "day" | string;
+  bucketSec: number;
+  coarsenedForBucketCap: boolean;
+  degradedReason?: string;
+}
+
+export interface ResolvedCompareMeta {
+  enabled: boolean;
+  comparable: boolean;
+  suspendReason?: string;
+  commonTier: "second" | "minute" | "hour" | "day" | string;
+  currentComparableStartTs: number;
+  currentComparableEndTs: number;
+  compareStartTs: number;
+  compareEndTs: number;
+  compareDisplayStartTs: number;
+  compareDisplayEndTs: number;
+  currentHasPartialTail: boolean;
+  boundaryTrimmed: boolean;
+  shortCompareMonth: boolean;
+  currentCalendarDays?: number;
+  compareCalendarDays?: number;
+  compareLabelKind: string;
+}
+
+export interface PeriodTotalsDto {
+  proxyUp: number;
+  proxyDown: number;
+  directUp: number;
+  directDown: number;
+  rejectUp: number;
+  rejectDown: number;
+  totalConns: number;
+  activeTotalBytes: number;
+}
+
+export interface MetricDeltaDto {
+  current: number;
+  compare?: number;
+  delta?: number;
+  deltaPct?: number;
+  status: DeltaStatus;
+  reason?: string;
+}
+
+export interface ProxyShareDeltaDto {
+  currentPct: number;
+  comparePct?: number;
+  deltaPp?: number;
+  status: DeltaStatus;
+  reason?: string;
+}
+
+export interface CoverageDetailSegment {
+  startTs: number;
+  endTs: number;
+  state: CoverageState;
+  reason?: string;
+}
+
+export interface CoverageSummaryDto {
+  totalSec: number;
+  activeSec: number;
+  estimatedSec: number;
+  partialSec: number;
+  pausedSec: number;
+  disconnectedSec: number;
+  missingSec: number;
+  unknownSec: number;
+  credibleForCompare: boolean;
+  archivedPrecision: "exact" | "hour_archived" | "day_archived" | string;
+  quality: "complete" | "partial" | "estimated" | "uncollected" | "unknown" | "waiting" | string;
+  segments: CoverageDetailSegment[];
+  segmentsTruncated: boolean;
+}
+
+export interface DeltaRankItem extends RankItem {
+  stableKey: string;
+  comparableCurrentBytes?: number;
+  compareTotalBytes?: number;
+  compareUpBytes?: number;
+  compareDownBytes?: number;
+  deltaBytes?: number;
+  deltaPct?: number;
+  deltaStatus: DeltaStatus;
+  deltaReason?: string;
+}
+
+export interface OtherSummaryDto {
+  itemCount: number;
+  upBytes: number;
+  downBytes: number;
+  totalBytes: number;
+  connCount: number;
+  share: number;
+  comparableCurrentBytes?: number;
+  compareTotalBytes?: number;
+  deltaBytes?: number;
+}
+
+export interface RankedDimensionPage {
+  items: DeltaRankItem[];
+  totalCount: number;
+  offset: number;
+  limit: number;
+  hasMore: boolean;
+  other?: OtherSummaryDto;
+}
+
+export interface CompareSeriesDto {
+  timestamps: (number | null)[];
+  down: (number | null)[];
+  up: (number | null)[];
+  bucketStates: BucketCoverageState[];
+  bucketReasons: (string | null)[];
+  comparableMask: boolean[];
+}
+
+export interface CompareSummaryDto {
+  meta: ResolvedCompareMeta;
+  coverage: CoverageSummaryDto;
+  comparableCurrent: PeriodTotalsDto;
+  compareTotals: PeriodTotalsDto;
+  proxyDelta: MetricDeltaDto;
+  directDelta: MetricDeltaDto;
+  activeDelta: MetricDeltaDto;
+  proxyShareDelta: ProxyShareDeltaDto;
+  connsDelta: MetricDeltaDto;
+  series?: CompareSeriesDto;
+  error?: string;
+}
+
+export interface HistoryOverviewSnapshot {
+  range: ResolvedRangeMeta;
+  staleFlushTimeout: boolean;
+  totals: PeriodTotalsDto;
+  earliestTs?: number;
+  series: [number[], number[], number[]];
+  bucketEnds: number[];
+  bucketStates: BucketCoverageState[];
+  bucketReasons: (string | null)[];
+  coverage: CoverageSummaryDto;
+  compare?: CompareSummaryDto;
+  apps: RankedDimensionPage;
+  domains: RankedDimensionPage;
+  proxies: RankedDimensionPage;
+  rules: RankedDimensionPage;
+}
+
+export interface BucketInspectionDto {
+  startTs: number;
+  endTs: number;
+  upBytes: number;
+  downBytes: number;
+  totalBytes: number;
+  connCount: number;
+  dataTier: string;
+  coverageState: BucketCoverageState;
+  coverageReason?: string;
+  coveredSec: number;
+  durationSec: number;
+  topApps: RankItem[];
+  topDomains: RankItem[];
+  canZoomDirectly: boolean;
+  suggestedZoomStartTs: number;
+  suggestedZoomEndTs: number;
+}
 
 export interface TrafficFilter {
   startTs: number;

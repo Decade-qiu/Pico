@@ -17,7 +17,7 @@ import {
   windowVisible,
 } from "./stores/appStore";
 import { hydrateWaveHistory, pushWaveTick } from "./stores/connectionsStore";
-import { bumpRefresh, clearAllChips } from "./stores/filterStore";
+import { bumpRefresh, isFixedHistoryRange, livePaused } from "./stores/filterStore";
 
 const isTauri = () => typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 
@@ -42,7 +42,7 @@ export function App() {
         if (disposed) return;
         const visible = Boolean(ev.payload);
         setWindowVisible(visible);
-        if (visible) {
+        if (visible && !isFixedHistoryRange() && !livePaused()) {
           bumpRefresh();
         }
       }).then((fn) => {
@@ -69,7 +69,7 @@ export function App() {
     const onDocVisibility = () => {
       const visible = !document.hidden;
       setWindowVisible(visible);
-      if (visible) bumpRefresh();
+      if (visible && !isFixedHistoryRange() && !livePaused()) bumpRefresh();
     };
     document.addEventListener("visibilitychange", onDocVisibility);
 
@@ -89,11 +89,6 @@ export function App() {
       } else if (e.metaKey && e.key === "3") {
         e.preventDefault();
         setActivePage("proxies");
-      } else if (e.key === "Escape" && activePage() === "overview") {
-        const tag = (e.target as HTMLElement | null)?.tagName;
-        if (tag !== "INPUT" && tag !== "TEXTAREA") {
-          clearAllChips();
-        }
       }
     };
     window.addEventListener("keydown", onKeyDown);

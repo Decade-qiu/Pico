@@ -10,6 +10,8 @@ pub enum TrafficScope {
     All,
     Proxy,
     Direct,
+    /// Explicit "Proxy + Direct" union excluding REJECT (used by Phase 2B billing drill-in)
+    ProxyAndDirect,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -62,6 +64,7 @@ impl TrafficFilter {
             Some("all") => TrafficScope::All,
             Some("direct") => TrafficScope::Direct,
             Some("proxy") => TrafficScope::Proxy,
+            Some("proxy_and_direct") => TrafficScope::ProxyAndDirect,
             _ => {
                 if self.only_proxy {
                     TrafficScope::Proxy
@@ -115,8 +118,8 @@ pub struct OverviewSnapshot {
     pub coverage: Vec<SamplingSegment>,
 }
 
-#[derive(Clone, Copy)]
-enum QueryTier {
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum QueryTier {
     Minute,
     Hour,
     Day,
@@ -170,7 +173,7 @@ fn select_tier_and_step(
     (tier, step_sec)
 }
 
-fn read_meta_i64(conn: &Connection, key: &str) -> i64 {
+pub(crate) fn read_meta_i64(conn: &Connection, key: &str) -> i64 {
     conn.query_row("SELECT value FROM meta_kv WHERE key = ?1", [key], |r| {
         r.get::<_, String>(0)
     })
@@ -187,18 +190,18 @@ fn floor_hour(ts: i64) -> i64 {
     ts - ts.rem_euclid(3600)
 }
 
-struct FactSource {
-    sql: String,
+pub(crate) struct FactSource {
+    pub(crate) sql: String,
     /// Inclusive lower bound aligned down to the coarsest bucket covering `start_ts`.
-    effective_start_ts: i64,
+    pub(crate) effective_start_ts: i64,
     /// Exclusive upper bound (`bucket_ts < effective_end_ts`).
-    effective_end_ts: i64,
+    pub(crate) effective_end_ts: i64,
 }
 
 /// Build the FROM table/subquery expression that stitches rolled-up historical tiers
 /// with real-time unrolled tail buckets (zero overlap, zero blind-spot gap,
 /// start aligned down to bucket floor and strict `< effective_end_ts` upper bound).
-fn build_fact_source(
+pub(crate) fn build_fact_source(
     tier: QueryTier,
     start_ts: i64,
     end_ts: i64,
@@ -352,7 +355,7 @@ fn build_fact_source(
     }
 }
 
-fn build_app_proc_source(
+pub(crate) fn build_app_proc_source(
     tier: QueryTier,
     start_ts: i64,
     end_ts: i64,
@@ -440,7 +443,7 @@ fn push_in_str(
     clauses.push(format!("{col} {op} ({})", placeholders.join(",")));
 }
 
-fn build_where(
+pub(crate) fn build_where(
     filter: &TrafficFilter,
     effective_start_ts: i64,
     effective_end_ts: i64,
@@ -459,6 +462,7 @@ fn build_where(
         match filter.effective_scope() {
             TrafficScope::Proxy => clauses.push("p.proxy_type = 1".to_string()),
             TrafficScope::Direct => clauses.push("p.proxy_type = 0".to_string()),
+            TrafficScope::ProxyAndDirect => clauses.push("p.proxy_type IN (0, 1)".to_string()),
             TrafficScope::All => {}
         }
     }
@@ -777,6 +781,7 @@ pub fn query_app_processes(
     let proxy_clause = match filter.effective_scope() {
         TrafficScope::Proxy => "AND f.proxy_type = 1",
         TrafficScope::Direct => "AND f.proxy_type = 0",
+        TrafficScope::ProxyAndDirect => "AND f.proxy_type IN (0, 1)",
         TrafficScope::All => "",
     };
 
@@ -951,6 +956,7 @@ pub(crate) fn query_overview_snapshot_at(
         TrafficScope::All => 0,
         TrafficScope::Proxy => 1,
         TrafficScope::Direct => 2,
+        TrafficScope::ProxyAndDirect => 3,
     };
     let (where_summary, params_summary) = build_where(
         filter,
@@ -964,12 +970,13 @@ pub(crate) fn query_overview_snapshot_at(
            COALESCE(SUM(CASE WHEN p.proxy_type = 1 THEN f.down_bytes ELSE 0 END), 0),
            COALESCE(SUM(CASE WHEN p.proxy_type = 0 THEN f.up_bytes ELSE 0 END), 0),
            COALESCE(SUM(CASE WHEN p.proxy_type = 0 THEN f.down_bytes ELSE 0 END), 0),
-           COALESCE(SUM(CASE WHEN (? = 0 OR (? = 1 AND p.proxy_type = 1) OR (? = 2 AND p.proxy_type = 0)) THEN f.conn_count ELSE 0 END), 0),
+           COALESCE(SUM(CASE WHEN (? = 0 OR (? = 1 AND p.proxy_type = 1) OR (? = 2 AND p.proxy_type = 0) OR (? = 3 AND p.proxy_type IN (0, 1))) THEN f.conn_count ELSE 0 END), 0),
            COALESCE(SUM(f.up_bytes + f.down_bytes), 0)
          {base_joins}
          WHERE {where_summary}"
     );
     let mut summary_all_params = vec![
+        SqlValue::Integer(scope_code),
         SqlValue::Integer(scope_code),
         SqlValue::Integer(scope_code),
         SqlValue::Integer(scope_code),
@@ -999,6 +1006,7 @@ pub(crate) fn query_overview_snapshot_at(
     let active_total_bytes = match scope {
         TrafficScope::Proxy => proxy_up + proxy_down,
         TrafficScope::Direct => direct_up + direct_down,
+        TrafficScope::ProxyAndDirect => proxy_up + proxy_down + direct_up + direct_down,
         TrafficScope::All => all_total_bytes,
     };
     let denom = (active_total_bytes.max(1)) as f64;
@@ -1114,6 +1122,7 @@ pub(crate) fn query_overview_snapshot_at(
     let proc_scope_clause = match scope {
         TrafficScope::Proxy => "AND pf.proxy_type = 1",
         TrafficScope::Direct => "AND pf.proxy_type = 0",
+        TrafficScope::ProxyAndDirect => "AND pf.proxy_type IN (0, 1)",
         TrafficScope::All => "",
     };
     let mut app_proc_meta: FxHashMap<u32, (u64, Option<String>)> = FxHashMap::default();

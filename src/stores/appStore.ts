@@ -3,7 +3,12 @@ import { setLocale, type Locale } from "../i18n";
 import { getSettings, saveSettings } from "../ipc/commands";
 import type { AppSettings, NavPage, RealtimeWaveTick, SettingsTab } from "../ipc/types";
 import { setConnSearch, setConnTab } from "./connectionsStore";
-import { bumpRefresh, customRange, livePaused, preset } from "./filterStore";
+import {
+  bumpRefresh,
+  isFixedHistoryRange,
+  isLiveRingMode,
+  livePaused,
+} from "./filterStore";
 
 const [activePage, _setActivePage] = createSignal<NavPage>("overview");
 const [settingsTab, setSettingsTab] = createSignal<SettingsTab>("connection");
@@ -13,9 +18,9 @@ function setActivePage(next: NavPage) {
   const prev = activePage();
   batch(() => {
     if (next === "overview" && prev !== "overview") {
-      // Refresh preset range before mounting OverviewPage so returning from another tab never
-      // fires a stale query that bypasses SecondRingBuffer; preserve frozen DB presets when paused.
-      if (!customRange() && (!livePaused() || preset() === "1m" || preset() === "5m")) {
+      // Refresh open range before mounting OverviewPage so returning from another tab never
+      // fires a stale query that bypasses SecondRingBuffer; preserve fixed history or frozen paused cutoff.
+      if (!isFixedHistoryRange() && (!livePaused() || isLiveRingMode())) {
         bumpRefresh();
       }
     }

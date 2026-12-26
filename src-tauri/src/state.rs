@@ -1,13 +1,14 @@
 use crate::collector::closed_ring::{ClosedRingBuffer, ConnViewQuery, LiveConnItem};
 use crate::collector::second_ring::SecondRingBuffer;
 use crate::config::AppSettings;
+use crate::db::coverage::LiveCoverageSnapshot;
 use crate::mihomo::client::MihomoRestClient;
 use crate::mihomo::models::SubscriptionInfoDto;
 use parking_lot::{Mutex, RwLock};
 use rustc_hash::FxHashMap;
 use serde::Serialize;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 use tauri::ipc::Channel;
@@ -114,6 +115,9 @@ pub struct AppState {
     pub flush_req_tx: mpsc::UnboundedSender<Option<oneshot::Sender<()>>>,
     pub flush_req_rx: Mutex<Option<mpsc::UnboundedReceiver<Option<oneshot::Sender<()>>>>>,
     pub accumulator_has_pending: AtomicBool,
+    pub accumulator_oldest_bucket_ts: AtomicI64,
+    pub live_coverage: RwLock<LiveCoverageSnapshot>,
+    pub live_coverage_last_frame_ts: AtomicI64,
     pub next_sub_id: AtomicU64,
     pub icon_cache_epoch: AtomicU64,
     pub paused: AtomicBool,
@@ -148,6 +152,9 @@ impl AppState {
             flush_req_tx,
             flush_req_rx: Mutex::new(Some(flush_req_rx)),
             accumulator_has_pending: AtomicBool::new(false),
+            accumulator_oldest_bucket_ts: AtomicI64::new(i64::MAX),
+            live_coverage: RwLock::new(LiveCoverageSnapshot::default()),
+            live_coverage_last_frame_ts: AtomicI64::new(0),
             next_sub_id: AtomicU64::new(1),
             icon_cache_epoch: AtomicU64::new(0),
             paused: AtomicBool::new(false),
@@ -166,13 +173,34 @@ impl AppState {
     /// Requests an immediate collector flush and waits up to `timeout` for SQLite commit
     /// confirmation before foreground queries open a read snapshot.
     pub async fn request_flush_and_wait(&self, timeout: Duration) {
+        let _ = self.request_flush_and_wait_status(timeout).await;
+    }
+
+    /// Returns `true` if flushed (or nothing pending), `false` if timed out waiting for flush.
+    pub async fn request_flush_and_wait_status(&self, timeout: Duration) -> bool {
         if !self.accumulator_has_pending.load(Ordering::Acquire) {
-            return;
+            return true;
         }
         let (tx, rx) = oneshot::channel();
         if self.flush_req_tx.send(Some(tx)).is_ok() {
-            let _ = tokio::time::timeout(timeout, rx).await;
+            tokio::time::timeout(timeout, rx).await.is_ok()
+        } else {
+            true
         }
+    }
+
+    /// Skips flushing entirely when querying a pure past window that has no dependency on
+    /// buffered in-memory minute buckets (`oldest_pending >= query_end_ts`).
+    /// Returns `true` if up-to-date (skipped or flushed), `false` if flush timed out.
+    pub async fn request_flush_for_query_end(&self, query_end_ts: i64, timeout: Duration) -> bool {
+        if !self.accumulator_has_pending.load(Ordering::Acquire) {
+            return true;
+        }
+        let oldest = self.accumulator_oldest_bucket_ts.load(Ordering::Acquire);
+        if oldest >= query_end_ts {
+            return true;
+        }
+        self.request_flush_and_wait_status(timeout).await
     }
 
     pub fn filter_and_sort_conns(&self, query: &ConnViewQuery) -> Vec<LiveConnItem> {

@@ -396,3 +396,119 @@ export function CheckIcon(props: IconProps) {
     </svg>
   );
 }
+
+export function CalendarIcon(props: IconProps) {
+  return (
+    <svg
+      viewBox="0 0 16 16"
+      class={props.class ?? "w-3.5 h-3.5 shrink-0"}
+      fill="none"
+      stroke="currentColor"
+      stroke-width="1.5"
+      stroke-linecap="round"
+      stroke-linejoin="round"
+    >
+      <rect x="2.2" y="3.2" width="11.6" height="10.6" rx="2" />
+      <path d="M5.2 2v2.4M10.8 2v2.4M2.4 6.5h11.2" />
+    </svg>
+  );
+}
+
+export function ChevronDownIcon(props: IconProps) {
+  return (
+    <svg
+      viewBox="0 0 14 14"
+      class={props.class ?? "w-3 h-3 shrink-0"}
+      fill="none"
+      stroke="currentColor"
+      stroke-width="1.7"
+      stroke-linecap="round"
+      stroke-linejoin="round"
+    >
+      <path d="M3.2 5.2L7 9l3.8-3.8" />
+    </svg>
+  );
+}
+
+export function ArrowLeftIcon(props: IconProps) {
+  return (
+    <svg
+      viewBox="0 0 14 14"
+      class={props.class ?? "w-3 h-3 shrink-0"}
+      fill="none"
+      stroke="currentColor"
+      stroke-width="1.6"
+      stroke-linecap="round"
+      stroke-linejoin="round"
+    >
+      <path d="M11.5 7h-9M6 3.5L2.5 7 6 10.5" />
+    </svg>
+  );
+}
+
+export function PlusIcon(props: IconProps) {
+  return (
+    <svg
+      viewBox="0 0 14 14"
+      class={props.class ?? "w-3 h-3 shrink-0"}
+      fill="none"
+      stroke="currentColor"
+      stroke-width="1.7"
+      stroke-linecap="round"
+    >
+      <path d="M7 2.8v8.4M2.8 7h8.4" />
+    </svg>
+  );
+}
+
+export function PeakIcon(props: IconProps) {
+  return (
+    <svg
+      viewBox="0 0 16 16"
+      class={props.class ?? "w-3.5 h-3.5 shrink-0"}
+      fill="none"
+      stroke="currentColor"
+      stroke-width="1.5"
+      stroke-linecap="round"
+      stroke-linejoin="round"
+    >
+      <path d="M2 12.2l3.4-4.2 2.2 2.2 3.4-6.4 3 8.4" />
+      <circle cx="11" cy="3.8" r="1.2" fill="currentColor" stroke="none" />
+    </svg>
+  );
+}
+
+export function WarningIcon(props: IconProps) {
+  return (
+    <svg
+      viewBox="0 0 16 16"
+      class={props.class ?? "w-3.5 h-3.5 shrink-0"}
+      fill="none"
+      stroke="currentColor"
+      stroke-width="1.5"
+      stroke-linecap="round"
+      stroke-linejoin="round"
+    >
+      <path d="M8 2.4L14 13H2L8 2.4Z" />
+      <path d="M8 6.4v3" />
+      <circle cx="8" cy="11.2" r="0.65" fill="currentColor" stroke="none" />
+    </svg>
+  );
+}
+
+export function CompareIcon(props: IconProps) {
+  return (
+    <svg
+      viewBox="0 0 16 16"
+      class={props.class ?? "w-3.5 h-3.5 shrink-0"}
+      fill="none"
+      stroke="currentColor"
+      stroke-width="1.5"
+      stroke-linecap="round"
+      stroke-linejoin="round"
+    >
+      <path d="M2.2 11.5l3.2-3.5 2.8 2 5.6-5.8" />
+      <path d="M2.2 7.2l3.2-2.2 2.8 1.6 5.6-3.4" stroke-dasharray="2.2 2.2" opacity="0.7" />
+    </svg>
+  );
+}

@@ -7,66 +7,123 @@ import {
   onCleanup,
   onMount,
   Show,
+  untrack,
 } from "solid-js";
 import { TimeSeriesChart } from "../components/charts/TimeSeriesChart";
 import { AppIcon } from "../components/common/AppIcon";
 import {
+  ArrowLeftIcon,
   ArrowRightIcon,
   BanIcon,
+  ChevronDownIcon,
   ChevronRightIcon,
   CloseIcon,
   CopyIcon,
   FilterIcon,
+  PlusIcon,
   RefreshIcon,
   SearchIcon,
+  WarningIcon,
 } from "../components/common/Icons";
 import { TimeRangePicker } from "../components/common/TimeRangePicker";
 import { UnifiedToolbar } from "../components/layout/UnifiedToolbar";
-import { t, type I18nKey } from "../i18n";
-import { getAppProcesses, getDomainChildren, getOverviewSnapshot } from "../ipc/commands";
-import type { RankItem, TrafficScope } from "../ipc/types";
+import { BucketInspectionBar } from "../components/overview/BucketInspectionBar";
+import { CoverageDetailsPopover } from "../components/overview/CoverageDetailsPopover";
+import { locale, t, type I18nKey } from "../i18n";
 import {
+  getAppProcesses,
+  getDomainChildren,
+  getHistoryDimensionPage,
+  getHistoryOverview,
+  getOverviewSnapshot,
+  inspectTimeBucket,
+} from "../ipc/commands";
+import type {
+  BucketCoverageState,
+  BucketInspectionDto,
+  DeltaRankItem,
+  DimensionKind,
+  HistoryOverviewSnapshot,
+  MetricDeltaDto,
+  OverviewSnapshot,
+  ProxyShareDeltaDto,
+  RankItem,
+  RankSortMode,
+  RankedDimensionPage,
+  TrafficFilter,
+  TrafficScope,
+} from "../ipc/types";
+import {
+  activePage,
   appSettings,
   inspectInConnections,
   latestTick,
   windowVisible,
 } from "../stores/appStore";
 import {
-  activeTrafficFilter,
+  activeDimensionFilter,
+  activeLiveTrafficFilter,
   addExcludeChip,
   bumpRefresh,
+  canCompare,
   chartScale,
   chips,
   clearAllChips,
-  customRange,
+  compareConfig,
+  compareMode,
+  disableCompare,
+  frozenAnchorTs,
+  isFixedHistoryRange,
+  isLiveRingMode,
+  isOpenCalendarRange,
   livePaused,
-  preset,
+  manualRefresh,
+  overviewOrigin,
   proxyMode,
+  rangeIntent,
+  refreshTick,
   removeChip,
-  selectPreset,
+  resetZoom,
+  returnFromOverviewOrigin,
+  rollingPreset,
   selectZoomRange,
   setChartScale,
-  setLivePaused,
   setProxyMode,
+  setShowCompareOverlay,
   setTrafficScope,
+  showCompareOverlay,
   toggleChip,
+  toggleCompare,
+  toggleLivePaused,
   trafficScope,
+  zoomRange,
   type FilterChip,
 } from "../stores/filterStore";
-import { formatBytes, formatCompactBytes } from "../utils/format";
+import {
+  formatBytes,
+  formatCompactBytes,
+  formatCoverageDuration,
+  formatLocalDateInput,
+  formatRangeDisplay,
+  formatShortDateTime,
+  formatSignedBytes,
+  formatSignedCompactBytes,
+  formatSignedCount,
+  formatSignedPct,
+  formatSignedPp,
+} from "../utils/format";
 
-// Curated macOS harmonious palette for per-entry proportion bars
 const ITEM_PALETTE = [
-  "#0A84FF", // Blue
-  "#30B0C7", // Teal
-  "#34C759", // Green
-  "#FF9F0A", // Amber
-  "#AF52DE", // Purple
-  "#FF375F", // Rose
-  "#5856D6", // Indigo
-  "#32ADE6", // Sky
-  "#FF6B35", // Coral
-  "#00C7BE", // Mint
+  "#0A84FF",
+  "#30B0C7",
+  "#34C759",
+  "#FF9F0A",
+  "#AF52DE",
+  "#FF375F",
+  "#5856D6",
+  "#32ADE6",
+  "#FF6B35",
+  "#00C7BE",
 ];
 
 function barColorFor(index: number): string {
@@ -80,6 +137,48 @@ interface ContextMenuState {
   canExclude: boolean;
   copyText: string;
   liveSearch: string;
+}
+
+interface DimensionListState {
+  sort: RankSortMode;
+  items: DeltaRankItem[];
+  totalCount: number;
+  hasMore: boolean;
+  other?: RankedDimensionPage["other"];
+  loading: boolean;
+  serverFiltered: boolean;
+}
+
+function emptyDimState(sort: RankSortMode = "total"): DimensionListState {
+  return {
+    sort,
+    items: [],
+    totalCount: 0,
+    hasMore: false,
+    other: undefined,
+    loading: false,
+    serverFiltered: false,
+  };
+}
+
+function pageToDimState(page: RankedDimensionPage, sort: RankSortMode, serverFiltered = false): DimensionListState {
+  return {
+    sort,
+    items: page.items,
+    totalCount: page.totalCount,
+    hasMore: page.hasMore,
+    other: page.other,
+    loading: false,
+    serverFiltered,
+  };
+}
+
+function liveItemsToDelta(items: RankItem[]): DeltaRankItem[] {
+  return items.map((item) => ({
+    ...item,
+    stableKey: item.key,
+    deltaStatus: "off",
+  }));
 }
 
 function isMatchRule(item: RankItem): boolean {
@@ -99,29 +198,805 @@ function formatChipText(chip: FilterChip): string {
   return chip.mode === "exclude" ? `${t("filter.excludePrefix")} ${base}` : base;
 }
 
-export function OverviewPage() {
-  const [isAutoTicking, setIsAutoTicking] = createSignal(false);
+function compareLabelText(kind?: string): string {
+  if (!kind) return t("overview.compareLabel.previous_period");
+  const key = `overview.compareLabel.${kind}` as I18nKey;
+  const text = t(key);
+  return text === (key as string) ? t("overview.compareLabel.previous_period") : text;
+}
 
-  // Per-card quick search (all cards use fixed scrollable containers — no "show all" buttons)
+function suspendReasonText(reason?: string): string | null {
+  if (!reason) return null;
+  if (reason.startsWith("unsupported_filter_for_tier:")) {
+    return formatQueryError(reason);
+  }
+  const key = `overview.compareSuspend.${reason}` as I18nKey;
+  const text = t(key);
+  return text === (key as string) ? reason : text;
+}
+
+function formatQueryError(err: string): string {
+  if (err.includes("unsupported_filter_for_tier:process_day")) {
+    return t("overview.tierError.process_day");
+  }
+  if (err.includes("unsupported_filter_for_tier:subdomain_archived")) {
+    return t("overview.tierError.subdomain_archived");
+  }
+  return err;
+}
+
+function DeltaPill(props: {
+  delta?: number;
+  pct?: number;
+  status: DeltaRankItem["deltaStatus"];
+  compact?: boolean;
+}) {
+  const text = () => {
+    if (props.status === "off" || props.status === "uncomparable") return null;
+    if (props.status === "unchanged") return t("delta.unchanged");
+    if (props.status === "new") {
+      if (props.delta != null && props.delta > 0) {
+        return `${props.compact ? formatSignedCompactBytes(props.delta) : formatSignedBytes(props.delta)} · ${t("delta.new")}`;
+      }
+      return t("delta.new");
+    }
+    if (props.delta == null) return null;
+    return props.compact ? formatSignedCompactBytes(props.delta) : formatSignedBytes(props.delta);
+  };
+
+  const color = () => {
+    if (props.status === "new") return "var(--accent)";
+    if (props.status === "unchanged") return "var(--label-tertiary)";
+    if ((props.delta ?? 0) > 0) return "var(--status-warn)";
+    if ((props.delta ?? 0) < 0) return "var(--status-ok)";
+    return "var(--label-tertiary)";
+  };
+
+  return (
+    <Show when={text()}>
+      {(label) => (
+        <span
+          class="tabular-nums text-[10.5px] font-medium whitespace-nowrap"
+          style={{ color: color() }}
+          title={
+            props.status === "limited"
+              ? t("delta.limited")
+              : props.pct != null
+              ? formatSignedPct(props.pct)
+              : undefined
+          }
+        >
+          {label()}
+        </span>
+      )}
+    </Show>
+  );
+}
+
+function KpiDeltaRow(props: {
+  delta?: MetricDeltaDto;
+  isCount?: boolean;
+  throughNote?: string | null;
+}) {
+  return (
+    <Show when={props.delta && props.delta.status !== "off" ? props.delta : undefined}>
+      {(d) => {
+        const val = () => d().delta;
+        const color = () => {
+          if (d().status === "uncomparable" || d().status === "unchanged") {
+            return "var(--label-tertiary)";
+          }
+          if (d().status === "new") return "var(--accent)";
+          if ((val() ?? 0) > 0) return "var(--status-warn)";
+          if ((val() ?? 0) < 0) return "var(--status-ok)";
+          return "var(--label-tertiary)";
+        };
+        const mainText = () => {
+          if (d().status === "uncomparable") return t("delta.uncomparable");
+          if (d().status === "unchanged") return t("delta.unchanged");
+          if (val() == null) return t("delta.uncomparable");
+          return props.isCount ? formatSignedCount(val()!) : formatSignedBytes(val()!);
+        };
+        const suffixText = () => {
+          if (d().status === "new") return t("delta.new");
+          if (d().status === "limited") return t("delta.limited");
+          if (d().deltaPct != null) return formatSignedPct(d().deltaPct!);
+          return null;
+        };
+
+        return (
+          <div class="mt-1 flex flex-wrap items-center gap-1.5 text-[10.5px] tabular-nums">
+            <span class="font-semibold" style={{ color: color() }}>
+              {mainText()}
+            </span>
+            <Show when={suffixText()}>
+              {(suf) => (
+                <span
+                  class="px-1 rounded text-[9.5px] font-medium"
+                  style={{
+                    background:
+                      d().status === "limited"
+                        ? "var(--status-warn-soft)"
+                        : d().status === "new"
+                        ? "var(--accent-soft)"
+                        : "var(--surface-control)",
+                    color:
+                      d().status === "limited"
+                        ? "var(--status-warn)"
+                        : d().status === "new"
+                        ? "var(--accent)"
+                        : "var(--label-secondary)",
+                  }}
+                >
+                  {suf()}
+                </span>
+              )}
+            </Show>
+            <Show when={props.throughNote}>
+              {(note) => (
+                <span class="text-[9.5px] truncate" style={{ color: "var(--label-tertiary)" }}>
+                  {note()}
+                </span>
+              )}
+            </Show>
+          </div>
+        );
+      }}
+    </Show>
+  );
+}
+
+function ProxyShareDeltaRow(props: { delta?: ProxyShareDeltaDto }) {
+  return (
+    <Show when={props.delta && props.delta.status !== "off" ? props.delta : undefined}>
+      {(d) => (
+        <div class="mt-1 flex items-center gap-1.5 text-[10.5px] tabular-nums">
+          <Show
+            when={d().status === "comparable" && d().deltaPp != null}
+            fallback={
+              <span
+                class="text-[10px] font-medium"
+                style={{
+                  color:
+                    d().status === "limited" ? "var(--status-warn)" : "var(--label-tertiary)",
+                }}
+              >
+                {d().status === "limited"
+                  ? t("delta.limited")
+                  : d().status === "unchanged"
+                  ? t("delta.unchanged")
+                  : t("delta.uncomparable")}
+              </span>
+            }
+          >
+            <span
+              class="font-semibold"
+              style={{
+                color:
+                  (d().deltaPp ?? 0) > 0
+                    ? "var(--accent)"
+                    : (d().deltaPp ?? 0) < 0
+                    ? "var(--label-secondary)"
+                    : "var(--label-tertiary)",
+              }}
+            >
+              {formatSignedPp(d().deltaPp!, locale())}
+            </span>
+          </Show>
+        </div>
+      )}
+    </Show>
+  );
+}
+
+function SortToggle(props: {
+  sort: RankSortMode;
+  onChange: (next: RankSortMode) => void;
+}) {
+  const isDelta = () => props.sort === "delta_desc" || props.sort === "delta_asc";
+  return (
+    <div class="macos-segmented shrink-0">
+      <button
+        type="button"
+        data-active={props.sort === "total"}
+        onClick={() => props.onChange("total")}
+        class="macos-segmented-btn !py-0.5 !px-1.5 !text-[10.5px]"
+      >
+        {t("rank.sortTraffic")}
+      </button>
+      <button
+        type="button"
+        data-active={isDelta()}
+        onClick={() =>
+          props.onChange(props.sort === "delta_desc" ? "delta_asc" : "delta_desc")
+        }
+        title={
+          props.sort === "delta_asc" ? t("rank.sortDeltaAsc") : t("rank.sortDeltaDesc")
+        }
+        class="macos-segmented-btn !py-0.5 !px-1.5 !text-[10.5px]"
+      >
+        {t("rank.sortDelta")}
+        <Show when={isDelta()}>
+          <span class="ml-0.5">{props.sort === "delta_asc" ? "↑" : "↓"}</span>
+        </Show>
+      </button>
+    </div>
+  );
+}
+
+export function OverviewPage() {
+  let rootRef: HTMLDivElement | undefined;
+
+  const [contentWidth, setContentWidth] = createSignal(900);
+  const [isAutoTicking, setIsAutoTicking] = createSignal(false);
+  const [datePopoverOpen, setDatePopoverOpen] = createSignal(false);
+  const [coverageOpen, setCoverageOpen] = createSignal(false);
+  const [moreChipsOpen, setMoreChipsOpen] = createSignal(false);
+
+  // Per-card quick search
   const [appSearch, setAppSearch] = createSignal("");
   const [domainSearch, setDomainSearch] = createSignal("");
   const [ruleSearch, setRuleSearch] = createSignal("");
 
-  // Decoupled drill-down state (expanded via child-count pill only, independent of cross-filter)
+  // Per-dimension sort & paginated lists (history mode)
+  const [appSort, setAppSort] = createSignal<RankSortMode>("total");
+  const [domainSort, setDomainSort] = createSignal<RankSortMode>("total");
+  const [proxySort, setProxySort] = createSignal<RankSortMode>("total");
+  const [ruleSort, setRuleSort] = createSignal<RankSortMode>("total");
+
+  const [appDim, setAppDim] = createSignal<DimensionListState>(emptyDimState());
+  const [domainDim, setDomainDim] = createSignal<DimensionListState>(emptyDimState());
+  const [proxyDim, setProxyDim] = createSignal<DimensionListState>(emptyDimState());
+  const [ruleDim, setRuleDim] = createSignal<DimensionListState>(emptyDimState());
+
+  // Decoupled drill-down state
   const [expandedAppId, setExpandedAppId] = createSignal<number | null>(null);
   const [expandedRootDomain, setExpandedRootDomain] = createSignal<string | null>(null);
 
   // Right-click macOS context menu
   const [ctxMenu, setCtxMenu] = createSignal<ContextMenuState | null>(null);
 
+  // Snapshot state with stale-response protection
+  const [liveSnap, setLiveSnap] = createSignal<OverviewSnapshot | undefined>(undefined);
+  const [historySnap, setHistorySnap] = createSignal<HistoryOverviewSnapshot | undefined>(undefined);
+  const [loading, setLoading] = createSignal(false);
+  const [queryError, setQueryError] = createSignal<string | null>(null);
+
+  // Locked chart bucket inspection state
+  const [lockedIndex, setLockedIndex] = createSignal<number | null>(null);
+  const [bucketDetail, setBucketDetail] = createSignal<BucketInspectionDto | null>(null);
+  const [bucketLoading, setBucketLoading] = createSignal(false);
+  const [bucketError, setBucketError] = createSignal<string | null>(null);
+
+  let mainReqSeq = 0;
+  let inspectReqSeq = 0;
+  let pendingRefreshOnShow = false;
+  const dimReqSeq: Record<DimensionKind, number> = { app: 0, domain: 0, proxy: 0, rule: 0 };
+  const searchTimers: Partial<Record<DimensionKind, number>> = {};
+
+  const compactToolbar = createMemo(
+    () => contentWidth() < (locale() === "en" ? 820 : 760)
+  );
+  const compactChips = createMemo(() => contentWidth() < 740);
+
   onMount(() => {
-    const closeMenu = () => setCtxMenu(null);
+    const closeMenu = () => {
+      setCtxMenu(null);
+      setMoreChipsOpen(false);
+    };
     window.addEventListener("click", closeMenu);
     window.addEventListener("scroll", closeMenu, true);
+
+    const ro = new ResizeObserver((entries) => {
+      const w = entries[0]?.contentRect.width;
+      if (w) setContentWidth(Math.floor(w));
+    });
+    if (rootRef) ro.observe(rootRef);
+
+    // Unified Esc priority hierarchy: popover -> locked bucket -> zoom -> dimension chips
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== "Escape" || activePage() !== "overview") return;
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      const editingInput = tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT";
+      if (editingInput) {
+        if (datePopoverOpen()) {
+          e.preventDefault();
+          setDatePopoverOpen(false);
+        }
+        return;
+      }
+
+      if (ctxMenu() || datePopoverOpen() || coverageOpen() || moreChipsOpen()) {
+        e.preventDefault();
+        setCtxMenu(null);
+        setDatePopoverOpen(false);
+        setCoverageOpen(false);
+        setMoreChipsOpen(false);
+        return;
+      }
+      if (lockedIndex() !== null) {
+        e.preventDefault();
+        setLockedIndex(null);
+        return;
+      }
+      if (zoomRange() !== null) {
+        e.preventDefault();
+        resetZoom();
+        return;
+      }
+      if (chips().length > 0 || trafficScope() === "proxy_and_direct") {
+        e.preventDefault();
+        clearAllChips();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+
     onCleanup(() => {
       window.removeEventListener("click", closeMenu);
       window.removeEventListener("scroll", closeMenu, true);
+      window.removeEventListener("keydown", onKeyDown);
+      ro.disconnect();
+      Object.values(searchTimers).forEach((id) => {
+        if (id !== undefined) window.clearTimeout(id);
+      });
     });
+  });
+
+  // Reset locked point & delta sorts when switching out of comparison or changing range
+  createEffect(() => {
+    void rangeIntent();
+    void zoomRange();
+    setLockedIndex(null);
+    setBucketDetail(null);
+    setBucketError(null);
+  });
+
+  createEffect(() => {
+    if (compareMode() === "off") {
+      if (appSort() !== "total") setAppSort("total");
+      if (domainSort() !== "total") setDomainSort("total");
+      if (proxySort() !== "total") setProxySort("total");
+      if (ruleSort() !== "total") setRuleSort("total");
+    }
+  });
+
+  // If a main response was dropped while hidden on a fixed/paused view, refresh once when visible again.
+  createEffect(() => {
+    if (windowVisible() && activePage() === "overview" && pendingRefreshOnShow) {
+      pendingRefreshOnShow = false;
+      if (isFixedHistoryRange() || livePaused()) {
+        bumpRefresh();
+      }
+    }
+  });
+
+  // Primary data fetch effect (strictly discards stale or hidden-window responses)
+  createEffect(() => {
+    const liveMode = isLiveRingMode();
+    const pMode = proxyMode();
+    const tick = refreshTick();
+    void tick;
+
+    if (liveMode) {
+      const filter = activeLiveTrafficFilter();
+      const seq = ++mainReqSeq;
+      setLoading(true);
+      setQueryError(null);
+
+      void getOverviewSnapshot(filter, "root", pMode)
+        .then((snap) => {
+          if (seq !== mainReqSeq) return;
+          if (!windowVisible() || activePage() !== "overview") {
+            setLoading(false);
+            setIsAutoTicking(false);
+            pendingRefreshOnShow = true;
+            return;
+          }
+          pendingRefreshOnShow = false;
+          setLiveSnap(snap);
+          setQueryError(null);
+          setLoading(false);
+          setIsAutoTicking(false);
+        })
+        .catch((err) => {
+          if (seq !== mainReqSeq) return;
+          setQueryError(String(err));
+          setLoading(false);
+          setIsAutoTicking(false);
+        });
+      return;
+    }
+
+    const intent = rangeIntent();
+    const zoom = zoomRange();
+    const cmp = compareConfig();
+    const anchor = frozenAnchorTs();
+    const filter = activeDimensionFilter();
+    const aSort = untrack(appSort);
+    const dSort = untrack(domainSort);
+    const prSort = untrack(proxySort);
+    const rSort = untrack(ruleSort);
+
+    const seq = ++mainReqSeq;
+    setLoading(true);
+    setQueryError(null);
+
+    void getHistoryOverview({
+      intent,
+      zoom,
+      compare: cmp,
+      anchorTs: anchor,
+      filter,
+      domainMode: "root",
+      proxyMode: pMode,
+      pageSize: 100,
+      appSort: aSort,
+      domainSort: dSort,
+      proxySort: prSort,
+      ruleSort: rSort,
+    })
+      .then((snap) => {
+        if (seq !== mainReqSeq) return;
+        if (!windowVisible() || activePage() !== "overview") {
+          setLoading(false);
+          setIsAutoTicking(false);
+          pendingRefreshOnShow = true;
+          return;
+        }
+        pendingRefreshOnShow = false;
+        const wasAutoTick = untrack(isAutoTicking);
+        setHistorySnap(snap);
+
+        const syncDim = (
+          dim: "app" | "domain" | "rule",
+          page: RankedDimensionPage,
+          sentSort: RankSortMode,
+          curSort: RankSortMode,
+          searchVal: string,
+          setDim: typeof setAppDim
+        ) => {
+          const q = searchVal.trim();
+          if ((q && page.hasMore) || curSort !== sentSort) {
+            fetchDimensionPage(dim, {
+              sort: curSort,
+              search: q,
+              offset: 0,
+              append: false,
+              anchorTs: snap.range.cutoffTs,
+              silent: wasAutoTick,
+            });
+          } else {
+            setDim(pageToDimState(page, curSort, false));
+          }
+        };
+
+        syncDim("app", snap.apps, aSort, untrack(appSort), untrack(appSearch), setAppDim);
+        syncDim(
+          "domain",
+          snap.domains,
+          dSort,
+          untrack(domainSort),
+          untrack(domainSearch),
+          setDomainDim
+        );
+        const curProxySort = untrack(proxySort);
+        if (curProxySort !== prSort) {
+          fetchDimensionPage("proxy", {
+            sort: curProxySort,
+            offset: 0,
+            append: false,
+            anchorTs: snap.range.cutoffTs,
+            silent: wasAutoTick,
+          });
+        } else {
+          setProxyDim(pageToDimState(snap.proxies, curProxySort, false));
+        }
+        syncDim("rule", snap.rules, rSort, untrack(ruleSort), untrack(ruleSearch), setRuleDim);
+
+        setQueryError(null);
+        setLoading(false);
+        setIsAutoTicking(false);
+      })
+      .catch((err) => {
+        if (seq !== mainReqSeq) return;
+        setQueryError(formatQueryError(String(err)));
+        setLoading(false);
+        setIsAutoTicking(false);
+      });
+  });
+
+  // Fetch single dimension page (for Load More pagination, server-side search, or sort change)
+  const fetchDimensionPage = (
+    dim: DimensionKind,
+    opts: {
+      sort: RankSortMode;
+      search?: string;
+      offset: number;
+      append?: boolean;
+      anchorTs?: number | null;
+      silent?: boolean;
+    }
+  ) => {
+    if (isLiveRingMode()) return;
+    if (searchTimers[dim] !== undefined) {
+      window.clearTimeout(searchTimers[dim]);
+      searchTimers[dim] = undefined;
+    }
+    const snap = historySnap();
+    const seq = ++dimReqSeq[dim];
+    const setDim =
+      dim === "app"
+        ? setAppDim
+        : dim === "domain"
+        ? setDomainDim
+        : dim === "proxy"
+        ? setProxyDim
+        : setRuleDim;
+
+    if (!opts.silent) {
+      setDim((prev) => ({ ...prev, loading: true, sort: opts.sort }));
+    }
+
+    void getHistoryDimensionPage({
+      intent: rangeIntent(),
+      zoom: zoomRange(),
+      compare: compareConfig(),
+      anchorTs: opts.anchorTs ?? snap?.range.cutoffTs ?? frozenAnchorTs(),
+      filter: activeDimensionFilter(),
+      dimension: dim,
+      domainMode: "root",
+      proxyMode: proxyMode(),
+      sort: opts.sort,
+      search: opts.search?.trim() || undefined,
+      offset: opts.offset,
+      limit: 100,
+    })
+      .then((page) => {
+        if (seq !== dimReqSeq[dim]) return;
+        if (!windowVisible() || activePage() !== "overview") {
+          setDim((prev) => ({ ...prev, loading: false }));
+          return;
+        }
+        setDim((prev) => ({
+          sort: opts.sort,
+          items: opts.append ? [...prev.items, ...page.items] : page.items,
+          totalCount: page.totalCount,
+          hasMore: page.hasMore,
+          other: page.other,
+          loading: false,
+          serverFiltered: Boolean(opts.search?.trim()),
+        }));
+      })
+      .catch(() => {
+        if (seq !== dimReqSeq[dim]) return;
+        setDim((prev) => ({ ...prev, loading: false }));
+      });
+  };
+
+  const handleDimensionSortChange = (dim: DimensionKind, next: RankSortMode) => {
+    if (dim === "app") setAppSort(next);
+    else if (dim === "domain") setDomainSort(next);
+    else if (dim === "proxy") setProxySort(next);
+    else setRuleSort(next);
+
+    const search =
+      dim === "app" ? appSearch() : dim === "domain" ? domainSearch() : dim === "rule" ? ruleSearch() : "";
+    fetchDimensionPage(dim, { sort: next, search, offset: 0, append: false });
+  };
+
+  const handleDimensionSearchInput = (dim: "app" | "domain" | "rule", value: string) => {
+    if (dim === "app") setAppSearch(value);
+    else if (dim === "domain") setDomainSearch(value);
+    else setRuleSearch(value);
+
+    if (isLiveRingMode()) return;
+    const state = dim === "app" ? appDim() : dim === "domain" ? domainDim() : ruleDim();
+    // Local instant filter when entire dimension is already loaded; server-side search when paginated!
+    if (!state.hasMore && !state.serverFiltered && state.totalCount <= 100) return;
+
+    if (searchTimers[dim] !== undefined) {
+      window.clearTimeout(searchTimers[dim]);
+    }
+    searchTimers[dim] = window.setTimeout(() => {
+      const sort = dim === "app" ? appSort() : dim === "domain" ? domainSort() : ruleSort();
+      fetchDimensionPage(dim, { sort, search: value, offset: 0, append: false });
+    }, 200);
+  };
+
+  // Resolved TrafficFilter for child drill-downs (uses exact active snapshot bounds, never re-clocks!)
+  const drilldownContext = createMemo<{ filter: TrafficFilter; halfOpen: boolean }>(() => {
+    if (isLiveRingMode()) {
+      return { filter: activeLiveTrafficFilter(), halfOpen: false };
+    }
+    const snap = historySnap();
+    const dimFilter = activeDimensionFilter();
+    const startTs = snap?.range.effectiveStartTs ?? Math.floor(Date.now() / 1000) - 3600;
+    const endTs = snap
+      ? snap.range.isFixedHistory
+        ? snap.range.effectiveEndTs
+        : snap.range.cutoffTs + 1
+      : Math.floor(Date.now() / 1000) + 1;
+    return {
+      filter: { startTs, endTs, ...dimFilter },
+      halfOpen: true,
+    };
+  });
+
+  const [appProcesses] = createResource(
+    () => {
+      const id = expandedAppId();
+      if (id === null) return null;
+      const ctx = drilldownContext();
+      return { filter: ctx.filter, halfOpen: ctx.halfOpen, appId: id };
+    },
+    ({ filter, halfOpen, appId }) => getAppProcesses(filter, appId, halfOpen)
+  );
+
+  const [domainChildren] = createResource(
+    () => {
+      const root = expandedRootDomain();
+      if (!root) return null;
+      const ctx = drilldownContext();
+      return { filter: ctx.filter, halfOpen: ctx.halfOpen, root };
+    },
+    ({ filter, halfOpen, root }) => getDomainChildren(filter, root, halfOpen)
+  );
+
+  // Single-source auto-refresh (0% background CPU when hidden; fixed history never auto-refreshes;
+  // open ranges with compare ON refresh on minute boundaries; midnight rollover re-resolves open calendar ranges)
+  createEffect(() => {
+    const fixed =
+      isFixedHistoryRange() || (!isLiveRingMode() && Boolean(historySnap()?.range.isFixedHistory));
+    if (livePaused() || !windowVisible() || fixed) return;
+
+    const prefSec = appSettings().overviewRefreshSec;
+    const live1m = isLiveRingMode() && rollingPreset() === "1m";
+    let effectiveSec = live1m ? 1 : prefSec;
+    if (!effectiveSec || effectiveSec <= 0) return;
+
+    // Heavy comparison on open ranges updates at minute boundary rather than every 1s
+    if (!isLiveRingMode() && compareMode() !== "off") {
+      effectiveSec = Math.max(effectiveSec, 60);
+    }
+
+    let lastDateStr = formatLocalDateInput(new Date());
+    const timer = window.setInterval(() => {
+      if (document.hidden || !windowVisible() || loading()) return;
+      const todayStr = formatLocalDateInput(new Date());
+      if (isOpenCalendarRange() && todayStr !== lastDateStr) {
+        lastDateStr = todayStr;
+      }
+      setIsAutoTicking(true);
+      bumpRefresh();
+    }, effectiveSec * 1000);
+
+    onCleanup(() => window.clearInterval(timer));
+  });
+
+  // Active unified view projections
+  const activeSeries = createMemo<[number[], number[], number[]]>(() => {
+    if (isLiveRingMode()) {
+      return (
+        liveSnap()?.series ?? [
+          [Math.floor(Date.now() / 1000) - 59, Math.floor(Date.now() / 1000)],
+          [0, 0],
+          [0, 0],
+        ]
+      );
+    }
+    return (
+      historySnap()?.series ?? [
+        [Math.floor(Date.now() / 1000) - 3600, Math.floor(Date.now() / 1000)],
+        [0, 0],
+        [0, 0],
+      ]
+    );
+  });
+
+  const activeBucketSec = createMemo(() => {
+    if (isLiveRingMode()) return liveSnap()?.bucketSec ?? 1;
+    return historySnap()?.range.bucketSec ?? 900;
+  });
+
+  const activeBucketEnds = createMemo<number[] | undefined>(() =>
+    isLiveRingMode() ? undefined : historySnap()?.bucketEnds
+  );
+
+  const activeBucketStates = createMemo<BucketCoverageState[] | undefined>(() =>
+    isLiveRingMode() ? undefined : historySnap()?.bucketStates
+  );
+
+  const activeBucketReasons = createMemo<(string | null)[] | undefined>(() =>
+    isLiveRingMode() ? undefined : historySnap()?.bucketReasons
+  );
+
+  const chartCoveredFrom = createMemo(() => {
+    if (!isLiveRingMode()) return undefined;
+    const d = liveSnap();
+    if (d?.bucketSec !== 1 && d?.bucketSec !== 5) return undefined;
+    return d.coverage[0]?.startTs ?? null;
+  });
+
+  // Bucket inspection effect: fires at most ONE IPC when a valid bucket is locked
+  const lockedBucketPreview = createMemo(() => {
+    const idx = lockedIndex();
+    if (idx === null) return null;
+    const series = activeSeries();
+    if (idx < 0 || idx >= series[0].length) return null;
+    const startTs = series[0][idx];
+    const ends = activeBucketEnds();
+    const endTs = ends?.[idx] ?? startTs + Math.max(1, activeBucketSec());
+    const down = series[1][idx] ?? 0;
+    const up = series[2][idx] ?? 0;
+    const state: BucketCoverageState =
+      activeBucketStates()?.[idx] ??
+      (chartCoveredFrom() === null ||
+      (chartCoveredFrom() != null && startTs < chartCoveredFrom()!)
+        ? "unknown"
+        : "collected");
+    const reason = activeBucketReasons()?.[idx] ?? null;
+    return { idx, startTs, endTs, down, up, state, reason };
+  });
+
+  createEffect(() => {
+    const preview = lockedBucketPreview();
+    if (!preview) {
+      setBucketDetail(null);
+      setBucketLoading(false);
+      setBucketError(null);
+      return;
+    }
+
+    // Gap with 0 bytes -> show gap reason locally, zero IPC requests!
+    if (
+      (preview.state === "uncollected" || preview.state === "unknown") &&
+      preview.down + preview.up === 0
+    ) {
+      setBucketDetail(null);
+      setBucketLoading(false);
+      setBucketError(null);
+      return;
+    }
+
+    const seq = ++inspectReqSeq;
+    setBucketLoading(true);
+    setBucketError(null);
+    setBucketDetail(null);
+
+    const hSnap = historySnap();
+    const lSnap = liveSnap();
+    const parentStart = isLiveRingMode()
+      ? lSnap?.series[0][0]
+      : hSnap?.range.effectiveStartTs;
+    const parentEnd = isLiveRingMode()
+      ? (lSnap?.series[0][lSnap.series[0].length - 1] ?? preview.endTs) + activeBucketSec()
+      : hSnap?.range.effectiveEndTs;
+
+    void inspectTimeBucket({
+      startTs: preview.startTs,
+      endTs: preview.endTs,
+      parentStartTs: parentStart,
+      parentEndTs: parentEnd,
+      filter: activeDimensionFilter(),
+      domainMode: "root",
+      proxyMode: proxyMode(),
+      preferLiveRing: isLiveRingMode(),
+      anchorTs: isLiveRingMode() ? null : hSnap?.range.cutoffTs ?? frozenAnchorTs(),
+    })
+      .then((detail) => {
+        if (seq !== inspectReqSeq) return;
+        if (!windowVisible() || activePage() !== "overview") {
+          setBucketLoading(false);
+          return;
+        }
+        setBucketDetail(detail);
+        setBucketLoading(false);
+      })
+      .catch((err) => {
+        if (seq !== inspectReqSeq) return;
+        setBucketError(formatQueryError(String(err)));
+        setBucketLoading(false);
+      });
   });
 
   const openContextMenu = (
@@ -137,72 +1012,29 @@ export function OverviewPage() {
     setCtxMenu({ x, y, chip, canExclude, copyText: chip.label, liveSearch });
   };
 
-  const [snapshot, { refetch }] = createResource(
-    () => ({
-      filter: activeTrafficFilter(),
-      pMode: proxyMode(),
-    }),
-    ({ filter, pMode }) => getOverviewSnapshot(filter, "root", pMode)
-  );
+  const showUserLoading = () => loading() && !isAutoTicking();
 
-  const [appProcesses] = createResource(
-    () => {
-      const id = expandedAppId();
-      if (id === null) return null;
-      return { filter: activeTrafficFilter(), appId: id };
-    },
-    ({ filter, appId }) => getAppProcesses(filter, appId)
-  );
-
-  const [domainChildren] = createResource(
-    () => {
-      const root = expandedRootDomain();
-      if (!root) return null;
-      return { filter: activeTrafficFilter(), root };
-    },
-    ({ filter, root }) => getDomainChildren(filter, root)
-  );
-
-  // Silent auto-refresh using single-source Settings cadence (completely paused when window is hidden)
-  createEffect(() => {
-    if (livePaused() || !windowVisible()) return;
-    const prefSec = appSettings().overviewRefreshSec;
-    const effectiveSec = preset() === "1m" && !customRange() ? 1 : prefSec;
-    if (!effectiveSec || effectiveSec <= 0) return;
-
-    const timer = window.setInterval(() => {
-      if (document.hidden || !windowVisible() || snapshot.loading) return;
-      setIsAutoTicking(true);
-      bumpRefresh();
-    }, effectiveSec * 1000);
-
-    onCleanup(() => window.clearInterval(timer));
-  });
-
-  createEffect(() => {
-    if (!snapshot.loading && isAutoTicking()) {
-      setIsAutoTicking(false);
-    }
-  });
-
-  const data = () => (snapshot.error ? undefined : snapshot.latest);
-  const chartCoveredFrom = createMemo(() => {
-    const d = data();
-    if (d?.bucketSec !== 1 && d?.bucketSec !== 5) return undefined;
-    return d.coverage[0]?.startTs ?? null;
-  });
-  const showUserLoading = () => snapshot.loading && !isAutoTicking();
-
-  // Scope-aware totals
-  const proxyDown = () => data()?.proxyDown ?? 0;
-  const proxyUp = () => data()?.proxyUp ?? 0;
+  // Scope-aware KPI totals
+  const proxyDown = () =>
+    isLiveRingMode() ? liveSnap()?.proxyDown ?? 0 : historySnap()?.totals.proxyDown ?? 0;
+  const proxyUp = () =>
+    isLiveRingMode() ? liveSnap()?.proxyUp ?? 0 : historySnap()?.totals.proxyUp ?? 0;
   const proxyTotal = () => proxyDown() + proxyUp();
 
-  const directDown = () => data()?.directDown ?? 0;
-  const directUp = () => data()?.directUp ?? 0;
+  const directDown = () =>
+    isLiveRingMode() ? liveSnap()?.directDown ?? 0 : historySnap()?.totals.directDown ?? 0;
+  const directUp = () =>
+    isLiveRingMode() ? liveSnap()?.directUp ?? 0 : historySnap()?.totals.directUp ?? 0;
   const directTotal = () => directDown() + directUp();
 
+  const rejectTotal = () =>
+    isLiveRingMode()
+      ? 0
+      : (historySnap()?.totals.rejectUp ?? 0) + (historySnap()?.totals.rejectDown ?? 0);
+
   const grandTotal = () => proxyTotal() + directTotal();
+  const totalConns = () =>
+    isLiveRingMode() ? liveSnap()?.totalConns ?? 0 : historySnap()?.totals.totalConns ?? 0;
 
   const activeDown = () => {
     const s = trafficScope();
@@ -220,41 +1052,74 @@ export function OverviewPage() {
 
   const proxyPct = () => (grandTotal() > 0 ? (proxyTotal() / grandTotal()) * 100 : 0);
 
-  // Detect large empty leading span before first recorded bucket so user can focus active data in 1 click
+  const compareData = createMemo(() => (isLiveRingMode() ? undefined : historySnap()?.compare));
+  const compareActiveComparable = createMemo(
+    () => Boolean(compareData()?.meta.enabled && compareData()?.meta.comparable)
+  );
+  const compareThroughNote = createMemo(() => {
+    const c = compareData();
+    if (!c || !c.meta.comparable) return null;
+    if (!c.meta.currentHasPartialTail && !c.meta.shortCompareMonth && !c.meta.boundaryTrimmed) {
+      return null;
+    }
+    const endTs = c.meta.currentComparableEndTs;
+    const d = new Date(endTs * 1000);
+    const timeStr =
+      c.meta.shortCompareMonth
+        ? locale() === "zh"
+          ? `${d.getMonth() + 1}月${Math.max(1, d.getDate() - 1)}日`
+          : `${d.getMonth() + 1}/${Math.max(1, d.getDate() - 1)}`
+        : `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+    return `${t("overview.comparedThrough")} ${timeStr}`;
+  });
+
+  // Focus active span detection
+  const earliestTs = () =>
+    isLiveRingMode() ? liveSnap()?.earliestTs : historySnap()?.earliestTs;
   const canFocusActive = createMemo(() => {
-    const d = data();
-    if (!d?.earliestTs || !d.series[0].length) return false;
-    const first = d.series[0][0];
-    const last = d.series[0][d.series[0].length - 1];
+    const e = earliestTs();
+    const series = activeSeries();
+    if (!e || !series[0].length) return false;
+    const first = series[0][0];
+    const last = series[0][series[0].length - 1];
     const span = last - first;
     if (span < 600) return false;
-    return (d.earliestTs - first) / span > 0.45 && last - d.earliestTs >= 60;
+    return (e - first) / span > 0.45 && last - e >= 60;
   });
 
   const handleFocusActive = () => {
-    const d = data();
-    if (!d?.earliestTs || !d.series[0].length) return;
-    const last = d.series[0][d.series[0].length - 1];
-    const pad = Math.max(d.bucketSec, Math.floor((last - d.earliestTs) * 0.04));
-    selectZoomRange(Math.max(d.series[0][0], d.earliestTs - pad), last);
+    const e = earliestTs();
+    const series = activeSeries();
+    if (!e || !series[0].length) return;
+    const last = series[0][series[0].length - 1];
+    const pad = Math.max(activeBucketSec(), Math.floor((last - e) * 0.04));
+    selectZoomRange(Math.max(series[0][0], e - pad), last + activeBucketSec());
   };
 
-  const filteredApps = createMemo(() => {
-    const list = data()?.topApps ?? [];
+  // Filtered lists for all 4 leaderboards
+  const visibleApps = createMemo<DeltaRankItem[]>(() => {
+    const list = isLiveRingMode() ? liveItemsToDelta(liveSnap()?.topApps ?? []) : appDim().items;
+    if (!isLiveRingMode() && appDim().serverFiltered) return list;
     const q = appSearch().trim().toLowerCase();
     return q ? list.filter((i) => i.name.toLowerCase().includes(q)) : list;
   });
 
-  const filteredDomains = createMemo(() => {
-    const list = data()?.topDomains ?? [];
+  const visibleDomains = createMemo<DeltaRankItem[]>(() => {
+    const list = isLiveRingMode()
+      ? liveItemsToDelta(liveSnap()?.topDomains ?? [])
+      : domainDim().items;
+    if (!isLiveRingMode() && domainDim().serverFiltered) return list;
     const q = domainSearch().trim().toLowerCase();
     return q ? list.filter((i) => i.name.toLowerCase().includes(q)) : list;
   });
 
-  const allProxies = createMemo(() => data()?.topProxies ?? []);
+  const visibleProxies = createMemo<DeltaRankItem[]>(() =>
+    isLiveRingMode() ? liveItemsToDelta(liveSnap()?.topProxies ?? []) : proxyDim().items
+  );
 
-  const filteredRules = createMemo(() => {
-    const list = data()?.topRules ?? [];
+  const visibleRules = createMemo<DeltaRankItem[]>(() => {
+    const list = isLiveRingMode() ? liveItemsToDelta(liveSnap()?.topRules ?? []) : ruleDim().items;
+    if (!isLiveRingMode() && ruleDim().serverFiltered) return list;
     const q = ruleSearch().trim().toLowerCase();
     return q
       ? list.filter(
@@ -270,65 +1135,138 @@ export function OverviewPage() {
     return found ? found.mode ?? "include" : null;
   };
 
-  const formatTs = (ts: number) => {
-    const d = new Date(ts * 1000);
-    return `${d.getMonth() + 1}/${d.getDate()} ${String(d.getHours()).padStart(2, "0")}:${String(
-      d.getMinutes()
-    ).padStart(2, "0")}`;
-  };
+  const isFixedMode = createMemo(
+    () => isFixedHistoryRange() || (!isLiveRingMode() && Boolean(historySnap()?.range.isFixedHistory))
+  );
 
   const isLiveActive = () =>
+    !isFixedMode() &&
     !livePaused() &&
     latestTick().connected &&
-    (appSettings().overviewRefreshSec > 0 || (preset() === "1m" && !customRange()));
+    (appSettings().overviewRefreshSec > 0 || (isLiveRingMode() && rollingPreset() === "1m"));
 
   const scopeBadgeText = () => {
     const s = trafficScope();
     if (s === "proxy") return t("scope.proxy");
     if (s === "direct") return t("scope.direct");
+    if (s === "proxy_and_direct") return t("scope.proxyAndDirect");
     return t("scope.all");
   };
 
+  // Show unified second strip only when natural/custom range, zoom, compare, filters, billing origin, or coverage notice exist
+  const hasCoverageNotice = createMemo(() => {
+    if (isLiveRingMode()) return false;
+    const cov = historySnap()?.coverage;
+    if (!cov) return false;
+    return (
+      cov.missingSec > 0 ||
+      cov.unknownSec > 0 ||
+      cov.quality === "estimated" ||
+      cov.archivedPrecision !== "exact"
+    );
+  });
+
+  const showContextStrip = createMemo(
+    () =>
+      rangeIntent().kind !== "rolling" ||
+      zoomRange() !== null ||
+      compareMode() !== "off" ||
+      chips().length > 0 ||
+      trafficScope() === "proxy_and_direct" ||
+      overviewOrigin() !== null ||
+      hasCoverageNotice()
+  );
+
+  const coverageTriggerText = createMemo(() => {
+    const cov = historySnap()?.coverage;
+    if (!cov) return null;
+    if (compactChips()) return t("cov.details");
+    const collected = cov.activeSec + cov.estimatedSec + cov.partialSec;
+    if (cov.totalSec > 0 && collected < cov.totalSec) {
+      return `${t("cov.collectedApprox")} ${formatCoverageDuration(collected, locale())} / ${formatCoverageDuration(cov.totalSec, locale())}`;
+    }
+    return t("cov.details");
+  });
+
+  const displayedChips = createMemo(() => {
+    const all = chips();
+    if (compactChips() && all.length > 2) return all.slice(0, 2);
+    return all;
+  });
+
+  const overflowChips = createMemo(() => {
+    const all = chips();
+    if (compactChips() && all.length > 2) return all.slice(2);
+    return [];
+  });
+
   return (
-    <div class="h-full flex flex-col overflow-hidden">
+    <div ref={rootRef} class="h-full flex flex-col overflow-hidden">
       {/* Pinned 52px Unified macOS Toolbar */}
       <UnifiedToolbar
         title={t("overview.title")}
         leftExtra={
-          <button
-            type="button"
-            onClick={() => setLivePaused(!livePaused())}
-            title={
-              isLiveActive()
-                ? `${t("filter.liveTooltip")} (${
-                    preset() === "1m" && !customRange()
-                      ? "1s"
-                      : `${appSettings().overviewRefreshSec}s`
-                  })`
-                : t("filter.pausedTooltip")
+          <Show
+            when={!isFixedMode()}
+            fallback={
+              <span
+                class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10.5px] font-medium"
+                style={{
+                  background: "var(--surface-control)",
+                  color: "var(--label-secondary)",
+                }}
+              >
+                {t("time.historyBadge")}
+              </span>
             }
-            class="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[10.5px] font-medium cursor-pointer transition-colors"
-            style={{
-              background: isLiveActive()
-                ? "var(--status-ok-soft)"
-                : "var(--surface-control)",
-              color: isLiveActive() ? "var(--status-ok)" : "var(--label-secondary)",
-            }}
           >
-            <span
-              class={`w-1.5 h-1.5 rounded-full ${isLiveActive() ? "animate-pulse" : ""}`}
+            <button
+              type="button"
+              onClick={() => toggleLivePaused(historySnap()?.range.cutoffTs)}
+              title={
+                isLiveActive()
+                  ? `${t("filter.liveTooltip")} (${
+                      isLiveRingMode() && rollingPreset() === "1m"
+                        ? "1s"
+                        : compareMode() !== "off"
+                        ? "60s"
+                        : `${appSettings().overviewRefreshSec}s`
+                    })`
+                  : t("filter.pausedTooltip")
+              }
+              class="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[10.5px] font-medium cursor-pointer transition-colors"
               style={{
-                background: isLiveActive() ? "var(--status-ok)" : "var(--label-tertiary)",
+                background: isLiveActive()
+                  ? "var(--status-ok-soft)"
+                  : "var(--surface-control)",
+                color: isLiveActive() ? "var(--status-ok)" : "var(--label-secondary)",
               }}
-            />
-            <span>{isLiveActive() ? "LIVE" : t("conn.paused")}</span>
-          </button>
+            >
+              <span
+                class={`w-1.5 h-1.5 rounded-full ${isLiveActive() ? "animate-pulse" : ""}`}
+                style={{
+                  background: isLiveActive() ? "var(--status-ok)" : "var(--label-tertiary)",
+                }}
+              />
+              <span>
+                {isLiveActive()
+                  ? isLiveRingMode()
+                    ? "LIVE"
+                    : t("time.autoUpdate")
+                  : t("conn.paused")}
+              </span>
+            </button>
+          </Show>
         }
         right={
           <>
-            <TimeRangePicker />
+            <TimeRangePicker
+              compact={compactToolbar()}
+              open={datePopoverOpen()}
+              onOpenChange={setDatePopoverOpen}
+            />
 
-            {/* 3-Way Strict Scope Selector: All | Proxy | Direct */}
+            {/* 3-Way Scope Selector: All | Proxy | Direct */}
             <div class="macos-segmented">
               <For
                 each={[
@@ -340,7 +1278,10 @@ export function OverviewPage() {
                 {(opt) => (
                   <button
                     type="button"
-                    data-active={trafficScope() === opt.id}
+                    data-active={
+                      trafficScope() === opt.id ||
+                      (opt.id === "all" && trafficScope() === "proxy_and_direct")
+                    }
                     onClick={() => setTrafficScope(opt.id)}
                     class="macos-segmented-btn"
                   >
@@ -352,7 +1293,7 @@ export function OverviewPage() {
 
             <button
               type="button"
-              onClick={bumpRefresh}
+              onClick={manualRefresh}
               title={t("filter.refresh")}
               class="macos-icon-btn"
             >
@@ -362,79 +1303,302 @@ export function OverviewPage() {
         }
       />
 
-      {/* Compact Active Filter Strip (only visible when cross-filtering or zoomed) */}
-      <Show when={chips().length > 0 || customRange() !== null}>
+      {/* Merged Second-Line Context, Compare, Coverage & Filter Strip */}
+      <Show when={showContextStrip()}>
         <div
-          class="shrink-0 flex flex-wrap items-center gap-1.5 px-5 py-2 border-b text-[11px]"
+          class="shrink-0 flex flex-wrap items-center justify-between gap-x-2.5 gap-y-1.5 px-5 py-2 border-b text-[11px]"
           style={{
             background: "var(--surface-subtle)",
             "border-color": "var(--separator)",
           }}
         >
-          <span class="font-medium mr-0.5" style={{ color: "var(--label-secondary)" }}>
-            {t("filter.activeFilters")}:
-          </span>
+          <div class="flex flex-wrap items-center gap-1.5 min-w-0">
+            {/* Return to Billing origin button (Phase 2B shared contract) */}
+            <Show when={overviewOrigin()}>
+              <button
+                type="button"
+                onClick={returnFromOverviewOrigin}
+                class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md font-medium cursor-pointer transition-colors"
+                style={{
+                  background: "var(--surface-control)",
+                  color: "var(--label-primary)",
+                }}
+              >
+                <ArrowLeftIcon class="w-3 h-3" />
+                <span>{overviewOrigin()?.label ?? t("overview.backToBilling")}</span>
+              </button>
+            </Show>
 
-          <Show when={customRange()}>
-            {(range) => (
+            {/* Resolved Date/Time Span Label */}
+            <Show when={!isLiveRingMode() && historySnap()}>
+              {(snap) => (
+                <span
+                  class="font-medium tabular-nums mr-0.5"
+                  style={{ color: "var(--label-primary)" }}
+                >
+                  {formatRangeDisplay(
+                    snap().range.effectiveStartTs,
+                    snap().range.effectiveEndTs,
+                    locale()
+                  )}
+                </span>
+              )}
+            </Show>
+
+            {/* Clipped-to-now hint */}
+            <Show when={!isLiveRingMode() && historySnap()?.range.isClippedToNow}>
               <span
-                class="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md tabular-nums font-medium"
+                class="px-1.5 py-0.2 rounded text-[10px]"
+                style={{
+                  background: "var(--surface-control)",
+                  color: "var(--label-secondary)",
+                }}
+              >
+                {t("time.clippedToNow")}
+              </span>
+            </Show>
+
+            {/* Zoom Range Tag (Separate from Base Range!) */}
+            <Show when={zoomRange()}>
+              {(z) => (
+                <span
+                  class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md tabular-nums font-medium"
+                  style={{
+                    background: "var(--accent-soft)",
+                    color: "var(--accent)",
+                  }}
+                >
+                  <span>
+                    {t("filter.zoomRange")}: {formatShortDateTime(z().startTs, locale())} –{" "}
+                    {formatShortDateTime(z().endTs, locale())}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={resetZoom}
+                    title={t("filter.resetZoom")}
+                    class="opacity-75 hover:opacity-100 cursor-pointer"
+                  >
+                    <CloseIcon class="w-2.5 h-2.5" />
+                  </button>
+                </span>
+              )}
+            </Show>
+
+            {/* Compare Toggle / Active Compare Pill */}
+            <Show when={canCompare()}>
+              <Show
+                when={compareMode() !== "off"}
+                fallback={
+                  <button
+                    type="button"
+                    onClick={() => toggleCompare(true)}
+                    class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md font-medium cursor-pointer transition-colors hover:opacity-90"
+                    style={{
+                      background: "var(--surface-control)",
+                      color: "var(--label-secondary)",
+                    }}
+                  >
+                    <PlusIcon class="w-2.5 h-2.5" />
+                    <span>{t("overview.compareAdd")}</span>
+                  </button>
+                }
+              >
+                <span
+                  class="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md font-medium"
+                  style={{
+                    background: compareActiveComparable()
+                      ? "var(--accent-soft)"
+                      : "var(--status-warn-soft)",
+                    color: compareActiveComparable()
+                      ? "var(--accent)"
+                      : "var(--status-warn)",
+                  }}
+                >
+                  <span>
+                    {t("time.compare")}{" "}
+                    {compareLabelText(compareData()?.meta.compareLabelKind)}
+                    <Show
+                      when={
+                        compareData()?.meta.currentCalendarDays &&
+                        compareData()?.meta.compareCalendarDays &&
+                        compareData()!.meta.currentCalendarDays !==
+                          compareData()!.meta.compareCalendarDays
+                      }
+                    >
+                      {" "}
+                      ({compareData()!.meta.currentCalendarDays}
+                      {t("overview.daysUnit")} vs {compareData()!.meta.compareCalendarDays}
+                      {t("overview.daysUnit")})
+                    </Show>
+                  </span>
+                  <button
+                    type="button"
+                    onClick={disableCompare}
+                    class="opacity-75 hover:opacity-100 cursor-pointer"
+                  >
+                    <CloseIcon class="w-2.5 h-2.5" />
+                  </button>
+                </span>
+              </Show>
+            </Show>
+
+            {/* Compare Suspend Reason */}
+            <Show when={compareData() && !compareData()!.meta.comparable && !compareData()!.error}>
+              <span class="text-[10.5px]" style={{ color: "var(--status-warn)" }}>
+                {suspendReasonText(compareData()!.meta.suspendReason)}
+              </span>
+            </Show>
+
+            {/* Explicit Proxy+Direct Scope Chip (from 2B billing drill-in) */}
+            <Show when={trafficScope() === "proxy_and_direct"}>
+              <span
+                class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md font-medium"
                 style={{
                   background: "var(--accent-soft)",
                   color: "var(--accent)",
                 }}
               >
-                <span>
-                  {t("filter.zoomRange")}: {formatTs(range()[0])} – {formatTs(range()[1])}
-                </span>
+                <span>{t("scope.proxyAndDirect")}</span>
                 <button
                   type="button"
-                  onClick={() => selectPreset(preset())}
-                  class="opacity-70 hover:opacity-100 cursor-pointer"
+                  onClick={() => setTrafficScope("all")}
+                  class="opacity-75 hover:opacity-100 cursor-pointer"
                 >
                   <CloseIcon class="w-2.5 h-2.5" />
                 </button>
               </span>
-            )}
-          </Show>
+            </Show>
 
-          <For each={chips()}>
-            {(chip) => {
-              const isEx = chip.mode === "exclude";
-              return (
-                <span
-                  class="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md font-medium"
+            {/* Dimension Filter Chips */}
+            <For each={displayedChips()}>
+              {(chip) => {
+                const isEx = chip.mode === "exclude";
+                return (
+                  <span
+                    class="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md font-medium"
+                    style={{
+                      background: isEx ? "var(--status-danger-soft)" : "var(--accent-soft)",
+                      color: isEx ? "var(--status-danger)" : "var(--accent)",
+                    }}
+                  >
+                    <span>{formatChipText(chip)}</span>
+                    <button
+                      type="button"
+                      onClick={() => removeChip(chip)}
+                      class="opacity-70 hover:opacity-100 cursor-pointer"
+                    >
+                      <CloseIcon class="w-2.5 h-2.5" />
+                    </button>
+                  </span>
+                );
+              }}
+            </For>
+
+            {/* Narrow-Window Overflow Chips Menu */}
+            <Show when={overflowChips().length > 0}>
+              <div class="relative">
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setMoreChipsOpen(!moreChipsOpen());
+                  }}
+                  class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md font-medium cursor-pointer"
                   style={{
-                    background: isEx ? "var(--status-danger-soft)" : "var(--accent-soft)",
-                    color: isEx ? "var(--status-danger)" : "var(--accent)",
+                    background: "var(--surface-control)",
+                    color: "var(--label-secondary)",
                   }}
                 >
-                  <span>{formatChipText(chip)}</span>
-                  <button
-                    type="button"
-                    onClick={() => removeChip(chip)}
-                    class="opacity-70 hover:opacity-100 cursor-pointer"
+                  <span>
+                    {t("overview.moreChips").replace("{n}", String(overflowChips().length))}
+                  </span>
+                  <ChevronDownIcon class="w-2.5 h-2.5" />
+                </button>
+                <Show when={moreChipsOpen()}>
+                  <div
+                    class="macos-context-menu absolute left-0 top-full mt-1 z-40 space-y-1 !p-2"
+                    onClick={(e) => e.stopPropagation()}
                   >
-                    <CloseIcon class="w-2.5 h-2.5" />
-                  </button>
-                </span>
+                    <For each={overflowChips()}>
+                      {(chip) => (
+                        <div class="flex items-center justify-between gap-2 px-1.5 py-0.5 text-[11px]">
+                          <span class="truncate">{formatChipText(chip)}</span>
+                          <button
+                            type="button"
+                            onClick={() => removeChip(chip)}
+                            class="opacity-70 hover:opacity-100 cursor-pointer shrink-0"
+                          >
+                            <CloseIcon class="w-2.5 h-2.5" />
+                          </button>
+                        </div>
+                      )}
+                    </For>
+                  </div>
+                </Show>
+              </div>
+            </Show>
+
+            <Show when={chips().length > 0}>
+              <button
+                type="button"
+                onClick={clearAllChips}
+                class="text-[11px] font-medium cursor-pointer hover:underline ml-0.5"
+                style={{ color: "var(--label-secondary)" }}
+              >
+                {t("filter.clearAll")}
+              </button>
+            </Show>
+          </div>
+
+          {/* Right: Coverage Summary Trigger */}
+          <Show when={!isLiveRingMode() && coverageTriggerText()}>
+            {(label) => {
+              const cov = () => historySnap()?.coverage;
+              const dotColor = () => {
+                const c = cov();
+                if (!c) return "var(--label-tertiary)";
+                if (c.quality === "complete") return "var(--status-ok)";
+                if (c.missingSec > 0) return "var(--status-danger)";
+                return "var(--status-warn)";
+              };
+              return (
+                <button
+                  type="button"
+                  onClick={() => setCoverageOpen(!coverageOpen())}
+                  class="inline-flex items-center gap-1.5 text-[11px] font-medium cursor-pointer hover:opacity-85 shrink-0 tabular-nums"
+                  style={{ color: "var(--label-secondary)" }}
+                >
+                  <span
+                    class="w-1.5 h-1.5 rounded-full shrink-0"
+                    style={{ background: dotColor() }}
+                  />
+                  <span>{label()}</span>
+                  <ChevronRightIcon
+                    class={`w-2.5 h-2.5 transition-transform duration-150 ${
+                      coverageOpen() ? "rotate-90" : ""
+                    }`}
+                  />
+                </button>
               );
             }}
-          </For>
-
-          <button
-            type="button"
-            onClick={clearAllChips}
-            class="ml-auto text-[11px] font-medium cursor-pointer hover:underline"
-            style={{ color: "var(--label-secondary)" }}
-          >
-            {t("filter.clearAll")}
-          </button>
+          </Show>
         </div>
       </Show>
 
       {/* Main Scrollable Content */}
       <div class="flex-1 overflow-y-auto px-5 py-4 space-y-4">
+        {/* Expandable Coverage Details Panel */}
+        <Show when={coverageOpen() && !isLiveRingMode() && historySnap()}>
+          {(snap) => (
+            <CoverageDetailsPopover
+              current={snap().coverage}
+              compare={snap().compare?.coverage}
+              compareLabel={compareLabelText(snap().compare?.meta.compareLabelKind)}
+              onClose={() => setCoverageOpen(false)}
+            />
+          )}
+        </Show>
+
         {/* Warning / Error Banners */}
         <Show when={latestTick().findProcessOff}>
           <div
@@ -449,30 +1613,69 @@ export function OverviewPage() {
           </div>
         </Show>
 
-        <Show when={snapshot.error}>
+        <Show when={!isLiveRingMode() && historySnap()?.staleFlushTimeout}>
+          <div
+            class="flex items-center gap-2 px-3.5 py-2 rounded-lg text-xs border"
+            style={{
+              background: "var(--status-warn-soft)",
+              "border-color": "rgba(199, 119, 0, 0.25)",
+              color: "var(--status-warn)",
+            }}
+          >
+            <WarningIcon class="w-3.5 h-3.5 shrink-0" />
+            <span>{t("overview.staleFlushWarn")}</span>
+          </div>
+        </Show>
+
+        <Show when={compareData()?.error}>
           <div
             class="flex items-center justify-between gap-3 px-3.5 py-2 rounded-lg text-xs border"
             style={{
-              background: "var(--status-danger-soft)",
-              "border-color": "rgba(217, 48, 37, 0.25)",
-              color: "var(--status-danger)",
+              background: "var(--status-warn-soft)",
+              "border-color": "rgba(199, 119, 0, 0.25)",
+              color: "var(--status-warn)",
             }}
           >
             <span>
-              {t("overview.queryFailed")}: {String(snapshot.error)}
+              {t("overview.compareFailed")}: {formatQueryError(compareData()!.error!)}
             </span>
             <button
               type="button"
-              onClick={() => void refetch()}
+              onClick={manualRefresh}
               class="px-2.5 py-0.5 rounded-md font-medium cursor-pointer shrink-0"
-              style={{ background: "rgba(217, 48, 37, 0.14)" }}
+              style={{ background: "rgba(199, 119, 0, 0.16)" }}
             >
-              {t("overview.retry")}
+              {t("overview.compareRetry")}
             </button>
           </div>
         </Show>
 
-        {/* TOP 4 INTERACTIVE KPI CARDS (Clicking cards 1/2/3 smoothly switches active scope) */}
+        <Show when={queryError()}>
+          {(err) => (
+            <div
+              class="flex items-center justify-between gap-3 px-3.5 py-2 rounded-lg text-xs border"
+              style={{
+                background: "var(--status-danger-soft)",
+                "border-color": "rgba(217, 48, 37, 0.25)",
+                color: "var(--status-danger)",
+              }}
+            >
+              <span>
+                {t("overview.queryFailed")}: {err()}
+              </span>
+              <button
+                type="button"
+                onClick={manualRefresh}
+                class="px-2.5 py-0.5 rounded-md font-medium cursor-pointer shrink-0"
+                style={{ background: "rgba(217, 48, 37, 0.14)" }}
+              >
+                {t("overview.retry")}
+              </button>
+            </div>
+          )}
+        </Show>
+
+        {/* TOP 4 INTERACTIVE KPI CARDS */}
         <div
           class={`grid grid-cols-2 lg:grid-cols-4 gap-3 tabular-nums transition-opacity duration-150 ${
             showUserLoading() ? "opacity-70" : "opacity-100"
@@ -511,6 +1714,10 @@ export function OverviewPage() {
               <span style={{ color: "var(--label-tertiary)" }}>·</span>
               <span style={{ color: "var(--list-up)" }}>↑ {formatBytes(proxyUp())}</span>
             </div>
+            <KpiDeltaRow
+              delta={compareData()?.proxyDelta}
+              throughNote={compareThroughNote()}
+            />
           </button>
 
           {/* Card 2: Direct Traffic */}
@@ -546,6 +1753,10 @@ export function OverviewPage() {
               <span style={{ color: "var(--label-tertiary)" }}>·</span>
               <span style={{ color: "var(--list-up)" }}>↑ {formatBytes(directUp())}</span>
             </div>
+            <KpiDeltaRow
+              delta={compareData()?.directDelta}
+              throughNote={compareThroughNote()}
+            />
           </button>
 
           {/* Card 3: Proxy Share & Grand Total */}
@@ -554,7 +1765,9 @@ export function OverviewPage() {
             onClick={() => setTrafficScope("all")}
             style={{
               "box-shadow":
-                trafficScope() === "all" ? "inset 0 0 0 1.5px var(--accent)" : undefined,
+                trafficScope() === "all" || trafficScope() === "proxy_and_direct"
+                  ? "inset 0 0 0 1.5px var(--accent)"
+                  : undefined,
             }}
             class="macos-card text-left p-3.5 cursor-pointer transition-all"
           >
@@ -584,6 +1797,7 @@ export function OverviewPage() {
                 }}
               />
             </div>
+            <ProxyShareDeltaRow delta={compareData()?.proxyShareDelta} />
           </button>
 
           {/* Card 4: Interval Connections (strictly matching active scope) */}
@@ -606,40 +1820,79 @@ export function OverviewPage() {
               class="text-xl font-bold mt-1 tracking-tight"
               style={{ color: "var(--label-primary)" }}
             >
-              {(data()?.totalConns ?? 0).toLocaleString()}
+              {totalConns().toLocaleString()}
             </div>
             <div class="text-[11px] mt-1 flex items-center gap-2 font-medium truncate">
               <span style={{ color: "var(--list-down)" }}>↓ {formatBytes(activeDown())}</span>
               <span style={{ color: "var(--label-tertiary)" }}>·</span>
               <span style={{ color: "var(--list-up)" }}>↑ {formatBytes(activeUp())}</span>
+              <Show when={trafficScope() === "all" && rejectTotal() > 0}>
+                <span class="text-[10px]" style={{ color: "var(--label-tertiary)" }}>
+                  ({t("overview.inclReject")} {formatCompactBytes(rejectTotal())})
+                </span>
+              </Show>
             </div>
+            <KpiDeltaRow delta={compareData()?.connsDelta} isCount />
           </div>
         </div>
 
-        {/* SMOOTH CURVE TREND CHART CARD */}
+        {/* SMOOTH CURVE TREND CHART CARD WITH GAPS, COVERAGE STRIP & BUCKET INSPECTION */}
         <section
           class={`macos-card px-4 py-3.5 transition-opacity duration-150 ${
             showUserLoading() ? "opacity-75" : "opacity-100"
           }`}
         >
           <TimeSeriesChart
-            data={
-              data()?.series ?? [
-                [Math.floor(Date.now() / 1000) - 3600, Math.floor(Date.now() / 1000)],
-                [0, 0],
-                [0, 0],
-              ]
-            }
-            bucketSec={data()?.bucketSec ?? 900}
+            data={activeSeries()}
+            bucketEnds={activeBucketEnds()}
+            bucketSec={activeBucketSec()}
             coveredFrom={chartCoveredFrom()}
+            bucketStates={activeBucketStates()}
+            bucketReasons={activeBucketReasons()}
+            coverageSummary={isLiveRingMode() ? null : historySnap()?.coverage ?? null}
+            compareSeries={compareActiveComparable() ? compareData()?.series ?? null : null}
+            compareLabel={compareLabelText(compareData()?.meta.compareLabelKind)}
+            showCompareOverlay={showCompareOverlay()}
+            canOverlayCompare={Boolean(compareActiveComparable() && compareData()?.series)}
+            onToggleCompareOverlay={() => setShowCompareOverlay(!showCompareOverlay())}
+            showQuickCompareButton={canCompare() && compareMode() === "off" && !showContextStrip()}
+            onQuickCompare={() => toggleCompare(true)}
+            coarsenedForBucketCap={
+              !isLiveRingMode() && Boolean(historySnap()?.range.coarsenedForBucketCap)
+            }
             scaleMode={chartScale()}
             onScaleModeChange={setChartScale}
-            isZoomed={customRange() !== null}
+            isZoomed={zoomRange() !== null}
             canFocusActive={canFocusActive()}
+            lockedIndex={lockedIndex()}
+            onLockIndex={setLockedIndex}
             onSelectRange={selectZoomRange}
-            onResetZoom={() => selectPreset(preset())}
+            onResetZoom={resetZoom}
             onFocusActive={handleFocusActive}
+            onViewGaps={() => setCoverageOpen(true)}
           />
+
+          <Show when={lockedBucketPreview()}>
+            {(preview) => (
+              <BucketInspectionBar
+                startTs={preview().startTs}
+                endTs={preview().endTs}
+                previewDown={preview().down}
+                previewUp={preview().up}
+                previewState={preview().state}
+                previewReason={preview().reason}
+                loading={bucketLoading()}
+                detail={bucketDetail()}
+                error={bucketError()}
+                onAnalyzeRange={(s, e) => {
+                  setLockedIndex(null);
+                  selectZoomRange(s, e);
+                }}
+                onFilterChip={(chip) => toggleChip(chip)}
+                onClose={() => setLockedIndex(null)}
+              />
+            )}
+          </Show>
         </section>
 
         {/* ROW 1: Fixed-Height Scrollable 2-Column Workbench — Applications | Root Domains */}
@@ -648,38 +1901,46 @@ export function OverviewPage() {
             showUserLoading() ? "opacity-75" : "opacity-100"
           }`}
         >
-          {/* Applications Card (Fixed height + internal scroll) */}
+          {/* Applications Card */}
           <section class="macos-card overflow-hidden flex flex-col">
             <div
               class="px-4 py-2.5 border-b flex items-center justify-between gap-2 shrink-0"
               style={{ "border-color": "var(--separator)" }}
             >
               <div class="flex items-center gap-2 min-w-0">
-                <h2 class="text-[13px] font-semibold tracking-tight">
+                <h2 class="text-[13px] font-semibold tracking-tight truncate">
                   {t("overview.dim.app")}
                 </h2>
                 <span
                   class="text-[11px] tabular-nums"
                   style={{ color: "var(--label-tertiary)" }}
                 >
-                  {filteredApps().length}
+                  {isLiveRingMode() ? visibleApps().length : appDim().totalCount}
                 </span>
               </div>
-              <div class="relative w-32 sm:w-36">
-                <SearchIcon class="w-3 h-3 absolute left-2 top-1/2 -translate-y-1/2 pointer-events-none opacity-55" />
-                <input
-                  type="text"
-                  value={appSearch()}
-                  onInput={(e) => setAppSearch(e.currentTarget.value)}
-                  placeholder={t("overview.searchPlaceholder")}
-                  class="macos-input w-full pl-6.5 pr-2 py-1 text-[11px]"
-                />
+              <div class="flex items-center gap-1.5 shrink-0">
+                <Show when={compareActiveComparable()}>
+                  <SortToggle
+                    sort={appSort()}
+                    onChange={(next) => handleDimensionSortChange("app", next)}
+                  />
+                </Show>
+                <div class="relative w-28 sm:w-32">
+                  <SearchIcon class="w-3 h-3 absolute left-2 top-1/2 -translate-y-1/2 pointer-events-none opacity-55" />
+                  <input
+                    type="text"
+                    value={appSearch()}
+                    onInput={(e) => handleDimensionSearchInput("app", e.currentTarget.value)}
+                    placeholder={t("overview.searchPlaceholder")}
+                    class="macos-input w-full pl-6.5 pr-2 py-1 text-[11px]"
+                  />
+                </div>
               </div>
             </div>
 
             <div class="h-[380px] overflow-y-auto no-scrollbar">
               <Show
-                when={filteredApps().length > 0}
+                when={visibleApps().length > 0}
                 fallback={
                   <div
                     class="h-full flex items-center justify-center text-xs"
@@ -690,11 +1951,12 @@ export function OverviewPage() {
                 }
               >
                 <div class="divide-y" style={{ "border-color": "var(--separator-subtle)" }}>
-                  <For each={filteredApps()}>
+                  <For each={visibleApps()}>
                     {(item, idx) => {
                       const expanded = () => expandedAppId() === item.id;
                       const state = () => chipState("app", item.key);
-                      const pct = () => Math.min(100, Math.max(1.2, item.share * 100));
+                      const pct = () =>
+                        item.totalBytes > 0 ? Math.min(100, Math.max(1.2, item.share * 100)) : 0;
                       const color = () => barColorFor(idx());
 
                       return (
@@ -742,7 +2004,6 @@ export function OverviewPage() {
                               <AppIcon name={item.name} iconCache={item.iconCache} size={24} />
 
                               <div class="min-w-0 flex-1 space-y-1">
-                                {/* Line 1: Full Name + Total + Share */}
                                 <div class="flex items-center justify-between gap-2 text-xs">
                                   <span
                                     class={`font-medium truncate ${
@@ -752,19 +2013,32 @@ export function OverviewPage() {
                                     {item.name}
                                   </span>
                                   <div class="flex items-center gap-2 shrink-0 tabular-nums">
-                                    <span class="font-semibold text-right min-w-[64px]">
+                                    <span class="font-semibold text-right min-w-[62px]">
                                       {formatBytes(item.totalBytes)}
                                     </span>
-                                    <span
-                                      class="text-[11px] w-[38px] text-right"
-                                      style={{ color: "var(--label-tertiary)" }}
+                                    <Show
+                                      when={compareActiveComparable()}
+                                      fallback={
+                                        <span
+                                          class="text-[11px] w-[38px] text-right"
+                                          style={{ color: "var(--label-tertiary)" }}
+                                        >
+                                          {(item.share * 100).toFixed(1)}%
+                                        </span>
+                                      }
                                     >
-                                      {(item.share * 100).toFixed(1)}%
-                                    </span>
+                                      <div class="min-w-[64px] text-right">
+                                        <DeltaPill
+                                          delta={item.deltaBytes}
+                                          pct={item.deltaPct}
+                                          status={item.deltaStatus}
+                                          compact
+                                        />
+                                      </div>
+                                    </Show>
                                   </div>
                                 </div>
 
-                                {/* Line 2: Decoupled process pill + Blue ↓ / Green ↑ */}
                                 <div class="flex items-center justify-between gap-2 text-[10.5px]">
                                   <Show
                                     when={item.childCount > 0}
@@ -815,7 +2089,6 @@ export function OverviewPage() {
                                   </div>
                                 </div>
 
-                                {/* Per-entry colored proportion bar */}
                                 <div
                                   class="w-full h-[3px] rounded-full overflow-hidden"
                                   style={{ background: "var(--rank-track)" }}
@@ -833,7 +2106,7 @@ export function OverviewPage() {
                             </div>
                           </div>
 
-                          {/* Decoupled Inline Process Breakdown (NOW CLICKABLE TO CROSS-FILTER!) */}
+                          {/* Decoupled Inline Process Breakdown */}
                           <Show when={expanded()}>
                             <div
                               class="pl-11 pr-3.5 py-2 space-y-1 border-t"
@@ -982,43 +2255,104 @@ export function OverviewPage() {
                       );
                     }}
                   </For>
+
+                  {/* Paginated "Other" summary & Load More */}
+                  <Show when={!isLiveRingMode() && appDim().other}>
+                    {(other) => (
+                      <div
+                        class="px-3.5 py-2.5 flex items-center justify-between gap-2 text-[11px] tabular-nums"
+                        style={{ background: "var(--surface-subtle)" }}
+                      >
+                        <div class="flex items-center gap-2 min-w-0">
+                          <span style={{ color: "var(--label-secondary)" }}>
+                            {t("rank.otherItems").replace("{n}", String(other().itemCount))}
+                          </span>
+                          <span class="font-semibold">{formatBytes(other().totalBytes)}</span>
+                          <Show when={other().deltaBytes != null}>
+                            <span
+                              class="font-medium"
+                              style={{
+                                color:
+                                  other().deltaBytes! > 0
+                                    ? "var(--status-warn)"
+                                    : other().deltaBytes! < 0
+                                    ? "var(--status-ok)"
+                                    : "var(--label-tertiary)",
+                              }}
+                            >
+                              {formatSignedCompactBytes(other().deltaBytes!)}
+                            </span>
+                          </Show>
+                        </div>
+                        <Show when={appDim().hasMore}>
+                          <button
+                            type="button"
+                            disabled={appDim().loading}
+                            onClick={() =>
+                              fetchDimensionPage("app", {
+                                sort: appSort(),
+                                search: appSearch(),
+                                offset: appDim().items.length,
+                                append: true,
+                              })
+                            }
+                            class="px-2 py-0.5 rounded-md font-medium cursor-pointer shrink-0 disabled:opacity-60"
+                            style={{
+                              background: "var(--surface-control)",
+                              color: "var(--accent)",
+                            }}
+                          >
+                            {appDim().loading ? t("rank.loadingMore") : t("rank.loadMore")}
+                          </button>
+                        </Show>
+                      </div>
+                    )}
+                  </Show>
                 </div>
               </Show>
             </div>
           </section>
 
-          {/* Root Domains Card (Fixed height + internal scroll) */}
+          {/* Root Domains Card */}
           <section class="macos-card overflow-hidden flex flex-col">
             <div
               class="px-4 py-2.5 border-b flex items-center justify-between gap-2 shrink-0"
               style={{ "border-color": "var(--separator)" }}
             >
               <div class="flex items-center gap-2 min-w-0">
-                <h2 class="text-[13px] font-semibold tracking-tight">
+                <h2 class="text-[13px] font-semibold tracking-tight truncate">
                   {t("overview.dim.domain")}
                 </h2>
                 <span
                   class="text-[11px] tabular-nums"
                   style={{ color: "var(--label-tertiary)" }}
                 >
-                  {filteredDomains().length}
+                  {isLiveRingMode() ? visibleDomains().length : domainDim().totalCount}
                 </span>
               </div>
-              <div class="relative w-32 sm:w-36">
-                <SearchIcon class="w-3 h-3 absolute left-2 top-1/2 -translate-y-1/2 pointer-events-none opacity-55" />
-                <input
-                  type="text"
-                  value={domainSearch()}
-                  onInput={(e) => setDomainSearch(e.currentTarget.value)}
-                  placeholder={t("overview.searchPlaceholder")}
-                  class="macos-input w-full pl-6.5 pr-2 py-1 text-[11px]"
-                />
+              <div class="flex items-center gap-1.5 shrink-0">
+                <Show when={compareActiveComparable()}>
+                  <SortToggle
+                    sort={domainSort()}
+                    onChange={(next) => handleDimensionSortChange("domain", next)}
+                  />
+                </Show>
+                <div class="relative w-28 sm:w-32">
+                  <SearchIcon class="w-3 h-3 absolute left-2 top-1/2 -translate-y-1/2 pointer-events-none opacity-55" />
+                  <input
+                    type="text"
+                    value={domainSearch()}
+                    onInput={(e) => handleDimensionSearchInput("domain", e.currentTarget.value)}
+                    placeholder={t("overview.searchPlaceholder")}
+                    class="macos-input w-full pl-6.5 pr-2 py-1 text-[11px]"
+                  />
+                </div>
               </div>
             </div>
 
             <div class="h-[380px] overflow-y-auto no-scrollbar">
               <Show
-                when={filteredDomains().length > 0}
+                when={visibleDomains().length > 0}
                 fallback={
                   <div
                     class="h-full flex items-center justify-center text-xs"
@@ -1029,11 +2363,12 @@ export function OverviewPage() {
                 }
               >
                 <div class="divide-y" style={{ "border-color": "var(--separator-subtle)" }}>
-                  <For each={filteredDomains()}>
+                  <For each={visibleDomains()}>
                     {(item, idx) => {
                       const expanded = () => expandedRootDomain() === item.key;
                       const state = () => chipState("domain", item.key);
-                      const pct = () => Math.min(100, Math.max(1.2, item.share * 100));
+                      const pct = () =>
+                        item.totalBytes > 0 ? Math.min(100, Math.max(1.2, item.share * 100)) : 0;
                       const color = () => barColorFor(idx());
 
                       return (
@@ -1077,7 +2412,6 @@ export function OverviewPage() {
                             </Show>
 
                             <div class="min-w-0 space-y-1">
-                              {/* Line 1: Full Root Domain Name + Total + Share */}
                               <div class="flex items-center justify-between gap-2 text-xs">
                                 <span
                                   class={`font-medium font-mono text-[11.5px] truncate ${
@@ -1087,19 +2421,32 @@ export function OverviewPage() {
                                   {item.name}
                                 </span>
                                 <div class="flex items-center gap-2 shrink-0 tabular-nums">
-                                  <span class="font-semibold text-right min-w-[64px]">
+                                  <span class="font-semibold text-right min-w-[62px]">
                                     {formatBytes(item.totalBytes)}
                                   </span>
-                                  <span
-                                    class="text-[11px] w-[38px] text-right"
-                                    style={{ color: "var(--label-tertiary)" }}
+                                  <Show
+                                    when={compareActiveComparable()}
+                                    fallback={
+                                      <span
+                                        class="text-[11px] w-[38px] text-right"
+                                        style={{ color: "var(--label-tertiary)" }}
+                                      >
+                                        {(item.share * 100).toFixed(1)}%
+                                      </span>
+                                    }
                                   >
-                                    {(item.share * 100).toFixed(1)}%
-                                  </span>
+                                    <div class="min-w-[64px] text-right">
+                                      <DeltaPill
+                                        delta={item.deltaBytes}
+                                        pct={item.deltaPct}
+                                        status={item.deltaStatus}
+                                        compact
+                                      />
+                                    </div>
+                                  </Show>
                                 </div>
                               </div>
 
-                              {/* Line 2: Decoupled subdomain pill + Blue ↓ / Green ↑ */}
                               <div class="flex items-center justify-between gap-2 text-[10.5px]">
                                 <Show
                                   when={item.childCount > 0}
@@ -1150,7 +2497,6 @@ export function OverviewPage() {
                                 </div>
                               </div>
 
-                              {/* Per-entry colored proportion bar */}
                               <div
                                 class="w-full h-[3px] rounded-full overflow-hidden"
                                 style={{ background: "var(--rank-track)" }}
@@ -1307,6 +2653,59 @@ export function OverviewPage() {
                       );
                     }}
                   </For>
+
+                  {/* Paginated "Other" summary & Load More */}
+                  <Show when={!isLiveRingMode() && domainDim().other}>
+                    {(other) => (
+                      <div
+                        class="px-3.5 py-2.5 flex items-center justify-between gap-2 text-[11px] tabular-nums"
+                        style={{ background: "var(--surface-subtle)" }}
+                      >
+                        <div class="flex items-center gap-2 min-w-0">
+                          <span style={{ color: "var(--label-secondary)" }}>
+                            {t("rank.otherItems").replace("{n}", String(other().itemCount))}
+                          </span>
+                          <span class="font-semibold">{formatBytes(other().totalBytes)}</span>
+                          <Show when={other().deltaBytes != null}>
+                            <span
+                              class="font-medium"
+                              style={{
+                                color:
+                                  other().deltaBytes! > 0
+                                    ? "var(--status-warn)"
+                                    : other().deltaBytes! < 0
+                                    ? "var(--status-ok)"
+                                    : "var(--label-tertiary)",
+                              }}
+                            >
+                              {formatSignedCompactBytes(other().deltaBytes!)}
+                            </span>
+                          </Show>
+                        </div>
+                        <Show when={domainDim().hasMore}>
+                          <button
+                            type="button"
+                            disabled={domainDim().loading}
+                            onClick={() =>
+                              fetchDimensionPage("domain", {
+                                sort: domainSort(),
+                                search: domainSearch(),
+                                offset: domainDim().items.length,
+                                append: true,
+                              })
+                            }
+                            class="px-2 py-0.5 rounded-md font-medium cursor-pointer shrink-0 disabled:opacity-60"
+                            style={{
+                              background: "var(--surface-control)",
+                              color: "var(--accent)",
+                            }}
+                          >
+                            {domainDim().loading ? t("rank.loadingMore") : t("rank.loadMore")}
+                          </button>
+                        </Show>
+                      </div>
+                    )}
+                  </Show>
                 </div>
               </Show>
             </div>
@@ -1331,25 +2730,33 @@ export function OverviewPage() {
                 class="text-[11px] tabular-nums"
                 style={{ color: "var(--label-tertiary)" }}
               >
-                {filteredRules().length}
+                {isLiveRingMode() ? visibleRules().length : ruleDim().totalCount}
               </span>
             </div>
 
-            <div class="relative w-36 sm:w-44">
-              <SearchIcon class="w-3 h-3 absolute left-2 top-1/2 -translate-y-1/2 pointer-events-none opacity-55" />
-              <input
-                type="text"
-                value={ruleSearch()}
-                onInput={(e) => setRuleSearch(e.currentTarget.value)}
-                placeholder={t("overview.searchPlaceholder")}
-                class="macos-input w-full pl-6.5 pr-2 py-1 text-[11px]"
-              />
+            <div class="flex items-center gap-2">
+              <Show when={compareActiveComparable()}>
+                <SortToggle
+                  sort={ruleSort()}
+                  onChange={(next) => handleDimensionSortChange("rule", next)}
+                />
+              </Show>
+              <div class="relative w-36 sm:w-44">
+                <SearchIcon class="w-3 h-3 absolute left-2 top-1/2 -translate-y-1/2 pointer-events-none opacity-55" />
+                <input
+                  type="text"
+                  value={ruleSearch()}
+                  onInput={(e) => handleDimensionSearchInput("rule", e.currentTarget.value)}
+                  placeholder={t("overview.searchPlaceholder")}
+                  class="macos-input w-full pl-6.5 pr-2 py-1 text-[11px]"
+                />
+              </div>
             </div>
           </div>
 
           <div class="h-[310px] flex flex-col overflow-hidden">
             <Show
-              when={filteredRules().length > 0}
+              when={visibleRules().length > 0}
               fallback={
                 <div
                   class="flex-1 flex items-center justify-center text-xs"
@@ -1359,7 +2766,6 @@ export function OverviewPage() {
                 </div>
               }
             >
-              {/* Pinned Column Header */}
               <div
                 class="grid grid-cols-12 gap-3 px-4 py-1.5 text-[10.5px] font-medium border-b shrink-0"
                 style={{
@@ -1374,16 +2780,16 @@ export function OverviewPage() {
                 <div class="col-span-2 text-right">{t("overview.ruleCol.total")}</div>
               </div>
 
-              {/* Scrollable Rows (scrollbar hidden) */}
               <div
                 class="flex-1 overflow-y-auto no-scrollbar divide-y"
                 style={{ "border-color": "var(--separator-subtle)" }}
               >
-                <For each={filteredRules()}>
+                <For each={visibleRules()}>
                   {(item, idx) => {
                     const state = () => chipState("rule", item.key);
                     const matchRule = () => isMatchRule(item);
-                    const pct = () => Math.min(100, Math.max(1.2, item.share * 100));
+                    const pct = () =>
+                      item.totalBytes > 0 ? Math.min(100, Math.max(1.2, item.share * 100)) : 0;
                     const color = () => barColorFor(idx());
 
                     return (
@@ -1420,7 +2826,6 @@ export function OverviewPage() {
                         </Show>
 
                         <div class="grid grid-cols-12 gap-3 items-center text-xs">
-                          {/* Rule Name */}
                           <div class="col-span-5 flex items-center gap-1.5 min-w-0">
                             <span class="font-medium font-mono text-[11.5px] truncate">
                               {item.name}
@@ -1438,7 +2843,6 @@ export function OverviewPage() {
                             </Show>
                           </div>
 
-                          {/* Target Policy Group */}
                           <div class="col-span-3 min-w-0">
                             <Show when={item.targetGroup}>
                               {(grp) => (
@@ -1463,7 +2867,6 @@ export function OverviewPage() {
                             </Show>
                           </div>
 
-                          {/* Colored ↓ Blue / ↑ Green breakdown */}
                           <div class="col-span-2 flex items-center justify-end gap-1.5 tabular-nums text-[10.5px] font-medium truncate">
                             <span style={{ color: "var(--list-down)" }}>
                               ↓{formatCompactBytes(item.downBytes)}
@@ -1473,19 +2876,29 @@ export function OverviewPage() {
                             </span>
                           </div>
 
-                          {/* Total & Share */}
                           <div class="col-span-2 flex items-center justify-end gap-2 tabular-nums">
                             <span class="font-semibold">{formatBytes(item.totalBytes)}</span>
-                            <span
-                              class="text-[11px] w-[38px] text-right"
-                              style={{ color: "var(--label-tertiary)" }}
+                            <Show
+                              when={compareActiveComparable()}
+                              fallback={
+                                <span
+                                  class="text-[11px] w-[38px] text-right"
+                                  style={{ color: "var(--label-tertiary)" }}
+                                >
+                                  {(item.share * 100).toFixed(1)}%
+                                </span>
+                              }
                             >
-                              {(item.share * 100).toFixed(1)}%
-                            </span>
+                              <DeltaPill
+                                delta={item.deltaBytes}
+                                pct={item.deltaPct}
+                                status={item.deltaStatus}
+                                compact
+                              />
+                            </Show>
                           </div>
                         </div>
 
-                        {/* Per-entry colored proportion bar */}
                         <div
                           class="w-full h-[3px] rounded-full overflow-hidden mt-1.5"
                           style={{ background: "var(--rank-track)" }}
@@ -1503,6 +2916,58 @@ export function OverviewPage() {
                     );
                   }}
                 </For>
+
+                <Show when={!isLiveRingMode() && ruleDim().other}>
+                  {(other) => (
+                    <div
+                      class="px-4 py-2 flex items-center justify-between gap-2 text-[11px] tabular-nums"
+                      style={{ background: "var(--surface-subtle)" }}
+                    >
+                      <div class="flex items-center gap-2">
+                        <span style={{ color: "var(--label-secondary)" }}>
+                          {t("rank.otherItems").replace("{n}", String(other().itemCount))}
+                        </span>
+                        <span class="font-semibold">{formatBytes(other().totalBytes)}</span>
+                        <Show when={other().deltaBytes != null}>
+                          <span
+                            class="font-medium"
+                            style={{
+                              color:
+                                other().deltaBytes! > 0
+                                  ? "var(--status-warn)"
+                                  : other().deltaBytes! < 0
+                                  ? "var(--status-ok)"
+                                  : "var(--label-tertiary)",
+                            }}
+                          >
+                            {formatSignedCompactBytes(other().deltaBytes!)}
+                          </span>
+                        </Show>
+                      </div>
+                      <Show when={ruleDim().hasMore}>
+                        <button
+                          type="button"
+                          disabled={ruleDim().loading}
+                          onClick={() =>
+                            fetchDimensionPage("rule", {
+                              sort: ruleSort(),
+                              search: ruleSearch(),
+                              offset: ruleDim().items.length,
+                              append: true,
+                            })
+                          }
+                          class="px-2 py-0.5 rounded-md font-medium cursor-pointer"
+                          style={{
+                            background: "var(--surface-control)",
+                            color: "var(--accent)",
+                          }}
+                        >
+                          {ruleDim().loading ? t("rank.loadingMore") : t("rank.loadMore")}
+                        </button>
+                      </Show>
+                    </div>
+                  )}
+                </Show>
               </div>
             </Show>
           </div>
@@ -1526,33 +2991,41 @@ export function OverviewPage() {
                 class="text-[11px] tabular-nums"
                 style={{ color: "var(--label-tertiary)" }}
               >
-                {allProxies().length}
+                {isLiveRingMode() ? visibleProxies().length : proxyDim().totalCount}
               </span>
             </div>
 
-            <div class="macos-segmented">
-              <button
-                type="button"
-                data-active={proxyMode() === "exit"}
-                onClick={() => setProxyMode("exit")}
-                class="macos-segmented-btn !py-0.5 !px-2 !text-[11px]"
-              >
-                {t("overview.mode.exitNode")}
-              </button>
-              <button
-                type="button"
-                data-active={proxyMode() === "group"}
-                onClick={() => setProxyMode("group")}
-                class="macos-segmented-btn !py-0.5 !px-2 !text-[11px]"
-              >
-                {t("overview.mode.entryGroup")}
-              </button>
+            <div class="flex items-center gap-2">
+              <Show when={compareActiveComparable()}>
+                <SortToggle
+                  sort={proxySort()}
+                  onChange={(next) => handleDimensionSortChange("proxy", next)}
+                />
+              </Show>
+              <div class="macos-segmented">
+                <button
+                  type="button"
+                  data-active={proxyMode() === "exit"}
+                  onClick={() => setProxyMode("exit")}
+                  class="macos-segmented-btn !py-0.5 !px-2 !text-[11px]"
+                >
+                  {t("overview.mode.exitNode")}
+                </button>
+                <button
+                  type="button"
+                  data-active={proxyMode() === "group"}
+                  onClick={() => setProxyMode("group")}
+                  class="macos-segmented-btn !py-0.5 !px-2 !text-[11px]"
+                >
+                  {t("overview.mode.entryGroup")}
+                </button>
+              </div>
             </div>
           </div>
 
           <div class="h-[172px] flex flex-col overflow-hidden">
             <Show
-              when={allProxies().length > 0}
+              when={visibleProxies().length > 0}
               fallback={
                 <div
                   class="flex-1 flex items-center justify-center text-xs"
@@ -1562,13 +3035,12 @@ export function OverviewPage() {
                 </div>
               }
             >
-              {/* Pinned macOS Storage-style Multi-Color Segmented Bar */}
               <div class="px-3.5 pt-3 pb-2 shrink-0">
                 <div
                   class="w-full h-2.5 rounded-full overflow-hidden flex gap-[2px]"
                   style={{ background: "var(--rank-track)" }}
                 >
-                  <For each={allProxies()}>
+                  <For each={visibleProxies().filter((p) => p.totalBytes > 0)}>
                     {(item, idx) => (
                       <button
                         type="button"
@@ -1590,10 +3062,9 @@ export function OverviewPage() {
                 </div>
               </div>
 
-              {/* Scrollable Card Grid (scrollbar hidden) */}
               <div class="flex-1 overflow-y-auto no-scrollbar px-3.5 pb-3">
                 <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
-                  <For each={allProxies()}>
+                  <For each={visibleProxies()}>
                     {(item, idx) => {
                       const kind = () =>
                         proxyMode() === "exit" ? "exitNode" : ("entryGroup" as const);
@@ -1651,17 +3122,27 @@ export function OverviewPage() {
                                 </span>
                               </Show>
                             </div>
-                            <span
-                              class="text-[11px] tabular-nums shrink-0"
-                              style={{ color: "var(--label-tertiary)" }}
+                            <Show
+                              when={compareActiveComparable()}
+                              fallback={
+                                <span
+                                  class="text-[11px] tabular-nums shrink-0"
+                                  style={{ color: "var(--label-tertiary)" }}
+                                >
+                                  {(item.share * 100).toFixed(1)}%
+                                </span>
+                              }
                             >
-                              {(item.share * 100).toFixed(1)}%
-                            </span>
+                              <DeltaPill
+                                delta={item.deltaBytes}
+                                pct={item.deltaPct}
+                                status={item.deltaStatus}
+                                compact
+                              />
+                            </Show>
                           </div>
                           <div class="flex items-center justify-between gap-2 text-[10.5px] tabular-nums">
-                            <span class="font-semibold">
-                              {formatBytes(item.totalBytes)}
-                            </span>
+                            <span class="font-semibold">{formatBytes(item.totalBytes)}</span>
                             <div class="flex items-center gap-1.5 font-medium">
                               <span style={{ color: "var(--list-down)" }}>
                                 ↓{formatCompactBytes(item.downBytes)}
@@ -1678,7 +3159,11 @@ export function OverviewPage() {
                             <div
                               class="h-full rounded-full transition-all duration-300"
                               style={{
-                                width: `${Math.min(100, Math.max(1.5, item.share * 100))}%`,
+                                width: `${
+                                  item.totalBytes > 0
+                                    ? Math.min(100, Math.max(1.5, item.share * 100))
+                                    : 0
+                                }%`,
                                 background: color(),
                               }}
                             />

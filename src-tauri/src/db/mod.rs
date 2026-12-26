@@ -1,7 +1,10 @@
+pub mod coverage;
 pub mod dict_cache;
+pub mod history;
 pub mod migrations;
 pub mod query;
 pub mod rollup;
+pub mod time_range;
 pub mod writer;
 
 use rusqlite::{Connection, OpenFlags};

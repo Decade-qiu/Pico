@@ -43,6 +43,7 @@ pub struct MinuteAccumulator {
     buckets: FxHashMap<BucketKey, BucketValue>,
     proc_buckets: FxHashMap<AppProcBucketKey, BucketValue>,
     proc_fact_buckets: FxHashMap<ProcFactKey, BucketValue>,
+    oldest_bucket_ts: Option<i64>,
 }
 
 impl MinuteAccumulator {
@@ -61,6 +62,10 @@ impl MinuteAccumulator {
             return;
         }
         let bucket_ts = now_ts - now_ts.rem_euclid(60);
+        self.oldest_bucket_ts = Some(
+            self.oldest_bucket_ts
+                .map_or(bucket_ts, |prev| prev.min(bucket_ts)),
+        );
         let entry = self
             .buckets
             .entry(BucketKey { bucket_ts, dims })
@@ -103,6 +108,10 @@ impl MinuteAccumulator {
         self.buckets.is_empty() && self.proc_buckets.is_empty() && self.proc_fact_buckets.is_empty()
     }
 
+    pub fn oldest_bucket_ts(&self) -> Option<i64> {
+        self.oldest_bucket_ts
+    }
+
     pub fn extend_domain_ids(&self, out: &mut FxHashSet<u32>) {
         for key in self.buckets.keys() {
             out.insert(key.dims.domain_id);
@@ -119,6 +128,7 @@ impl MinuteAccumulator {
         FxHashMap<AppProcBucketKey, BucketValue>,
         FxHashMap<ProcFactKey, BucketValue>,
     ) {
+        self.oldest_bucket_ts = None;
         (
             std::mem::take(&mut self.buckets),
             std::mem::take(&mut self.proc_buckets),
@@ -135,18 +145,30 @@ impl MinuteAccumulator {
         proc_fact_buckets: FxHashMap<ProcFactKey, BucketValue>,
     ) {
         for (k, v) in buckets {
+            self.oldest_bucket_ts = Some(
+                self.oldest_bucket_ts
+                    .map_or(k.bucket_ts, |prev| prev.min(k.bucket_ts)),
+            );
             let entry = self.buckets.entry(k).or_default();
             entry.up_bytes += v.up_bytes;
             entry.down_bytes += v.down_bytes;
             entry.conn_count += v.conn_count;
         }
         for (k, v) in proc_buckets {
+            self.oldest_bucket_ts = Some(
+                self.oldest_bucket_ts
+                    .map_or(k.bucket_ts, |prev| prev.min(k.bucket_ts)),
+            );
             let entry = self.proc_buckets.entry(k).or_default();
             entry.up_bytes += v.up_bytes;
             entry.down_bytes += v.down_bytes;
             entry.conn_count += v.conn_count;
         }
         for (k, v) in proc_fact_buckets {
+            self.oldest_bucket_ts = Some(
+                self.oldest_bucket_ts
+                    .map_or(k.bucket_ts, |prev| prev.min(k.bucket_ts)),
+            );
             let entry = self.proc_fact_buckets.entry(k).or_default();
             entry.up_bytes += v.up_bytes;
             entry.down_bytes += v.down_bytes;

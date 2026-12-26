@@ -1,4 +1,5 @@
 use crate::collector::accumulator::{AppProcBucketKey, BucketKey, BucketValue, ProcFactKey};
+use crate::db::coverage::CoverageRecorder;
 use rusqlite::{params, Connection, TransactionBehavior};
 use rustc_hash::FxHashMap;
 
@@ -15,6 +16,29 @@ pub fn start_sampling_session(
     Ok(conn.last_insert_rowid())
 }
 
+pub fn flush_coverage_only(
+    conn: &mut Connection,
+    coverage: &mut CoverageRecorder,
+    session_id: Option<i64>,
+    now_ts: i64,
+) -> Result<(), String> {
+    let tx = conn
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(|e| e.to_string())?;
+    let receipt = coverage.stage_flush_in_tx(&tx, now_ts)?;
+    if let Some(sid) = session_id {
+        tx.execute(
+            "UPDATE sampling_sessions SET end_ts = ?1 WHERE id = ?2 AND end_ts < ?1",
+            params![now_ts, sid],
+        )
+        .map_err(|e| e.to_string())?;
+    }
+    tx.commit().map_err(|e| e.to_string())?;
+    coverage.commit_flushed(receipt);
+    Ok(())
+}
+
+#[cfg(test)]
 pub fn flush_minute_buckets(
     conn: &mut Connection,
     buckets: &FxHashMap<BucketKey, BucketValue>,
@@ -23,10 +47,31 @@ pub fn flush_minute_buckets(
     session_id: Option<i64>,
     now_ts: i64,
 ) -> Result<(), String> {
+    flush_minute_buckets_with_coverage(
+        conn,
+        buckets,
+        proc_buckets,
+        proc_fact_buckets,
+        session_id,
+        now_ts,
+        None,
+    )
+}
+
+pub fn flush_minute_buckets_with_coverage(
+    conn: &mut Connection,
+    buckets: &FxHashMap<BucketKey, BucketValue>,
+    proc_buckets: &FxHashMap<AppProcBucketKey, BucketValue>,
+    proc_fact_buckets: &FxHashMap<ProcFactKey, BucketValue>,
+    session_id: Option<i64>,
+    now_ts: i64,
+    coverage: Option<&mut CoverageRecorder>,
+) -> Result<(), String> {
     if buckets.is_empty()
         && proc_buckets.is_empty()
         && proc_fact_buckets.is_empty()
         && session_id.is_none()
+        && coverage.is_none()
     {
         return Ok(());
     }
@@ -133,5 +178,15 @@ pub fn flush_minute_buckets(
         .map_err(|e| e.to_string())?;
     }
 
-    tx.commit().map_err(|e| e.to_string())
+    let cov_receipt = match coverage.as_deref() {
+        Some(cov) => Some(cov.stage_flush_in_tx(&tx, now_ts)?),
+        None => None,
+    };
+
+    tx.commit().map_err(|e| e.to_string())?;
+
+    if let (Some(cov), Some(receipt)) = (coverage, cov_receipt) {
+        cov.commit_flushed(receipt);
+    }
+    Ok(())
 }

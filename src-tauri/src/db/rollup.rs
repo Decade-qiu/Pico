@@ -1,3 +1,4 @@
+use crate::db::coverage::rollup_and_prune_coverage_in_tx;
 use chrono::{Local, NaiveDate, TimeZone};
 use rusqlite::{params, Connection, TransactionBehavior};
 use rustc_hash::FxHashSet;
@@ -319,6 +320,8 @@ where
             }
         }
     }
+
+    rollup_and_prune_coverage_in_tx(&tx, now_ts, day_bounds)?;
 
     tx.commit().map_err(|e| e.to_string())?;
     Ok(RollupResult { deleted_domains })

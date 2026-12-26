@@ -1,6 +1,20 @@
-import { createEffect, createMemo, createSignal, onCleanup, onMount, Show, untrack } from "solid-js";
+import {
+  createEffect,
+  createMemo,
+  createSignal,
+  For,
+  onCleanup,
+  onMount,
+  Show,
+  untrack,
+} from "solid-js";
 import uPlot from "uplot";
-import { t } from "../../i18n";
+import { locale, t, type I18nKey } from "../../i18n";
+import type {
+  BucketCoverageState,
+  CompareSeriesDto,
+  CoverageSummaryDto,
+} from "../../ipc/types";
 import type { ChartScaleMode } from "../../stores/filterStore";
 import {
   binaryLinearSplits,
@@ -13,20 +27,55 @@ import {
   symlogSplits,
   toSymlog,
 } from "../../utils/chartScale";
-import { formatBytes, formatRate } from "../../utils/format";
+import {
+  formatBytes,
+  formatCoverageDuration,
+  formatRate,
+  formatSignedBytes,
+} from "../../utils/format";
+import { CompareIcon, PeakIcon, PlusIcon } from "../common/Icons";
 
 interface TimeSeriesChartProps {
   data: [number[], number[], number[]];
+  bucketEnds?: number[];
   bucketSec: number;
-  /** Omitted for full history, null while waiting for the first live sample. */
+  /** Live 1m/5m warmup boundary; omitted for full history, null while waiting for first sample. */
   coveredFrom?: number | null;
+  /** Per-bucket coverage states for historical queries. */
+  bucketStates?: BucketCoverageState[];
+  bucketReasons?: (string | null)[];
+  coverageSummary?: CoverageSummaryDto | null;
+  compareSeries?: CompareSeriesDto | null;
+  compareLabel?: string;
+  showCompareOverlay?: boolean;
+  canOverlayCompare?: boolean;
+  onToggleCompareOverlay?: () => void;
+  showQuickCompareButton?: boolean;
+  onQuickCompare?: () => void;
+  coarsenedForBucketCap?: boolean;
   scaleMode: ChartScaleMode;
   onScaleModeChange: (mode: ChartScaleMode) => void;
   isZoomed?: boolean;
   canFocusActive?: boolean;
+  lockedIndex?: number | null;
+  onLockIndex?: (idx: number | null) => void;
   onSelectRange?: (startTs: number, endTs: number) => void;
   onResetZoom?: () => void;
   onFocusActive?: () => void;
+  onViewGaps?: () => void;
+}
+
+interface HoverDetails {
+  idx: number;
+  time: string;
+  down: number | null;
+  up: number | null;
+  state: BucketCoverageState;
+  compareTime?: string;
+  compareDown?: number | null;
+  compareUp?: number | null;
+  compareState?: BucketCoverageState;
+  diffTotal?: number | null;
 }
 
 function pad2(n: number): string {
@@ -60,24 +109,44 @@ function formatHoverTime(ts: number, bucketSec: number): string {
   return `${datePart} ${hm}`;
 }
 
+function stateLabelKey(st: BucketCoverageState): I18nKey {
+  switch (st) {
+    case "collected":
+      return "cov.state.collected";
+    case "estimated":
+      return "cov.state.estimated";
+    case "partial":
+      return "cov.state.partial";
+    case "uncollected":
+      return "cov.state.uncollected";
+    case "future":
+      return "cov.state.future";
+    default:
+      return "cov.state.unknown";
+  }
+}
+
 export function TimeSeriesChart(props: TimeSeriesChartProps) {
   let containerRef: HTMLDivElement | undefined;
   let plot: uPlot | undefined;
   let latestRawData: [number[], number[], number[]] = props.data;
   let latestBucketSec = props.bucketSec;
+  let latestBucketStates: BucketCoverageState[] | undefined = props.bucketStates;
+  let latestCompare: CompareSeriesDto | null | undefined = props.compareSeries;
+  let latestLockedIdx: number | null | undefined = props.lockedIndex;
+  let pointerDownPos: { x: number; y: number } | null = null;
 
   const [isDark, setIsDark] = createSignal(
     typeof window !== "undefined" &&
       window.matchMedia("(prefers-color-scheme: dark)").matches
   );
-  const [hoverInfo, setHoverInfo] = createSignal<{
-    time: string;
-    down: number;
-    up: number;
-  } | null>(null);
+  const [hoverInfo, setHoverInfo] = createSignal<HoverDetails | null>(null);
 
   const isPerSecond = createMemo(() => props.bucketSec <= 1);
   const unitSuffix = () => (isPerSecond() ? "/s" : "");
+  const overlayEnabled = createMemo(
+    () => Boolean(props.showCompareOverlay && props.compareSeries)
+  );
 
   const granularityLabel = createMemo(() => {
     const s = props.bucketSec;
@@ -86,9 +155,12 @@ export function TimeSeriesChart(props: TimeSeriesChartProps) {
     if (s <= 60) return t("overview.granularity.1m");
     if (s <= 300) return t("overview.granularity.5m");
     if (s <= 900) return t("overview.granularity.15m");
+    if (s <= 1800) return t("overview.granularity.30m");
     if (s <= 3600) return t("overview.granularity.1h");
+    if (s <= 7200) return t("overview.granularity.2h");
     if (s <= 21600) return t("overview.granularity.6h");
-    return t("overview.granularity.1d");
+    if (s <= 86400) return t("overview.granularity.1d");
+    return t("overview.granularity.7d");
   });
 
   const chartHint = createMemo(() => {
@@ -96,20 +168,122 @@ export function TimeSeriesChart(props: TimeSeriesChartProps) {
     if (props.coveredFrom != null && props.coveredFrom > props.data[0][0]) {
       return t("overview.sinceLaunch");
     }
+    if (props.coarsenedForBucketCap) return t("overview.coarsenedCap");
     return t("overview.dragHint");
+  });
+
+  // Find peak bucket index (max down + up among valid buckets; earliest wins ties)
+  const peakIndex = createMemo<number | null>(() => {
+    const ts = props.data[0];
+    const dn = props.data[1];
+    const up = props.data[2];
+    const states = props.bucketStates;
+    const from = props.coveredFrom;
+    let bestIdx: number | null = null;
+    let bestVal = 0;
+
+    for (let i = 0; i < ts.length; i++) {
+      if (from === null) continue;
+      if (from !== undefined && ts[i] < from) continue;
+      const tot = (dn[i] ?? 0) + (up[i] ?? 0);
+      const st = states?.[i];
+      if (st === "future") continue;
+      if ((st === "uncollected" || st === "unknown") && tot === 0) continue;
+      if (tot > bestVal) {
+        bestVal = tot;
+        bestIdx = i;
+      }
+    }
+    return bestIdx;
+  });
+
+  // Merge contiguous bucketStates into compact visual runs for the coverage bar
+  const coverageBarRuns = createMemo<{ state: BucketCoverageState; count: number }[]>(() => {
+    const states = props.bucketStates;
+    if (states && states.length > 0) {
+      const runs: { state: BucketCoverageState; count: number }[] = [];
+      for (const st of states) {
+        const last = runs[runs.length - 1];
+        if (last && last.state === st) {
+          last.count++;
+        } else {
+          runs.push({ state: st, count: 1 });
+        }
+      }
+      return runs;
+    }
+    // Live warmup indicator for 1m / 5m
+    const ts = props.data[0];
+    if (props.coveredFrom !== undefined && ts.length > 0) {
+      if (props.coveredFrom === null) {
+        return [{ state: "unknown", count: ts.length }];
+      }
+      let uncov = 0;
+      for (let i = 0; i < ts.length; i++) {
+        if (ts[i] < props.coveredFrom) uncov++;
+      }
+      const runs: { state: BucketCoverageState; count: number }[] = [];
+      if (uncov > 0) runs.push({ state: "unknown", count: uncov });
+      if (ts.length - uncov > 0) runs.push({ state: "collected", count: ts.length - uncov });
+      return runs;
+    }
+    return [];
+  });
+
+  const gapNoticeText = createMemo(() => {
+    const cov = props.coverageSummary;
+    if (!cov || cov.totalSec <= 0) return null;
+    if (cov.missingSec > 0) {
+      return t("cov.missingBanner").replace(
+        "{dur}",
+        formatCoverageDuration(cov.missingSec, locale())
+      );
+    }
+    if (cov.quality === "estimated") {
+      return t("cov.estimatedBanner");
+    }
+    if (cov.unknownSec > 0 && cov.activeSec + cov.estimatedSec + cov.partialSec > 0) {
+      return t("cov.unknownBanner").replace(
+        "{dur}",
+        formatCoverageDuration(cov.unknownSec, locale())
+      );
+    }
+    return null;
   });
 
   const plotData = createMemo<uPlot.AlignedData>(() => {
     const raw = props.data;
-    const from = props.coveredFrom === undefined ? raw[0][0] : props.coveredFrom;
+    const states = props.bucketStates;
+    const from = props.coveredFrom;
     const log = props.scaleMode === "log";
-    if (!log && from === raw[0][0]) return raw;
-    // Keep the entire time axis, but don't draw unobserved intervals as zero traffic.
-    const value = (v: number, i: number) => {
-      if (from === null || raw[0][i] < from) return null;
+    const cmp = overlayEnabled() ? props.compareSeries : null;
+
+    const mapCur = (v: number, i: number): number | null => {
+      if (from === null) return null;
+      if (from !== undefined && raw[0][i] < from) return null;
+      const st = states?.[i];
+      if (st === "future") return null;
+      if ((st === "uncollected" || st === "unknown") && (raw[1][i] ?? 0) + (raw[2][i] ?? 0) === 0) {
+        return null;
+      }
       return log ? toSymlog(v) : v;
     };
-    return [raw[0], raw[1].map(value), raw[2].map(value)];
+
+    const dnSeries = raw[1].map(mapCur);
+    const upSeries = raw[2].map(mapCur);
+
+    if (!cmp) {
+      return [raw[0], dnSeries, upSeries];
+    }
+
+    const mapCmp = (v: number | null | undefined): number | null => {
+      if (v == null || !Number.isFinite(v)) return null;
+      return log ? toSymlog(v) : v;
+    };
+
+    const cmpDn = raw[0].map((_, i) => mapCmp(cmp.down[i]));
+    const cmpUp = raw[0].map((_, i) => mapCmp(cmp.up[i]));
+    return [raw[0], dnSeries, upSeries, cmpDn, cmpUp];
   });
 
   onMount(() => {
@@ -133,25 +307,78 @@ export function TimeSeriesChart(props: TimeSeriesChartProps) {
     });
   });
 
-  // Rebuild uPlot instance ONLY when visual structure (theme / scaleMode / unitSuffix) changes
+  // Rebuild uPlot instance ONLY when visual structure (theme / scaleMode / unitSuffix / overlayEnabled) changes
   createEffect(() => {
     const dark = isDark();
     const mode = props.scaleMode;
     const suffix = unitSuffix();
+    const hasOverlay = overlayEnabled();
     if (!containerRef) return;
 
     plot?.destroy();
 
     const downStroke = dark ? "#3ca3f7" : "#218ce0";
     const upStroke = dark ? "#f25c82" : "#df3f67";
+    const cmpDownStroke = dark ? "rgba(60, 163, 247, 0.58)" : "rgba(33, 140, 224, 0.52)";
+    const cmpUpStroke = dark ? "rgba(242, 92, 130, 0.54)" : "rgba(223, 63, 103, 0.48)";
     const leftAxisLabel = dark ? "rgba(104, 185, 252, 0.85)" : "rgba(28, 122, 198, 0.85)";
     const rightAxisLabel = dark ? "rgba(245, 118, 150, 0.85)" : "rgba(205, 52, 92, 0.85)";
     const leftAxisLine = dark ? "rgba(60, 163, 247, 0.24)" : "rgba(33, 140, 224, 0.22)";
     const rightAxisLine = dark ? "rgba(242, 92, 130, 0.24)" : "rgba(223, 63, 103, 0.22)";
     const xAxisText = dark ? "rgba(235, 235, 245, 0.54)" : "rgba(60, 60, 67, 0.58)";
     const faintGrid = dark ? "rgba(255, 255, 255, 0.045)" : "rgba(0, 0, 0, 0.04)";
+    const lockLineColor = dark ? "rgba(10, 132, 255, 0.85)" : "rgba(0, 122, 255, 0.8)";
+    const lockBandColor = dark ? "rgba(10, 132, 255, 0.14)" : "rgba(0, 122, 255, 0.1)";
 
-    const spline = createMonotoneSplinePaths();
+    const splineFill = createMonotoneSplinePaths(true);
+    const splineLineOnly = createMonotoneSplinePaths(false);
+
+    const seriesList: uPlot.Series[] = [
+      {},
+      {
+        label: t("overview.downLabel"),
+        stroke: downStroke,
+        width: 1.9,
+        points: { show: false },
+        fill: makeVerticalAreaFill(
+          dark ? "rgba(60, 163, 247, 0.25)" : "rgba(33, 140, 224, 0.22)",
+          dark ? "rgba(60, 163, 247, 0.04)" : "rgba(33, 140, 224, 0.03)"
+        ),
+        paths: splineFill,
+      },
+      {
+        label: t("overview.upLabel"),
+        stroke: upStroke,
+        width: 1.75,
+        points: { show: false },
+        fill: makeVerticalAreaFill(
+          dark ? "rgba(242, 92, 130, 0.22)" : "rgba(223, 63, 103, 0.19)",
+          dark ? "rgba(242, 92, 130, 0.03)" : "rgba(223, 63, 103, 0.025)"
+        ),
+        paths: splineFill,
+      },
+    ];
+
+    if (hasOverlay) {
+      seriesList.push(
+        {
+          label: `${t("tooltip.compare")} ${t("overview.downLabel")}`,
+          stroke: cmpDownStroke,
+          width: 1.25,
+          dash: [4, 4],
+          points: { show: false },
+          paths: splineLineOnly,
+        },
+        {
+          label: `${t("tooltip.compare")} ${t("overview.upLabel")}`,
+          stroke: cmpUpStroke,
+          width: 1.2,
+          dash: [4, 4],
+          points: { show: false },
+          paths: splineLineOnly,
+        }
+      );
+    }
 
     const opts: uPlot.Options = {
       width: containerRef.clientWidth || 680,
@@ -225,44 +452,99 @@ export function TimeSeriesChart(props: TimeSeriesChartProps) {
               : (_u, vals) => formatBinaryLinearValues(vals, suffix),
         },
       ],
-      series: [
-        {},
-        {
-          label: t("overview.downLabel"),
-          stroke: downStroke,
-          width: 1.9,
-          points: { show: false },
-          fill: makeVerticalAreaFill(
-            dark ? "rgba(60, 163, 247, 0.25)" : "rgba(33, 140, 224, 0.22)",
-            dark ? "rgba(60, 163, 247, 0.04)" : "rgba(33, 140, 224, 0.03)"
-          ),
-          paths: spline,
-        },
-        {
-          label: t("overview.upLabel"),
-          stroke: upStroke,
-          width: 1.75,
-          points: { show: false },
-          fill: makeVerticalAreaFill(
-            dark ? "rgba(242, 92, 130, 0.22)" : "rgba(223, 63, 103, 0.19)",
-            dark ? "rgba(242, 92, 130, 0.03)" : "rgba(223, 63, 103, 0.025)"
-          ),
-          paths: spline,
-        },
-      ],
+      series: seriesList,
       hooks: {
+        init: [
+          (u) => {
+            // Click-to-lock bucket without conflicting with > 12px drag-to-zoom
+            const over = u.over;
+            const onDown = (e: PointerEvent) => {
+              if (e.button !== 0) return;
+              pointerDownPos = { x: e.clientX, y: e.clientY };
+            };
+            const onUp = (e: PointerEvent) => {
+              if (!pointerDownPos) return;
+              const dist = Math.hypot(
+                e.clientX - pointerDownPos.x,
+                e.clientY - pointerDownPos.y
+              );
+              pointerDownPos = null;
+              if (dist <= 8 && props.onLockIndex) {
+                const idx = u.cursor.idx;
+                if (idx != null && idx >= 0 && idx < latestRawData[0].length) {
+                  props.onLockIndex(latestLockedIdx === idx ? null : idx);
+                }
+              }
+            };
+            over.addEventListener("pointerdown", onDown);
+            over.addEventListener("pointerup", onUp);
+          },
+        ],
+        draw: [
+          (u) => {
+            const idx = latestLockedIdx;
+            if (idx == null || idx < 0 || idx >= u.data[0].length) return;
+            const xVal = u.data[0][idx];
+            if (xVal == null) return;
+            const xPos = u.valToPos(xVal, "x", true);
+            if (!Number.isFinite(xPos)) return;
+            const { top, height } = u.bbox;
+            const ctx = u.ctx;
+            ctx.save();
+            ctx.fillStyle = lockBandColor;
+            ctx.fillRect(xPos - 5 * devicePixelRatio, top, 10 * devicePixelRatio, height);
+            ctx.strokeStyle = lockLineColor;
+            ctx.lineWidth = 1.5 * devicePixelRatio;
+            ctx.beginPath();
+            ctx.moveTo(xPos, top);
+            ctx.lineTo(xPos, top + height);
+            ctx.stroke();
+            ctx.restore();
+          },
+        ],
         setCursor: [
           (u) => {
             const idx = u.cursor.idx;
-            if (idx == null || u.data[1][idx] == null) {
+            if (idx == null || idx < 0 || idx >= latestRawData[0].length) {
               setHoverInfo(null);
               return;
             }
-            setHoverInfo({
+            const curState: BucketCoverageState =
+              latestBucketStates?.[idx] ??
+              (u.data[1][idx] == null ? "unknown" : "collected");
+            const isGap =
+              (curState === "uncollected" || curState === "unknown" || curState === "future") &&
+              u.data[1][idx] == null;
+            const curDn = isGap ? null : latestRawData[1][idx] ?? 0;
+            const curUp = isGap ? null : latestRawData[2][idx] ?? 0;
+
+            const details: HoverDetails = {
+              idx,
               time: formatHoverTime(latestRawData[0][idx], latestBucketSec),
-              down: latestRawData[1][idx] ?? 0,
-              up: latestRawData[2][idx] ?? 0,
-            });
+              down: curDn,
+              up: curUp,
+              state: curState,
+            };
+
+            if (latestCompare) {
+              const cmpTs = latestCompare.timestamps[idx];
+              const cmpDn = latestCompare.down[idx];
+              const cmpUp = latestCompare.up[idx];
+              const cmpSt = latestCompare.bucketStates[idx];
+              if (cmpTs != null) {
+                details.compareTime = formatHoverTime(cmpTs, latestBucketSec);
+                details.compareDown = cmpDn ?? null;
+                details.compareUp = cmpUp ?? null;
+                details.compareState = cmpSt;
+                if (curDn != null && curUp != null && cmpDn != null && cmpUp != null) {
+                  details.diffTotal = curDn + curUp - (cmpDn + cmpUp);
+                } else {
+                  details.diffTotal = null;
+                }
+              }
+            }
+
+            setHoverInfo(details);
           },
         ],
         setSelect: [
@@ -280,17 +562,28 @@ export function TimeSeriesChart(props: TimeSeriesChartProps) {
 
     latestRawData = untrack(() => props.data);
     latestBucketSec = untrack(() => props.bucketSec);
+    latestBucketStates = untrack(() => props.bucketStates);
+    latestCompare = untrack(() => props.compareSeries);
+    latestLockedIdx = untrack(() => props.lockedIndex);
     setHoverInfo(null);
     plot = new uPlot(opts, untrack(plotData), containerRef);
   });
 
-  // Fast in-place data update on every refresh tick without destroying the canvas
+  // Fast in-place data update without destroying the canvas
   createEffect(() => {
     latestRawData = props.data;
     latestBucketSec = props.bucketSec;
+    latestBucketStates = props.bucketStates;
+    latestCompare = props.compareSeries;
     if (plot && latestRawData[0].length > 0) {
       plot.setData(plotData());
     }
+  });
+
+  // Redraw highlight band whenever lockedIndex changes
+  createEffect(() => {
+    latestLockedIdx = props.lockedIndex;
+    plot?.redraw(false, true);
   });
 
   const formatMetric = (v: number) => (isPerSecond() ? formatRate(v) : formatBytes(v));
@@ -300,7 +593,7 @@ export function TimeSeriesChart(props: TimeSeriesChartProps) {
       {/* Chart Meta Strip */}
       <div class="flex flex-wrap items-center justify-between gap-2 mb-2 px-0.5 text-[11px]">
         <div
-          class="flex items-center gap-3"
+          class="flex flex-wrap items-center gap-2.5"
           style={{ color: "var(--label-secondary)" }}
         >
           <span class="inline-flex items-center gap-1.5 font-medium">
@@ -317,6 +610,15 @@ export function TimeSeriesChart(props: TimeSeriesChartProps) {
             />
             {t("overview.upLabel")}
           </span>
+          <Show when={overlayEnabled()}>
+            <span class="inline-flex items-center gap-1.5 font-medium">
+              <span
+                class="w-3 border-t-[1.5px] border-dashed"
+                style={{ "border-color": "var(--metric-down)" }}
+              />
+              {props.compareLabel ?? t("tooltip.compare")}
+            </span>
+          </Show>
           <span
             class="px-1.5 py-0.2 rounded text-[10.5px]"
             style={{
@@ -327,30 +629,73 @@ export function TimeSeriesChart(props: TimeSeriesChartProps) {
             {granularityLabel()}
           </span>
           <span
-            class="hidden md:inline text-[10.5px]"
+            class="hidden lg:inline text-[10.5px]"
             style={{ color: "var(--label-tertiary)" }}
           >
             {chartHint()}
           </span>
         </div>
 
-        <div class="flex items-center gap-2">
-          {/* Live hover value pill (fixed layout so it doesn't shift controls) */}
-          <Show when={hoverInfo()}>
-            {(info) => (
-              <div
-                class="inline-flex items-center gap-2.5 px-2 py-0.5 rounded-md tabular-nums text-[11px]"
-                style={{ background: "var(--surface-control)" }}
-              >
-                <span style={{ color: "var(--label-secondary)" }}>{info().time}</span>
-                <span class="font-medium" style={{ color: "var(--metric-down)" }}>
-                  ↓ {formatMetric(info().down)}
-                </span>
-                <span class="font-medium" style={{ color: "var(--metric-up)" }}>
-                  ↑ {formatMetric(info().up)}
-                </span>
-              </div>
-            )}
+        <div class="flex flex-wrap items-center gap-1.5">
+          {/* Quick + Compare shortcut when context strip is collapsed on clean rolling presets */}
+          <Show when={props.showQuickCompareButton && props.onQuickCompare}>
+            <button
+              type="button"
+              onClick={props.onQuickCompare}
+              class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10.5px] font-medium cursor-pointer transition-colors"
+              style={{
+                background: "var(--surface-control)",
+                color: "var(--label-secondary)",
+              }}
+            >
+              <PlusIcon class="w-2.5 h-2.5" />
+              <span>{t("overview.compareAdd")}</span>
+            </button>
+          </Show>
+
+          {/* Overlay comparison dashed curve toggle (off by default) */}
+          <Show when={props.canOverlayCompare && props.onToggleCompareOverlay}>
+            <button
+              type="button"
+              onClick={props.onToggleCompareOverlay}
+              class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10.5px] font-medium cursor-pointer transition-colors"
+              style={{
+                background: props.showCompareOverlay
+                  ? "var(--accent-soft)"
+                  : "var(--surface-control)",
+                color: props.showCompareOverlay
+                  ? "var(--accent)"
+                  : "var(--label-secondary)",
+              }}
+            >
+              <CompareIcon class="w-3 h-3" />
+              <span>{t("overview.overlayCompare")}</span>
+            </button>
+          </Show>
+
+          {/* Jump to Peak button */}
+          <Show when={peakIndex() !== null && props.onLockIndex}>
+            <button
+              type="button"
+              onClick={() => {
+                const idx = peakIndex();
+                if (idx !== null) props.onLockIndex?.(idx);
+              }}
+              class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10.5px] font-medium cursor-pointer transition-colors"
+              style={{
+                background:
+                  props.lockedIndex === peakIndex() && peakIndex() !== null
+                    ? "var(--accent-soft)"
+                    : "var(--surface-control)",
+                color:
+                  props.lockedIndex === peakIndex() && peakIndex() !== null
+                    ? "var(--accent)"
+                    : "var(--label-secondary)",
+              }}
+            >
+              <PeakIcon class="w-3 h-3" />
+              <span>{t("overview.jumpPeak")}</span>
+            </button>
           </Show>
 
           <Show when={props.canFocusActive && !props.isZoomed && props.onFocusActive}>
@@ -381,7 +726,7 @@ export function TimeSeriesChart(props: TimeSeriesChartProps) {
             </button>
           </Show>
 
-          {/* Subtle Log / Linear scale toggle */}
+          {/* Log / Linear scale toggle */}
           <div class="macos-segmented">
             <button
               type="button"
@@ -403,7 +748,140 @@ export function TimeSeriesChart(props: TimeSeriesChartProps) {
         </div>
       </div>
 
-      <div ref={containerRef} class="w-full h-[186px]" />
+      {/* Local-Only Hover Tooltip (fixed overlay strip above plot corner so layout never shifts) */}
+      <Show when={hoverInfo()}>
+        {(info) => (
+          <div
+            class="pointer-events-none absolute right-[60px] top-[34px] z-20 rounded-lg px-2.5 py-1.5 text-[10.5px] tabular-nums space-y-0.5 border"
+            style={{
+              background: "var(--surface-popover)",
+              "border-color": "var(--separator)",
+              "box-shadow": "var(--shadow-segmented)",
+            }}
+          >
+            <div class="flex items-center gap-2">
+              <span class="font-medium" style={{ color: "var(--label-secondary)" }}>
+                {info().time}
+              </span>
+              <Show
+                when={info().down !== null && info().up !== null}
+                fallback={
+                  <span style={{ color: "var(--label-tertiary)" }}>
+                    {t(stateLabelKey(info().state))}
+                  </span>
+                }
+              >
+                <span class="font-medium" style={{ color: "var(--metric-down)" }}>
+                  ↓ {formatMetric(info().down!)}
+                </span>
+                <span class="font-medium" style={{ color: "var(--metric-up)" }}>
+                  ↑ {formatMetric(info().up!)}
+                </span>
+              </Show>
+              <Show
+                when={
+                  info().state !== "collected" &&
+                  info().down !== null &&
+                  info().up !== null
+                }
+              >
+                <span
+                  class="px-1 rounded text-[9.5px]"
+                  style={{
+                    background: "var(--status-warn-soft)",
+                    color: "var(--status-warn)",
+                  }}
+                >
+                  {t(stateLabelKey(info().state))}
+                </span>
+              </Show>
+            </div>
+
+            <Show when={info().compareTime}>
+              <div
+                class="flex items-center gap-2 pt-0.5 border-t"
+                style={{ "border-color": "var(--separator-subtle)" }}
+              >
+                <span style={{ color: "var(--label-tertiary)" }}>
+                  {info().compareTime}
+                </span>
+                <Show
+                  when={info().compareDown != null && info().compareUp != null}
+                  fallback={
+                    <span style={{ color: "var(--label-tertiary)" }}>
+                      {t(stateLabelKey(info().compareState ?? "unknown"))}
+                    </span>
+                  }
+                >
+                  <span style={{ color: "var(--label-secondary)" }}>
+                    ↓ {formatMetric(info().compareDown!)}
+                  </span>
+                  <span style={{ color: "var(--label-secondary)" }}>
+                    ↑ {formatMetric(info().compareUp!)}
+                  </span>
+                </Show>
+                <Show when={info().diffTotal != null}>
+                  <span
+                    class="font-semibold"
+                    style={{
+                      color:
+                        info().diffTotal! > 0
+                          ? "var(--status-warn)"
+                          : info().diffTotal! < 0
+                          ? "var(--status-ok)"
+                          : "var(--label-tertiary)",
+                    }}
+                  >
+                    {formatSignedBytes(info().diffTotal!)}
+                  </span>
+                </Show>
+              </div>
+            </Show>
+          </div>
+        )}
+      </Show>
+
+      <div ref={containerRef} class="w-full h-[186px] cursor-crosshair" />
+
+      {/* Coverage Quality Strip aligned with uPlot plotting area (54px y-axes on left & right) */}
+      <Show when={coverageBarRuns().length > 0}>
+        <div class="mt-1 px-[54px]">
+          <div
+            class="w-full h-[5px] rounded-full overflow-hidden flex"
+            style={{ background: "var(--rank-track)" }}
+            title={t("cov.title")}
+          >
+            <For each={coverageBarRuns()}>
+              {(run) => (
+                <div
+                  class={`h-full cov-seg-${run.state}`}
+                  style={{ flex: `${run.count} 1 0%` }}
+                  title={t(stateLabelKey(run.state))}
+                />
+              )}
+            </For>
+          </div>
+        </div>
+      </Show>
+
+      {/* Textual Coverage Notice + View Gaps button (accessible alongside hatched texture) */}
+      <Show when={gapNoticeText()}>
+        {(msg) => (
+          <div class="mt-2 flex flex-wrap items-center justify-between gap-2 px-1 text-[11px]">
+            <span style={{ color: "var(--label-secondary)" }}>{msg()}</span>
+            <Show when={props.onViewGaps}>
+              <button
+                type="button"
+                onClick={props.onViewGaps}
+                class="text-[11px] font-medium cursor-pointer hover:underline shrink-0"
+                style={{ color: "var(--accent)" }}
+              >
+                {t("cov.viewGaps")}
+              </button>
+            </Show>
+          </div>
+        )}
+      </Show>
     </div>
   );
 }

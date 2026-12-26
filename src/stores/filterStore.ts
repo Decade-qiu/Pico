@@ -1,7 +1,20 @@
-import { createMemo, createSignal } from "solid-js";
-import type { DomainMode, ProxyMode, TrafficFilter, TrafficScope } from "../ipc/types";
+import { batch, createMemo, createSignal } from "solid-js";
+import type {
+  CalendarPreset,
+  CompareConfig,
+  CompareMode,
+  DomainMode,
+  ExplicitRange,
+  HistoryDimensionFilter,
+  NavPage,
+  ProxyMode,
+  RangeIntent,
+  RollingPreset,
+  TrafficFilter,
+  TrafficScope,
+} from "../ipc/types";
 
-export type TimePreset = "1m" | "5m" | "1h" | "24h" | "7d" | "30d";
+export type TimePreset = RollingPreset;
 export type ChartScaleMode = "log" | "linear";
 
 export interface FilterChip {
@@ -12,43 +25,204 @@ export interface FilterChip {
   label: string;
 }
 
-const [preset, setPreset] = createSignal<TimePreset>("24h");
+export interface CompareCustomStart {
+  date: string;
+  time?: string;
+  utcOffsetSec?: number;
+}
+
+export interface OverviewReturnContext {
+  sourcePage: NavPage;
+  label?: string;
+  previousState: {
+    rangeIntent: RangeIntent;
+    zoomRange: ExplicitRange | null;
+    compareMode: CompareMode;
+    compareCustomStart: CompareCustomStart | null;
+    showCompareOverlay: boolean;
+    trafficScope: TrafficScope;
+    chips: FilterChip[];
+  };
+  onReturn?: () => void;
+}
+
+// Decoupled state: base range intent, temporary zoom, comparison, refresh anchor, dimension chips, origin
+const [rangeIntent, setRangeIntent] = createSignal<RangeIntent>({
+  kind: "rolling",
+  preset: "24h",
+});
+const [zoomRange, setZoomRange] = createSignal<ExplicitRange | null>(null);
+const [compareMode, setCompareMode] = createSignal<CompareMode>("off");
+const [compareCustomStart, setCompareCustomStart] = createSignal<CompareCustomStart | null>(null);
+const [showCompareOverlay, setShowCompareOverlay] = createSignal<boolean>(false);
+
 const [trafficScope, setTrafficScope] = createSignal<TrafficScope>("proxy");
 const [domainMode, setDomainMode] = createSignal<DomainMode>("root");
 const [proxyMode, setProxyMode] = createSignal<ProxyMode>("exit");
 const [chartScale, setChartScale] = createSignal<ChartScaleMode>("log");
 const [livePaused, setLivePaused] = createSignal<boolean>(false);
+const [frozenAnchorTs, setFrozenAnchorTs] = createSignal<number | null>(null);
 const [chips, setChips] = createSignal<FilterChip[]>([]);
-const [customRange, setCustomRange] = createSignal<[number, number] | null>(null);
+const [overviewOrigin, setOverviewOrigin] = createSignal<OverviewReturnContext | null>(null);
 const [refreshTick, setRefreshTick] = createSignal<number>(0);
 
-function computeRange(p: TimePreset): [number, number] {
-  const now = Math.floor(Date.now() / 1000);
-  if (p === "1m") return [now - 59, now];
-  if (p === "5m") {
-    // Keep 59 complete intervals fixed while the current 5-second interval fills.
-    const current5s = now - (now % 5);
-    return [current5s - 59 * 5, now];
+export const rollingPreset = createMemo<RollingPreset | null>(() => {
+  const r = rangeIntent();
+  return r.kind === "rolling" ? r.preset : null;
+});
+
+/** True only for unzoomed 1m / 5m rolling presets served via protected SecondRingBuffer live path. */
+export const isLiveRingMode = createMemo<boolean>(() => {
+  const r = rangeIntent();
+  return r.kind === "rolling" && (r.preset === "1m" || r.preset === "5m") && zoomRange() === null;
+});
+
+export const isFixedHistoryRange = createMemo<boolean>(() => {
+  if (zoomRange() !== null) return true;
+  const r = rangeIntent();
+  if (r.kind === "calendar") {
+    return r.preset === "yesterday" || r.preset === "last_week" || r.preset === "last_month";
   }
-  const currentMin = now - (now % 60);
-  // Half-open [start, end) upper bound so SQLite `bucket_ts < end_ts` includes the live minute
-  // without leaking into the next whole minute/hour/day bucket on boundary seconds.
-  const endExclusive = now + 1;
-  if (p === "1h") return [currentMin - 59 * 60, endExclusive];
-  if (p === "24h") return [currentMin - (24 * 3600 - 60), endExclusive];
-  if (p === "30d") return [currentMin - (30 * 86400 - 60), endExclusive];
-  return [currentMin - (7 * 86400 - 60), endExclusive];
+  if (r.kind === "explicit") return true;
+  if (r.kind === "custom_local") return true;
+  return false;
+});
+
+export const isOpenCalendarRange = createMemo<boolean>(() => {
+  if (zoomRange() !== null) return false;
+  const r = rangeIntent();
+  return (
+    r.kind === "calendar" &&
+    (r.preset === "today" || r.preset === "this_week" || r.preset === "this_month")
+  );
+});
+
+export const canCompare = createMemo<boolean>(() => !isLiveRingMode());
+
+export const compareConfig = createMemo<CompareConfig>(() => {
+  if (!canCompare()) {
+    return { mode: "off" };
+  }
+  const mode = compareMode();
+  if (mode === "custom") {
+    const cs = compareCustomStart();
+    return {
+      mode: "custom",
+      customStartDate: cs?.date,
+      customStartTime: cs?.time,
+      customStartUtcOffsetSec: cs?.utcOffsetSec,
+    };
+  }
+  return { mode };
+});
+
+export function selectPreset(p: RollingPreset) {
+  batch(() => {
+    setZoomRange(null);
+    setRangeIntent({ kind: "rolling", preset: p });
+    setFrozenAnchorTs(null);
+    if (p === "1m" || p === "5m") {
+      setCompareMode("off");
+      setShowCompareOverlay(false);
+    }
+    setRefreshTick((n) => n + 1);
+  });
 }
 
-export function selectPreset(p: TimePreset) {
-  setCustomRange(null);
-  setPreset(p);
+export function selectCalendarPreset(p: CalendarPreset, nextCompareMode?: CompareMode) {
+  batch(() => {
+    setZoomRange(null);
+    setRangeIntent({ kind: "calendar", preset: p });
+    setFrozenAnchorTs(null);
+    if (nextCompareMode !== undefined) {
+      setCompareMode(nextCompareMode);
+      if (nextCompareMode === "off") setShowCompareOverlay(false);
+    }
+    setRefreshTick((n) => n + 1);
+  });
+}
+
+export function applyCustomRange(
+  intent: RangeIntent,
+  nextCompareMode: CompareMode,
+  nextCompareCustomStart?: CompareCustomStart | null
+) {
+  batch(() => {
+    setZoomRange(null);
+    setRangeIntent(intent);
+    setFrozenAnchorTs(null);
+    setCompareMode(nextCompareMode);
+    if (nextCompareMode === "custom") {
+      setCompareCustomStart(nextCompareCustomStart ?? null);
+    }
+    if (nextCompareMode === "off") {
+      setShowCompareOverlay(false);
+    }
+    setRefreshTick((n) => n + 1);
+  });
 }
 
 export function selectZoomRange(startTs: number, endTs: number) {
-  if (endTs - startTs >= 15) {
-    setCustomRange([Math.floor(startTs), Math.floor(endTs)]);
+  const s = Math.floor(startTs);
+  const e = Math.floor(endTs);
+  if (e - s >= 15) {
+    batch(() => {
+      setZoomRange({ startTs: s, endTs: e });
+      setRefreshTick((n) => n + 1);
+    });
   }
+}
+
+export function resetZoom() {
+  if (zoomRange() !== null) {
+    batch(() => {
+      setZoomRange(null);
+      setRefreshTick((n) => n + 1);
+    });
+  }
+}
+
+export function toggleCompare(defaultOn = true) {
+  if (!canCompare()) return;
+  batch(() => {
+    if (compareMode() !== "off") {
+      setCompareMode("off");
+      setShowCompareOverlay(false);
+    } else if (defaultOn) {
+      setCompareMode("previous_period");
+    }
+  });
+}
+
+export function disableCompare() {
+  batch(() => {
+    setCompareMode("off");
+    setShowCompareOverlay(false);
+  });
+}
+
+export function toggleLivePaused(currentCutoffTs?: number) {
+  batch(() => {
+    const nextPaused = !livePaused();
+    setLivePaused(nextPaused);
+    if (nextPaused) {
+      setFrozenAnchorTs(currentCutoffTs ?? Math.floor(Date.now() / 1000));
+    } else {
+      setFrozenAnchorTs(null);
+      setRefreshTick((n) => n + 1);
+    }
+  });
+}
+
+export function manualRefresh() {
+  batch(() => {
+    setFrozenAnchorTs(null);
+    setRefreshTick((n) => n + 1);
+  });
+}
+
+export function bumpRefresh() {
+  setRefreshTick((n) => n + 1);
 }
 
 export function toggleChip(chip: FilterChip) {
@@ -60,7 +234,6 @@ export function toggleChip(chip: FilterChip) {
     if (exactIdx >= 0) {
       return prev.filter((_, idx) => idx !== exactIdx);
     }
-    // Replace any opposite-mode chip on the same entity so include/exclude never conflict
     const cleaned = prev.filter((c) => !(c.kind === chip.kind && c.value === chip.value));
     return [...cleaned, { ...chip, mode }];
   });
@@ -79,24 +252,78 @@ export function removeChip(chip: FilterChip) {
   );
 }
 
+/** Clears dimension chips (and explicit proxy+direct billing scope badge) WITHOUT clearing range or zoom. */
 export function clearAllChips() {
-  setChips([]);
-  setCustomRange(null);
+  batch(() => {
+    setChips([]);
+    if (trafficScope() === "proxy_and_direct") {
+      setTrafficScope("all");
+    }
+  });
 }
 
-export function bumpRefresh() {
-  setRefreshTick((n) => n + 1);
+/**
+ * Shared entry helper for Phase 2B Usage Billing drill-in:
+ * preserves prior Overview state so "Back to Billing" restores everything cleanly.
+ */
+export function enterOverviewWithContext(opts: {
+  intent: RangeIntent;
+  trafficScope: TrafficScope;
+  chips?: FilterChip[];
+  compareMode?: CompareMode;
+  sourcePage: NavPage;
+  label?: string;
+  onReturn?: () => void;
+}) {
+  const prevState = {
+    rangeIntent: rangeIntent(),
+    zoomRange: zoomRange(),
+    compareMode: compareMode(),
+    compareCustomStart: compareCustomStart(),
+    showCompareOverlay: showCompareOverlay(),
+    trafficScope: trafficScope(),
+    chips: chips(),
+  };
+  batch(() => {
+    setOverviewOrigin({
+      sourcePage: opts.sourcePage,
+      label: opts.label,
+      previousState: prevState,
+      onReturn: opts.onReturn,
+    });
+    setZoomRange(null);
+    setFrozenAnchorTs(null);
+    setRangeIntent(opts.intent);
+    setTrafficScope(opts.trafficScope);
+    if (opts.chips) setChips(opts.chips);
+    setCompareMode(opts.compareMode ?? "off");
+    setShowCompareOverlay(false);
+    setRefreshTick((n) => n + 1);
+  });
 }
 
-export const activeTrafficFilter = createMemo<TrafficFilter>(() => {
-  void refreshTick();
-  const range = customRange() ?? computeRange(preset());
+export function returnFromOverviewOrigin() {
+  const origin = overviewOrigin();
+  if (!origin) return;
+  batch(() => {
+    const prev = origin.previousState;
+    setRangeIntent(prev.rangeIntent);
+    setZoomRange(prev.zoomRange);
+    setCompareMode(prev.compareMode);
+    setCompareCustomStart(prev.compareCustomStart);
+    setShowCompareOverlay(prev.showCompareOverlay);
+    setTrafficScope(prev.trafficScope);
+    setChips(prev.chips);
+    setOverviewOrigin(null);
+    setRefreshTick((n) => n + 1);
+  });
+  origin.onReturn?.();
+}
+
+export const activeDimensionFilter = createMemo<HistoryDimensionFilter>(() => {
   const currentChips = chips();
   const scope = trafficScope();
-
   return {
-    startTs: range[0],
-    endTs: range[1],
     onlyProxy: scope === "proxy",
     trafficScope: scope,
     includeApps: currentChips
@@ -134,18 +361,46 @@ export const activeTrafficFilter = createMemo<TrafficFilter>(() => {
   };
 });
 
+/** Live 1m / 5m TrafficFilter (preserves exact 60-point SecondRingBuffer semantics). */
+export const activeLiveTrafficFilter = createMemo<TrafficFilter>(() => {
+  void refreshTick();
+  const r = rangeIntent();
+  const now = Math.floor(Date.now() / 1000);
+  let startTs = now - 59;
+  const endTs = now;
+  if (r.kind === "rolling" && r.preset === "5m") {
+    const current5s = now - (now % 5);
+    startTs = current5s - 59 * 5;
+  }
+  return {
+    startTs,
+    endTs,
+    ...activeDimensionFilter(),
+  };
+});
+
 export {
   chartScale,
   chips,
-  customRange,
+  compareCustomStart,
+  compareMode,
   domainMode,
+  frozenAnchorTs,
   livePaused,
-  preset,
+  overviewOrigin,
   proxyMode,
+  rangeIntent,
+  refreshTick,
   setChartScale,
+  setCompareCustomStart,
+  setCompareMode,
   setDomainMode,
+  setFrozenAnchorTs,
   setLivePaused,
   setProxyMode,
+  setShowCompareOverlay,
   setTrafficScope,
+  showCompareOverlay,
   trafficScope,
+  zoomRange,
 };

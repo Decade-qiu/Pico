@@ -1,12 +1,19 @@
 import { invoke } from "@tauri-apps/api/core";
 import type {
   AppSettings,
+  BucketInspectRequest,
+  BucketInspectionDto,
   DiscoveredBackend,
   DomainMode,
+  HistoryDimensionPageRequest,
+  HistoryOverviewRequest,
+  HistoryOverviewSnapshot,
+  LocalTimeValidation,
   OverviewSnapshot,
   ProxiesSnapshotDto,
   ProxyMode,
   RankItem,
+  RankedDimensionPage,
   StorageStats,
   SubscriptionInfoDto,
   TrafficFilter,
@@ -48,6 +55,170 @@ export async function getOverviewSnapshot(
   });
 }
 
+export async function validateCustomRange(params: {
+  startDate: string;
+  startTime?: string;
+  startUtcOffsetSec?: number;
+  endDate: string;
+  endTime?: string;
+  endUtcOffsetSec?: number;
+  anchorTs?: number;
+}): Promise<LocalTimeValidation> {
+  if (!isTauri()) {
+    const startTs = Math.floor(new Date(`${params.startDate}T${params.startTime || "00:00"}:00`).getTime() / 1000);
+    const endDateObj = params.endTime
+      ? new Date(`${params.endDate}T${params.endTime}:00`)
+      : new Date(new Date(`${params.endDate}T00:00:00`).getTime() + 86400 * 1000);
+    const endTs = Math.floor(endDateObj.getTime() / 1000);
+    const now = params.anchorTs ?? Math.floor(Date.now() / 1000);
+    if (startTs >= now) {
+      return {
+        ok: false,
+        clippedToNow: false,
+        errorCode: "future_start",
+        startOffsetCandidates: [],
+        endOffsetCandidates: [],
+      };
+    }
+    if (endTs <= startTs) {
+      return {
+        ok: false,
+        clippedToNow: false,
+        errorCode: "inverted_or_empty_range",
+        startOffsetCandidates: [],
+        endOffsetCandidates: [],
+      };
+    }
+    const clipped = endTs > now;
+    return {
+      ok: true,
+      startTs,
+      endTs: clipped ? now : endTs,
+      clippedToNow: clipped,
+      startOffsetCandidates: [],
+      endOffsetCandidates: [],
+    };
+  }
+  return invoke<LocalTimeValidation>("validate_custom_range", {
+    startDate: params.startDate,
+    startTime: params.startTime ?? null,
+    startUtcOffsetSec: params.startUtcOffsetSec ?? null,
+    endDate: params.endDate,
+    endTime: params.endTime ?? null,
+    endUtcOffsetSec: params.endUtcOffsetSec ?? null,
+    anchorTs: params.anchorTs ?? null,
+  });
+}
+
+export async function getHistoryOverview(
+  request: HistoryOverviewRequest
+): Promise<HistoryOverviewSnapshot> {
+  if (!isTauri()) {
+    const now = request.anchorTs ?? Math.floor(Date.now() / 1000);
+    const start = now - 3600;
+    const emptyPage: RankedDimensionPage = {
+      items: [],
+      totalCount: 0,
+      offset: 0,
+      limit: request.pageSize ?? 100,
+      hasMore: false,
+    };
+    return {
+      range: {
+        requestedStartTs: start,
+        requestedEndTs: now,
+        effectiveStartTs: start,
+        effectiveEndTs: now,
+        cutoffTs: now,
+        utcOffsetSec: -new Date().getTimezoneOffset() * 60,
+        timezoneLabel: "UTC",
+        isFixedHistory: false,
+        isClippedToNow: false,
+        isZoomed: Boolean(request.zoom),
+        dataTier: "minute",
+        bucketSec: 60,
+        coarsenedForBucketCap: false,
+      },
+      staleFlushTimeout: false,
+      totals: {
+        proxyUp: 0,
+        proxyDown: 0,
+        directUp: 0,
+        directDown: 0,
+        rejectUp: 0,
+        rejectDown: 0,
+        totalConns: 0,
+        activeTotalBytes: 0,
+      },
+      series: [[start, now], [0, 0], [0, 0]],
+      bucketEnds: [start + 60, now + 60],
+      bucketStates: ["unknown", "unknown"],
+      bucketReasons: ["unknown", "unknown"],
+      coverage: {
+        totalSec: 3600,
+        activeSec: 0,
+        estimatedSec: 0,
+        partialSec: 0,
+        pausedSec: 0,
+        disconnectedSec: 0,
+        missingSec: 0,
+        unknownSec: 3600,
+        credibleForCompare: false,
+        archivedPrecision: "exact",
+        quality: "unknown",
+        segments: [],
+        segmentsTruncated: false,
+      },
+      apps: emptyPage,
+      domains: emptyPage,
+      proxies: emptyPage,
+      rules: emptyPage,
+    };
+  }
+  return invoke<HistoryOverviewSnapshot>("get_history_overview", { request });
+}
+
+export async function getHistoryDimensionPage(
+  request: HistoryDimensionPageRequest
+): Promise<RankedDimensionPage> {
+  if (!isTauri()) {
+    return {
+      items: [],
+      totalCount: 0,
+      offset: request.offset,
+      limit: request.limit,
+      hasMore: false,
+    };
+  }
+  return invoke<RankedDimensionPage>("get_history_dimension_page", { request });
+}
+
+export async function inspectTimeBucket(
+  request: BucketInspectRequest
+): Promise<BucketInspectionDto> {
+  if (!isTauri()) {
+    const dur = Math.max(1, request.endTs - request.startTs);
+    return {
+      startTs: request.startTs,
+      endTs: request.endTs,
+      upBytes: 0,
+      downBytes: 0,
+      totalBytes: 0,
+      connCount: 0,
+      dataTier: "minute",
+      coverageState: "unknown",
+      coveredSec: 0,
+      durationSec: dur,
+      topApps: [],
+      topDomains: [],
+      canZoomDirectly: dur >= 15,
+      suggestedZoomStartTs: request.startTs,
+      suggestedZoomEndTs: Math.max(request.endTs, request.startTs + 15),
+    };
+  }
+  return invoke<BucketInspectionDto>("inspect_time_bucket", { request });
+}
+
 export async function closeConnections(ids?: string[]): Promise<number> {
   if (!isTauri()) return 0;
   return invoke<number>("close_connections", { ids: ids ?? null });
@@ -60,18 +231,28 @@ export async function discoverControllers(): Promise<DiscoveredBackend[]> {
 
 export async function getDomainChildren(
   filter: TrafficFilter,
-  rootDomain: string
+  rootDomain: string,
+  explicitHalfOpen?: boolean
 ): Promise<RankItem[]> {
   if (!isTauri()) return [];
-  return invoke<RankItem[]>("get_domain_children", { filter, rootDomain });
+  return invoke<RankItem[]>("get_domain_children", {
+    filter,
+    rootDomain,
+    explicitHalfOpen: explicitHalfOpen ?? null,
+  });
 }
 
 export async function getAppProcesses(
   filter: TrafficFilter,
-  appId: number
+  appId: number,
+  explicitHalfOpen?: boolean
 ): Promise<RankItem[]> {
   if (!isTauri()) return [];
-  return invoke<RankItem[]>("get_app_processes", { filter, appId });
+  return invoke<RankItem[]>("get_app_processes", {
+    filter,
+    appId,
+    explicitHalfOpen: explicitHalfOpen ?? null,
+  });
 }
 
 export async function getStorageStats(): Promise<StorageStats> {

@@ -72,6 +72,10 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             // Overview and both drill-downs share the same live window and filters.
             ipc::commands::get_overview_snapshot,
+            ipc::commands::get_history_overview,
+            ipc::commands::get_history_dimension_page,
+            ipc::commands::inspect_time_bucket,
+            ipc::commands::validate_custom_range,
             ipc::commands::get_domain_children,
             ipc::commands::get_app_processes,
             ipc::commands::get_storage_stats,

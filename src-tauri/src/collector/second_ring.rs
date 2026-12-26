@@ -221,6 +221,11 @@ impl SecondRingBuffer {
                         return false;
                     }
                 }
+                TrafficScope::ProxyAndDirect => {
+                    if meta.proxy_type != 0 && meta.proxy_type != 1 {
+                        return false;
+                    }
+                }
                 TrafficScope::All => {}
             }
         }
@@ -413,6 +418,7 @@ impl SecondRingBuffer {
         let active_total_bytes = match scope {
             TrafficScope::Proxy => proxy_up + proxy_down,
             TrafficScope::Direct => direct_up + direct_down,
+            TrafficScope::ProxyAndDirect => proxy_up + proxy_down + direct_up + direct_down,
             TrafficScope::All => all_total_bytes,
         };
         let denom = active_total_bytes.max(1) as f64;

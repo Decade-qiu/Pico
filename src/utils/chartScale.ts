@@ -116,101 +116,124 @@ export function formatBinaryLinearValues(vals: number[], suffix = ""): string[] 
 
 /**
  * Fritsch-Carlson Monotone Cubic Hermite Spline path builder for uPlot.
- * Produces silky-smooth organic curves (like Surge / Activity Monitor / Apple Charts)
- * while mathematically guaranteeing zero negative undershoot below 0 and zero peak overshoot.
+ * Splits cleanly across null/NaN gaps so uncollected or unknown intervals are NEVER smoothly bridged.
  */
-export function createMonotoneSplinePaths(): uPlot.Series.PathBuilder {
+export function createMonotoneSplinePaths(withFill = true): uPlot.Series.PathBuilder {
   return (u, seriesIdx, idx0, idx1) => {
     const xData = u.data[0];
     const yData = u.data[seriesIdx];
     const stroke = new Path2D();
-    const fill = new Path2D();
-
-    const xs: number[] = [];
-    const ys: number[] = [];
-
-    for (let i = idx0; i <= idx1; i++) {
-      const xv = xData[i];
-      const yv = yData[i];
-      if (xv == null || yv == null || !Number.isFinite(yv)) continue;
-      xs.push(u.valToPos(xv, "x", true));
-      ys.push(u.valToPos(yv, "y", true));
-    }
-
-    const n = xs.length;
-    if (n === 0) return null;
-
-    if (n === 1) {
-      stroke.moveTo(xs[0], ys[0]);
-      stroke.lineTo(xs[0], ys[0]);
-      return { stroke, fill };
-    }
-
-    // Secants between consecutive points
-    const dx = new Float64Array(n - 1);
-    const m = new Float64Array(n - 1);
-    for (let i = 0; i < n - 1; i++) {
-      dx[i] = Math.max(1e-6, xs[i + 1] - xs[i]);
-      m[i] = (ys[i + 1] - ys[i]) / dx[i];
-    }
-
-    // Initial tangents with strict monotonicity preservation
-    const d = new Float64Array(n);
-    d[0] = m[0];
-    d[n - 1] = m[n - 2];
-
-    for (let i = 1; i < n - 1; i++) {
-      if (m[i - 1] * m[i] <= 0) {
-        d[i] = 0;
-      } else {
-        const w1 = 2 * dx[i] + dx[i - 1];
-        const w2 = dx[i] + 2 * dx[i - 1];
-        d[i] = (w1 + w2) / (w1 / m[i - 1] + w2 / m[i]);
-      }
-    }
-
-    // Fritsch-Carlson alpha/beta radius clamping (<= 3) prevents any overshoot
-    for (let i = 0; i < n - 1; i++) {
-      if (Math.abs(m[i]) < 1e-9) {
-        d[i] = 0;
-        d[i + 1] = 0;
-      } else {
-        const a = d[i] / m[i];
-        const b = d[i + 1] / m[i];
-        const h = Math.hypot(a, b);
-        if (h > 3) {
-          const tau = 3 / h;
-          d[i] = tau * a * m[i];
-          d[i + 1] = tau * b * m[i];
-        }
-      }
-    }
+    const fill = withFill ? new Path2D() : undefined;
 
     const bboxBottom =
       Number.isFinite(u.bbox?.top) && Number.isFinite(u.bbox?.height)
         ? u.bbox.top + u.bbox.height
-        : Math.max(...ys);
+        : 0;
     const zeroPos = u.valToPos(0, "y", true);
     const baseY = Number.isFinite(zeroPos) ? Math.min(zeroPos, bboxBottom) : bboxBottom;
 
-    stroke.moveTo(xs[0], ys[0]);
-    fill.moveTo(xs[0], ys[0]);
+    let anyDrawn = false;
+    let xs: number[] = [];
+    let ys: number[] = [];
 
-    for (let i = 0; i < n - 1; i++) {
-      const step = dx[i] / 3;
-      const cp1x = xs[i] + step;
-      const cp1y = ys[i] + d[i] * step;
-      const cp2x = xs[i + 1] - step;
-      const cp2y = ys[i + 1] - d[i + 1] * step;
-      stroke.bezierCurveTo(cp1x, cp1y, cp2x, cp2y, xs[i + 1], ys[i + 1]);
-      fill.bezierCurveTo(cp1x, cp1y, cp2x, cp2y, xs[i + 1], ys[i + 1]);
+    const flushSegment = () => {
+      const n = xs.length;
+      if (n === 0) return;
+      anyDrawn = true;
+
+      if (n === 1) {
+        const cx = xs[0];
+        const cy = ys[0];
+        const half = Math.max(1.5, devicePixelRatio * 1.25);
+        stroke.moveTo(cx - half, cy);
+        stroke.lineTo(cx + half, cy);
+        if (fill) {
+          fill.moveTo(cx - half, cy);
+          fill.lineTo(cx + half, cy);
+          fill.lineTo(cx + half, baseY);
+          fill.lineTo(cx - half, baseY);
+          fill.closePath();
+        }
+        xs = [];
+        ys = [];
+        return;
+      }
+
+      const dx = new Float64Array(n - 1);
+      const m = new Float64Array(n - 1);
+      for (let i = 0; i < n - 1; i++) {
+        dx[i] = Math.max(1e-6, xs[i + 1] - xs[i]);
+        m[i] = (ys[i + 1] - ys[i]) / dx[i];
+      }
+
+      const d = new Float64Array(n);
+      d[0] = m[0];
+      d[n - 1] = m[n - 2];
+
+      for (let i = 1; i < n - 1; i++) {
+        if (m[i - 1] * m[i] <= 0) {
+          d[i] = 0;
+        } else {
+          const w1 = 2 * dx[i] + dx[i - 1];
+          const w2 = dx[i] + 2 * dx[i - 1];
+          d[i] = (w1 + w2) / (w1 / m[i - 1] + w2 / m[i]);
+        }
+      }
+
+      // Fritsch-Carlson alpha/beta radius clamping (<= 3) prevents any overshoot
+      for (let i = 0; i < n - 1; i++) {
+        if (Math.abs(m[i]) < 1e-9) {
+          d[i] = 0;
+          d[i + 1] = 0;
+        } else {
+          const a = d[i] / m[i];
+          const b = d[i + 1] / m[i];
+          const h = Math.hypot(a, b);
+          if (h > 3) {
+            const tau = 3 / h;
+            d[i] = tau * a * m[i];
+            d[i + 1] = tau * b * m[i];
+          }
+        }
+      }
+
+      stroke.moveTo(xs[0], ys[0]);
+      fill?.moveTo(xs[0], ys[0]);
+
+      for (let i = 0; i < n - 1; i++) {
+        const step = dx[i] / 3;
+        const cp1x = xs[i] + step;
+        const cp1y = ys[i] + d[i] * step;
+        const cp2x = xs[i + 1] - step;
+        const cp2y = ys[i + 1] - d[i + 1] * step;
+        stroke.bezierCurveTo(cp1x, cp1y, cp2x, cp2y, xs[i + 1], ys[i + 1]);
+        fill?.bezierCurveTo(cp1x, cp1y, cp2x, cp2y, xs[i + 1], ys[i + 1]);
+      }
+
+      if (fill) {
+        fill.lineTo(xs[n - 1], baseY);
+        fill.lineTo(xs[0], baseY);
+        fill.closePath();
+      }
+
+      xs = [];
+      ys = [];
+    };
+
+    for (let i = idx0; i <= idx1; i++) {
+      const xv = xData[i];
+      const yv = yData[i];
+      if (xv == null || yv == null || !Number.isFinite(yv)) {
+        flushSegment();
+        continue;
+      }
+      xs.push(u.valToPos(xv, "x", true));
+      ys.push(u.valToPos(yv, "y", true));
     }
+    flushSegment();
 
-    fill.lineTo(xs[n - 1], baseY);
-    fill.lineTo(xs[0], baseY);
-    fill.closePath();
-
-    return { stroke, fill };
+    if (!anyDrawn) return null;
+    return fill ? { stroke, fill } : { stroke };
   };
 }
 

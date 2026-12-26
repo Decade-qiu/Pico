@@ -157,8 +157,29 @@ pub fn run_migrations(conn: &Connection) -> Result<(), String> {
         );
         CREATE INDEX IF NOT EXISTS idx_sampling_sessions_range ON sampling_sessions(start_ts, end_ts);
 
+        CREATE TABLE IF NOT EXISTS coverage_segments (
+            id       INTEGER PRIMARY KEY AUTOINCREMENT,
+            start_ts INTEGER NOT NULL,
+            end_ts   INTEGER NOT NULL,
+            state    INTEGER NOT NULL,
+            reason   TEXT NOT NULL DEFAULT ''
+        );
+        CREATE INDEX IF NOT EXISTS idx_coverage_segments_range ON coverage_segments(start_ts, end_ts);
+
+        CREATE TABLE IF NOT EXISTS coverage_daily (
+            day_ts           INTEGER PRIMARY KEY,
+            active_sec       INTEGER NOT NULL DEFAULT 0,
+            estimated_sec    INTEGER NOT NULL DEFAULT 0,
+            paused_sec       INTEGER NOT NULL DEFAULT 0,
+            disconnected_sec INTEGER NOT NULL DEFAULT 0,
+            partial_sec      INTEGER NOT NULL DEFAULT 0,
+            unknown_sec      INTEGER NOT NULL DEFAULT 0,
+            quality_flag     TEXT NOT NULL DEFAULT 'unknown'
+        ) WITHOUT ROWID;
+
         INSERT OR IGNORE INTO dim_clients (id, source_ip, alias) VALUES (1, '127.0.0.1', '本机');
-        INSERT OR IGNORE INTO meta_kv (key, value) VALUES ('schema_version', '1');
+        INSERT INTO meta_kv (key, value) VALUES ('schema_version', '2')
+        ON CONFLICT(key) DO UPDATE SET value = '2';
         ",
     )
     .map_err(|e| e.to_string())
