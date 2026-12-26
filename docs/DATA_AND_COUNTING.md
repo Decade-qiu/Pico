@@ -57,7 +57,8 @@ Target hostname resolution uses the priority order: `metadata.sniffHost` → `me
 - In Policy Group mode (`entry_group`), a group only displays a `DIRECT` or `REJECT` badge when every routed connection inside that group shares the same traffic type; mixed groups (routing to both Direct and Proxy exits) omit the badge.
 
 ### 3.4 Time-Range Boundaries & Sampling Characteristics
-- All Overview time presets (`1m`, `5m`, `1h`, `24h`, `7d`, `30d`) are rolling lookback windows. `1m` and `5m` serve true 1-second resolution from the in-memory `SecondRingBuffer` (360-frame capacity) once covered, and seamlessly fall back to SQLite `stats_minute` during cold start or historical zooms.
+- All Overview presets are rolling windows. The in-memory `SecondRingBuffer` holds up to 360 frames. The `1m` chart has 60 slots for per-second rates. The `5m` chart has 60 slots for five-second traffic totals. Its 59 completed buckets stay fixed while the current bucket accumulates bytes until the next five-second boundary.
+- On startup the `1m` and `5m` charts leave intervals before the first buffered sample blank. Totals and rankings can include earlier traffic stored in SQLite. Once the buffer covers the window, the chart and rankings use the same in-memory frames.
 - SQLite queries evaluate half-open intervals `[aligned_start, end_ts)`: the lower bound aligns down to the active tier's bucket floor (minute, hour, or local midnight) so partial leading buckets are never dropped, while `< end_ts` prevents exact boundary timestamps from pulling in the next bucket.
 - Because Mihomo's `/connections` WebSocket pushes 1Hz snapshots of currently live connections, ultra-short connections (`< 1s`) and the final `< 1s` tail before close are inherently unobserved by the API; Pico guarantees zero double-counting via baseline calibration on connect/resume and strictly monotonic per-connection deltas.
 

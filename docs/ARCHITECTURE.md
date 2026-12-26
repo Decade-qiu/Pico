@@ -53,10 +53,11 @@ flowchart LR
 - **Connection deduplication & lossless flush retry**: Each connection ID increments `conn_count` exactly once on first sight; subsequent ticks across minutes accumulate byte deltas only. All SQLite write transactions (`LazyDictTx`, `flush_minute_buckets`, and `run_periodic_rollup_and_gc`) use `BEGIN IMMEDIATE` so concurrent lock contention honors `busy_timeout = 3000ms` cleanly. Any failed SQLite flush (e.g., during a long `VACUUM`) merges buckets back into `MinuteAccumulator` via `merge_back` and retries cleanly on the next tick without dropping data.
 
 ### 2.2 Hot/Cold Hybrid Query Engine (`collector/second_ring.rs` + `db/query.rs`)
-To deliver both **1-second live precision (`1m`, `5m`)** and **fast 30-day analytics**:
+To deliver both **high-resolution live views (`1m` at 1s, `5m` at 5s buckets)** and **fast 30-day analytics**:
 - **Ultra-hot path (live `<= 300s` covered by RAM, e.g. `1m` / `5m` presets)**:
   - Each 1s frame pushes non-zero deltas referencing a shared `Arc<SecondMeta>` into `SecondRingBuffer` (360-frame cap, keeping a 60s cushion for `5m`).
-  - Queries route to `SecondRingBuffer` only when `covers_range(start_ts, end_ts, now_ts)` confirms the window is live and fully covered in memory; historical short zoom slices (`<= 300s`) and cold-start partial windows automatically fall back to SQLite `stats_minute`.
+  - `covers_range(start_ts, end_ts, now_ts)` checks whether a preset or zoom fits in the recent buffer. Spans up to 120s use 1s points. Longer buffered spans use 5s sums, starting at the requested lower bound.
+  - While the buffer fills, both `1m` and `5m` use the available filtered samples at their usual resolution. The frontend uses `coverage` to leave earlier slots blank. SQLite continues to supply totals, rankings, and drill-downs. Zooms outside the buffer use SQLite for the chart too.
   - In-memory queries execute with zero SQLite locking while supporting the exact same 3-way traffic scope and full cross-filtering (apps, processes, domains, proxies, rules).
 - **Warm/cold path (`span > 300s` or historical/uncovered slices)**:
   - Before opening a read snapshot, foreground commands (`get_overview_snapshot`, `get_domain_children`, `get_app_processes`) synchronously await collector WAL flush confirmation (`request_flush_and_wait`, bounded at `500ms`, skipped in `0ms` when no in-memory buckets are pending) so window reveals and manual refreshes never miss recently buffered traffic.

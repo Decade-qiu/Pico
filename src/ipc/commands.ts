@@ -21,14 +21,19 @@ export async function getOverviewSnapshot(
 ): Promise<OverviewSnapshot> {
   if (!isTauri()) {
     const now = Math.floor(Date.now() / 1000);
+    const span = filter.endTs - filter.startTs;
+    const bucketSec = span > 300 ? 3600 : span > 120 ? 5 : 1;
+    const timestamps = bucketSec === 3600
+      ? [now - 3600, now]
+      : Array.from({ length: Math.floor(span / bucketSec) + 1 }, (_, i) => filter.startTs + i * bucketSec);
     return {
       proxyUp: 0,
       proxyDown: 0,
       directUp: 0,
       directDown: 0,
       totalConns: 0,
-      bucketSec: 3600,
-      series: [[now - 3600, now], [0, 0], [0, 0]],
+      bucketSec,
+      series: [timestamps, timestamps.map(() => 0), timestamps.map(() => 0)],
       topApps: [],
       topDomains: [],
       topProxies: [],

@@ -58,6 +58,7 @@ const zh = {
   "overview.downLabel": "下行",
   "overview.upLabel": "上行",
   "overview.granularity.1s": "每秒速率",
+  "overview.granularity.5s": "每 5 秒",
   "overview.granularity.1m": "每分钟",
   "overview.granularity.5m": "每 5 分钟",
   "overview.granularity.15m": "每 15 分钟",
@@ -67,6 +68,8 @@ const zh = {
   "overview.scale.log": "对数刻度",
   "overview.scale.linear": "线性刻度",
   "overview.dragHint": "拖拽框选缩放",
+  "overview.sinceLaunch": "曲线仅显示本次启动后的数据",
+  "overview.waitingForSamples": "等待采集数据",
   "overview.noDataYet": "当前区间暂无流量数据",
 
   // Overview Dimensions
@@ -325,6 +328,7 @@ const en: Record<I18nKey, string> = {
   "overview.downLabel": "Down",
   "overview.upLabel": "Up",
   "overview.granularity.1s": "Per second",
+  "overview.granularity.5s": "Every 5 seconds",
   "overview.granularity.1m": "Per minute",
   "overview.granularity.5m": "5-min buckets",
   "overview.granularity.15m": "15-min buckets",
@@ -334,6 +338,8 @@ const en: Record<I18nKey, string> = {
   "overview.scale.log": "Log",
   "overview.scale.linear": "Linear",
   "overview.dragHint": "Drag to zoom",
+  "overview.sinceLaunch": "Chart shows data since launch",
+  "overview.waitingForSamples": "Waiting for samples",
   "overview.noDataYet": "No traffic recorded in this range",
 
   "overview.dim.app": "Applications",

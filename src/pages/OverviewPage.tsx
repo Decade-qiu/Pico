@@ -186,6 +186,11 @@ export function OverviewPage() {
   });
 
   const data = () => (snapshot.error ? undefined : snapshot.latest);
+  const chartCoveredFrom = createMemo(() => {
+    const d = data();
+    if (d?.bucketSec !== 1 && d?.bucketSec !== 5) return undefined;
+    return d.coverage[0]?.startTs ?? null;
+  });
   const showUserLoading = () => snapshot.loading && !isAutoTicking();
 
   // Scope-aware totals
@@ -626,6 +631,7 @@ export function OverviewPage() {
               ]
             }
             bucketSec={data()?.bucketSec ?? 900}
+            coveredFrom={chartCoveredFrom()}
             scaleMode={chartScale()}
             onScaleModeChange={setChartScale}
             isZoomed={customRange() !== null}

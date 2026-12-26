@@ -1,12 +1,27 @@
-import { createSignal } from "solid-js";
+import { batch, createSignal } from "solid-js";
 import { setLocale, type Locale } from "../i18n";
 import { getSettings, saveSettings } from "../ipc/commands";
 import type { AppSettings, NavPage, RealtimeWaveTick, SettingsTab } from "../ipc/types";
 import { setConnSearch, setConnTab } from "./connectionsStore";
+import { bumpRefresh, customRange, livePaused, preset } from "./filterStore";
 
-const [activePage, setActivePage] = createSignal<NavPage>("overview");
+const [activePage, _setActivePage] = createSignal<NavPage>("overview");
 const [settingsTab, setSettingsTab] = createSignal<SettingsTab>("connection");
 const [windowVisible, setWindowVisible] = createSignal<boolean>(true);
+
+function setActivePage(next: NavPage) {
+  const prev = activePage();
+  batch(() => {
+    if (next === "overview" && prev !== "overview") {
+      // Refresh preset range before mounting OverviewPage so returning from another tab never
+      // fires a stale query that bypasses SecondRingBuffer; preserve frozen DB presets when paused.
+      if (!customRange() && (!livePaused() || preset() === "1m" || preset() === "5m")) {
+        bumpRefresh();
+      }
+    }
+    _setActivePage(next);
+  });
+}
 
 const initialCollapsed =
   typeof localStorage !== "undefined" && localStorage.getItem("pico.sidebarCollapsed") === "1";

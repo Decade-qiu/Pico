@@ -1,4 +1,4 @@
-use crate::db::query::{OverviewSnapshot, RankItem, TrafficFilter, TrafficScope};
+use crate::db::query::{OverviewSnapshot, RankItem, SamplingSegment, TrafficFilter, TrafficScope};
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::VecDeque;
 use std::sync::Arc;
@@ -42,6 +42,74 @@ pub struct SecondFrame {
 
 const MAX_RING_SPAN_SEC: i64 = 300;
 const MAX_RING_FRAMES: usize = 360;
+const FIVE_MINUTE_STEP: i64 = 5;
+
+/// Both live presets in computeRange include 59 completed intervals and the current one.
+pub fn is_live_preset(filter: &TrafficFilter, now_ts: i64) -> bool {
+    if filter.end_ts.abs_diff(now_ts) > 5 {
+        return false;
+    }
+    [1, FIVE_MINUTE_STEP].into_iter().any(|step| {
+        let current = filter.end_ts - filter.end_ts.rem_euclid(step);
+        filter.start_ts == current - 59 * step
+    })
+}
+
+/// Presets align the start to the clock. A zoom keeps its exact selected start.
+pub struct LiveSeries {
+    step: i64,
+    timestamps: Vec<i64>,
+    down: Vec<u64>,
+    up: Vec<u64>,
+    coverage: Vec<SamplingSegment>,
+}
+
+impl LiveSeries {
+    fn new(start: i64, end: i64, first_sample: Option<i64>) -> Self {
+        let step = if end - start > 120 {
+            FIVE_MINUTE_STEP
+        } else {
+            1
+        };
+        let timestamps: Vec<_> = (start..=end).step_by(step as usize).collect();
+        let mut coverage = Vec::new();
+        if let Some(first) = first_sample.filter(|&ts| ts <= end) {
+            let first_idx = ((first.max(start) - start) / step) as usize;
+            coverage.push(SamplingSegment {
+                start_ts: timestamps[first_idx],
+                end_ts: end,
+            });
+        }
+        Self {
+            step,
+            down: vec![0; timestamps.len()],
+            up: vec![0; timestamps.len()],
+            timestamps,
+            coverage,
+        }
+    }
+
+    fn add(&mut self, ts: i64, delta: &SecondDelta) {
+        let idx = ((ts - self.timestamps[0]) / self.step) as usize;
+        self.down[idx] += delta.down_bytes;
+        self.up[idx] += delta.up_bytes;
+    }
+
+    fn first_active(&self) -> Option<i64> {
+        self.down
+            .iter()
+            .zip(&self.up)
+            .position(|(&dn, &up)| dn > 0 || up > 0)
+            .map(|idx| self.timestamps[idx])
+    }
+
+    pub fn apply_to(self, snapshot: &mut OverviewSnapshot) {
+        snapshot.bucket_sec = self.step;
+        snapshot.earliest_ts = self.first_active();
+        snapshot.series = (self.timestamps, self.down, self.up);
+        snapshot.coverage = self.coverage;
+    }
+}
 
 pub struct SecondRingBuffer {
     frames: VecDeque<SecondFrame>,
@@ -75,18 +143,37 @@ impl SecondRingBuffer {
         self.frames.front().map(|f| f.ts)
     }
 
-    /// Returns true only when `[start_ts, end_ts]` is a live sub-5-minute window
-    /// fully covered by the in-memory ring buffer; historical short zooms or
-    /// cold-start windows fall back to SQLite `stats_minute`.
+    /// Include zooms inside the recent buffer even if the selection ends before now.
     pub fn covers_range(&self, start_ts: i64, end_ts: i64, now_ts: i64) -> bool {
         if end_ts < start_ts || end_ts - start_ts > MAX_RING_SPAN_SEC {
             return false;
         }
-        if end_ts < now_ts - 5 {
+        if start_ts < now_ts - MAX_RING_FRAMES as i64 {
             return false;
         }
         self.earliest_ts()
             .is_some_and(|earliest| earliest <= start_ts)
+    }
+
+    /// During startup SQLite still owns the totals and rankings. Only replace the
+    /// live 1m or 5m plot, leaving the portion before the first sample unobserved.
+    pub fn partial_live_series(&self, filter: &TrafficFilter, now_ts: i64) -> Option<LiveSeries> {
+        if !is_live_preset(filter, now_ts) {
+            return None;
+        }
+        let (start, end) = (filter.start_ts, filter.end_ts);
+        let mut series = LiveSeries::new(start, end, self.earliest_ts());
+        for frame in &self.frames {
+            if !(start..=end).contains(&frame.ts) {
+                continue;
+            }
+            for delta in &frame.deltas {
+                if Self::matches_filters(&delta.meta, filter, true) {
+                    series.add(frame.ts, delta);
+                }
+            }
+        }
+        Some(series)
     }
 
     fn matches_filters(meta: &SecondMeta, filter: &TrafficFilter, respect_scope: bool) -> bool {
@@ -179,7 +266,7 @@ impl SecondRingBuffer {
         let scope = filter.effective_scope();
         let start_ts = filter.start_ts;
         let end_ts = filter.end_ts.max(start_ts + 1);
-        let span = (end_ts - start_ts).clamp(1, MAX_RING_SPAN_SEC) as usize;
+        let mut series = LiveSeries::new(start_ts, end_ts, self.earliest_ts());
 
         let mut proxy_up = 0u64;
         let mut proxy_down = 0u64;
@@ -187,9 +274,6 @@ impl SecondRingBuffer {
         let mut direct_down = 0u64;
         let mut all_total_bytes = 0u64;
         let mut total_conns = 0u64;
-
-        let mut raw_points: FxHashMap<i64, (u64, u64)> = FxHashMap::default();
-        let mut earliest_non_zero: Option<i64> = None;
 
         // App agg: app_id -> (key, name, up, down, conns, distinct_proc_names)
         let mut apps_agg: NamedSetAgg = FxHashMap::default();
@@ -222,14 +306,7 @@ impl SecondRingBuffer {
                 }
 
                 total_conns += d.conn_count;
-                let pt = raw_points.entry(frame.ts).or_insert((0, 0));
-                pt.0 += d.down_bytes;
-                pt.1 += d.up_bytes;
-                if (d.down_bytes > 0 || d.up_bytes > 0)
-                    && earliest_non_zero.is_none_or(|cur| frame.ts < cur)
-                {
-                    earliest_non_zero = Some(frame.ts);
-                }
+                series.add(frame.ts, d);
 
                 // App
                 let app_entry = apps_agg.entry(d.meta.app_id).or_insert_with(|| {
@@ -307,16 +384,6 @@ impl SecondRingBuffer {
             TrafficScope::All => all_total_bytes,
         };
         let denom = active_total_bytes.max(1) as f64;
-
-        let mut ts_col = Vec::with_capacity(span + 1);
-        let mut down_col = Vec::with_capacity(span + 1);
-        let mut up_col = Vec::with_capacity(span + 1);
-        for ts in start_ts..=end_ts {
-            let (dn, up) = raw_points.get(&ts).copied().unwrap_or((0, 0));
-            ts_col.push(ts);
-            down_col.push(dn);
-            up_col.push(up);
-        }
 
         let mut top_apps: Vec<RankItem> = apps_agg
             .into_iter()
@@ -453,14 +520,14 @@ impl SecondRingBuffer {
             direct_up,
             direct_down,
             total_conns,
-            bucket_sec: 1,
-            earliest_ts: earliest_non_zero,
-            series: (ts_col, down_col, up_col),
+            bucket_sec: series.step,
+            earliest_ts: series.first_active(),
+            series: (series.timestamps, series.down, series.up),
             top_apps,
             top_domains,
             top_proxies,
             top_rules,
-            coverage: Vec::new(),
+            coverage: series.coverage,
         }
     }
 
@@ -636,6 +703,7 @@ mod tests {
         }
         assert!(full_ring.covers_range(now - 59, now, now));
         assert!(full_ring.covers_range(now - 299, now, now));
+        assert!(full_ring.covers_range(now - 230, now - 180, now));
         // Historical 60s zoom 30 minutes ago must fall back to SQLite
         assert!(!full_ring.covers_range(now - 1860, now - 1800, now));
         // Span > 300s must fall back to SQLite
@@ -695,5 +763,164 @@ mod tests {
             .expect("Ads group");
         assert_eq!(ads.sub_label.as_deref(), Some("REJECT"));
         assert!((ads.share - 0.2).abs() < 1e-6);
+    }
+
+    #[test]
+    fn five_minute_window_uses_5s_buckets_without_dropping_bytes() {
+        let mut ring = SecondRingBuffer::default();
+        let now = 1_700_005_002i64; // intentionally not a multiple of 5
+        let meta = make_meta("Proxy", "HK-01", 1, 1);
+        for ts in (now - 359)..=now {
+            ring.push_frame(
+                ts,
+                vec![SecondDelta {
+                    meta: Arc::clone(&meta),
+                    up_bytes: 10,
+                    down_bytes: 20,
+                    conn_count: 0,
+                }],
+            );
+        }
+
+        // 5m window (span = 299 > 120) -> 5s buckets, exact byte conservation
+        let snap_5m = ring.query_overview(
+            &base_filter(now - 299, now, "all"),
+            "root",
+            "exit",
+            &FxHashMap::default(),
+        );
+        assert_eq!(snap_5m.bucket_sec, 5);
+        assert_eq!(snap_5m.series.0.len(), 60);
+        assert_eq!(snap_5m.series.1.iter().sum::<u64>(), 300 * 20);
+        assert_eq!(snap_5m.series.2.iter().sum::<u64>(), 300 * 10);
+
+        // Every phase of the current bucket, including a rollover, keeps exactly 60 points.
+        for end in (now - 5)..=now {
+            let current = end - end.rem_euclid(5);
+            let start = current - 59 * 5;
+            let filter = base_filter(start, end, "all");
+            assert!(super::is_live_preset(&filter, end));
+            let snap = ring.query_overview(&filter, "root", "exit", &FxHashMap::default());
+            let (ts, down, up) = snap.series;
+            assert_eq!(snap.bucket_sec, 5);
+            assert_eq!(ts.len(), 60);
+            assert_eq!((ts[0], ts[59]), (start, current));
+            assert!(ts.windows(2).all(|w| w[1] - w[0] == 5));
+            assert_eq!(down[..59], [5 * 20; 59]);
+            assert_eq!(up[59], (end - current + 1) as u64 * 10);
+            assert_eq!(down.iter().sum::<u64>(), snap.proxy_down);
+            assert_eq!(up.iter().sum::<u64>(), snap.proxy_up);
+        }
+
+        // 1m window (span = 59 <= 120) -> stays 1s resolution with 60 points
+        let snap_1m = ring.query_overview(
+            &base_filter(now - 59, now, "all"),
+            "root",
+            "exit",
+            &FxHashMap::default(),
+        );
+        assert_eq!(snap_1m.bucket_sec, 1);
+        assert_eq!(snap_1m.series.0.len(), 60);
+        assert_eq!(snap_1m.series.1.iter().sum::<u64>(), 60 * 20);
+    }
+
+    #[test]
+    fn one_minute_warmup_stays_per_second_through_the_first_full_window() {
+        let mut ring = SecondRingBuffer::default();
+        let first = 1_700_005_019; // one second before a minute boundary
+        let filter = base_filter(first - 59, first, "proxy");
+        let empty = ring.partial_live_series(&filter, first).unwrap();
+        assert_eq!(empty.step, 1);
+        assert_eq!(empty.timestamps.len(), 60);
+        assert!(empty.coverage.is_empty());
+        assert!(ring.partial_live_series(&filter, first + 600).is_none());
+
+        let proxy = make_meta("Group", "Route", 1, 1);
+        let direct = make_meta("Group", "DIRECT", 0, 2);
+        for elapsed in 0..=60 {
+            let now = first + elapsed;
+            ring.push_frame(
+                now,
+                vec![
+                    SecondDelta {
+                        meta: Arc::clone(&proxy),
+                        up_bytes: 10,
+                        down_bytes: 20,
+                        conn_count: 0,
+                    },
+                    SecondDelta {
+                        meta: Arc::clone(&direct),
+                        up_bytes: 30,
+                        down_bytes: 40,
+                        conn_count: 0,
+                    },
+                ],
+            );
+            let filter = base_filter(now - 59, now, "proxy");
+            let covered = ring.covers_range(filter.start_ts, now, now);
+            assert_eq!(covered, elapsed >= 59);
+            let mut snap = ring.query_overview(&filter, "root", "exit", &FxHashMap::default());
+            if !covered {
+                snap.proxy_down += 1_000;
+                snap.bucket_sec = 60;
+                snap.series = (vec![now - 60, now], vec![1_000, 20], vec![0, 10]);
+                ring.partial_live_series(&filter, now)
+                    .unwrap()
+                    .apply_to(&mut snap);
+                assert_eq!(snap.proxy_down, 1_000 + 20 * (elapsed as u64 + 1));
+            }
+            assert_eq!(snap.bucket_sec, 1);
+            assert_eq!(snap.series.0, (now - 59..=now).collect::<Vec<_>>());
+            assert_eq!(snap.coverage[0].start_ts, first.max(now - 59));
+            let observed = (elapsed as u64 + 1).min(60);
+            assert_eq!(snap.series.1.iter().sum::<u64>(), observed * 20);
+            assert_eq!(snap.series.2.iter().sum::<u64>(), observed * 10);
+            assert_eq!(snap.series.1[59], 20);
+        }
+    }
+
+    #[test]
+    fn five_minute_warmup_keeps_history_out_of_the_live_series() {
+        let mut ring = SecondRingBuffer::default();
+        let now = 1_700_005_000;
+        let mut filter = base_filter(now - 295, now, "proxy");
+        let empty = ring.partial_live_series(&filter, now).unwrap();
+        assert!(empty.coverage.is_empty());
+        assert_eq!(empty.timestamps.len(), 60);
+        assert!(ring.partial_live_series(&filter, now + 600).is_none());
+        assert!(ring
+            .partial_live_series(&base_filter(now - 45, now, "proxy"), now)
+            .is_none());
+
+        let delta = |kind| SecondDelta {
+            meta: make_meta("Group", "Route", kind, 1),
+            up_bytes: 10,
+            down_bytes: 20,
+            conn_count: 1,
+        };
+        ring.push_frame(now - 12, vec![]);
+        ring.push_frame(now - 6, vec![delta(0), delta(1)]);
+        ring.push_frame(now - 5, vec![delta(1)]);
+        ring.push_frame(now - 1, vec![delta(1)]);
+        ring.push_frame(now, vec![delta(1)]);
+        let mut snapshot = ring.query_overview(&filter, "root", "exit", &FxHashMap::default());
+        // A previous session contributed to the stored totals, but has no 5s samples.
+        snapshot.proxy_down += 1_000;
+        snapshot.bucket_sec = 60;
+        snapshot.series = (vec![now], vec![1_080], vec![40]);
+        ring.partial_live_series(&filter, now)
+            .unwrap()
+            .apply_to(&mut snapshot);
+        assert_eq!(snapshot.proxy_down, 1_080);
+        assert_eq!(snapshot.bucket_sec, 5);
+        assert_eq!(snapshot.coverage[0].start_ts, now - 15);
+        assert_eq!(snapshot.earliest_ts, Some(now - 10));
+        assert_eq!(snapshot.series.1[56..], [0, 20, 40, 20]);
+        assert_eq!(snapshot.series.2[56..], [0, 10, 20, 10]);
+
+        filter.exclude_apps.push(1);
+        let hidden = ring.partial_live_series(&filter, now).unwrap();
+        assert_eq!(hidden.first_active(), None);
+        assert_eq!(hidden.down, vec![0; 60]);
     }
 }

@@ -57,6 +57,7 @@ export interface OverviewSnapshot {
   topDomains: RankItem[];
   topProxies: RankItem[];
   topRules: RankItem[];
+  /** For 1s and 5s buckets, an empty array means no live samples have arrived yet. */
   coverage: SamplingSegment[];
 }
 

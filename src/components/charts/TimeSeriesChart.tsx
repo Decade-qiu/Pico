@@ -18,6 +18,8 @@ import { formatBytes, formatRate } from "../../utils/format";
 interface TimeSeriesChartProps {
   data: [number[], number[], number[]];
   bucketSec: number;
+  /** Omitted for full history, null while waiting for the first live sample. */
+  coveredFrom?: number | null;
   scaleMode: ChartScaleMode;
   onScaleModeChange: (mode: ChartScaleMode) => void;
   isZoomed?: boolean;
@@ -49,7 +51,7 @@ function formatHoverTime(ts: number, bucketSec: number): string {
   const d = new Date(ts * 1000);
   const datePart = `${d.getMonth() + 1}/${d.getDate()}`;
   const hm = `${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
-  if (bucketSec <= 1) {
+  if (bucketSec < 60) {
     return `${hm}:${pad2(d.getSeconds())}`;
   }
   if (bucketSec >= 86400) {
@@ -74,12 +76,13 @@ export function TimeSeriesChart(props: TimeSeriesChartProps) {
     up: number;
   } | null>(null);
 
-  const isPerSecond = () => props.bucketSec <= 1;
+  const isPerSecond = createMemo(() => props.bucketSec <= 1);
   const unitSuffix = () => (isPerSecond() ? "/s" : "");
 
   const granularityLabel = createMemo(() => {
     const s = props.bucketSec;
     if (s <= 1) return t("overview.granularity.1s");
+    if (s <= 5) return t("overview.granularity.5s");
     if (s <= 60) return t("overview.granularity.1m");
     if (s <= 300) return t("overview.granularity.5m");
     if (s <= 900) return t("overview.granularity.15m");
@@ -88,13 +91,26 @@ export function TimeSeriesChart(props: TimeSeriesChartProps) {
     return t("overview.granularity.1d");
   });
 
-  const transformData = (
-    raw: [number[], number[], number[]],
-    mode: ChartScaleMode
-  ): uPlot.AlignedData => {
-    if (mode === "linear") return raw;
-    return [raw[0], raw[1].map(toSymlog), raw[2].map(toSymlog)];
-  };
+  const chartHint = createMemo(() => {
+    if (props.coveredFrom === null) return t("overview.waitingForSamples");
+    if (props.coveredFrom != null && props.coveredFrom > props.data[0][0]) {
+      return t("overview.sinceLaunch");
+    }
+    return t("overview.dragHint");
+  });
+
+  const plotData = createMemo<uPlot.AlignedData>(() => {
+    const raw = props.data;
+    const from = props.coveredFrom === undefined ? raw[0][0] : props.coveredFrom;
+    const log = props.scaleMode === "log";
+    if (!log && from === raw[0][0]) return raw;
+    // Keep the entire time axis, but don't draw unobserved intervals as zero traffic.
+    const value = (v: number, i: number) => {
+      if (from === null || raw[0][i] < from) return null;
+      return log ? toSymlog(v) : v;
+    };
+    return [raw[0], raw[1].map(value), raw[2].map(value)];
+  });
 
   onMount(() => {
     const mql = window.matchMedia("(prefers-color-scheme: dark)");
@@ -238,7 +254,7 @@ export function TimeSeriesChart(props: TimeSeriesChartProps) {
         setCursor: [
           (u) => {
             const idx = u.cursor.idx;
-            if (idx == null || latestRawData[0][idx] == null) {
+            if (idx == null || u.data[1][idx] == null) {
               setHoverInfo(null);
               return;
             }
@@ -262,20 +278,18 @@ export function TimeSeriesChart(props: TimeSeriesChartProps) {
       },
     };
 
-    const initialRaw = untrack(() => props.data);
-    latestRawData = initialRaw;
+    latestRawData = untrack(() => props.data);
     latestBucketSec = untrack(() => props.bucketSec);
-    plot = new uPlot(opts, transformData(initialRaw, mode), containerRef);
+    setHoverInfo(null);
+    plot = new uPlot(opts, untrack(plotData), containerRef);
   });
 
   // Fast in-place data update on every refresh tick without destroying the canvas
   createEffect(() => {
-    const raw = props.data;
-    const mode = props.scaleMode;
-    latestRawData = raw;
+    latestRawData = props.data;
     latestBucketSec = props.bucketSec;
-    if (plot && raw?.[0]?.length > 0) {
-      plot.setData(transformData(raw, mode));
+    if (plot && latestRawData[0].length > 0) {
+      plot.setData(plotData());
     }
   });
 
@@ -316,7 +330,7 @@ export function TimeSeriesChart(props: TimeSeriesChartProps) {
             class="hidden md:inline text-[10.5px]"
             style={{ color: "var(--label-tertiary)" }}
           >
-            {t("overview.dragHint")}
+            {chartHint()}
           </span>
         </div>
 

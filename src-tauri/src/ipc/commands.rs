@@ -1,3 +1,4 @@
+use crate::collector::second_ring::is_live_preset;
 use crate::config::{default_delay_test_url, persist_settings, AppSettings};
 use crate::db::query::{
     query_app_processes, query_domain_children, query_overview_snapshot, query_storage_stats,
@@ -28,6 +29,15 @@ use url::Url;
 
 const FOREGROUND_FLUSH_TIMEOUT: Duration = Duration::from_millis(500);
 
+// Both live presets include the current second. Convert it to SQLite's exclusive
+// upper bound for both totals and drill-downs, including at hh:mm:00.
+fn sqlite_filter(mut filter: TrafficFilter, now_ts: i64) -> TrafficFilter {
+    if is_live_preset(&filter, now_ts) {
+        filter.end_ts += 1;
+    }
+    filter
+}
+
 #[tauri::command]
 pub async fn get_overview_snapshot(
     state: State<'_, Arc<AppState>>,
@@ -35,10 +45,9 @@ pub async fn get_overview_snapshot(
     domain_mode: String,
     proxy_mode: String,
 ) -> Result<OverviewSnapshot, String> {
-    // Live windows up to 5 minutes (e.g. "1m", "5m") serve genuine 1-second resolution from memory
-    // ONLY when the ring buffer covers the requested range; historical short zooms fall back to SQLite.
+    // A fully buffered window can serve both the chart and the rankings from memory.
     let now_ts = chrono::Utc::now().timestamp();
-    {
+    let partial_series = {
         let rt = state.runtime.read();
         if rt
             .second_ring
@@ -51,8 +60,10 @@ pub async fn get_overview_snapshot(
                 &rt.app_icons,
             ));
         }
-    }
+        rt.second_ring.partial_live_series(&filter, now_ts)
+    };
 
+    let filter = sqlite_filter(filter, now_ts);
     state.request_flush_and_wait(FOREGROUND_FLUSH_TIMEOUT).await;
 
     let db_path = state.db_path.clone();
@@ -62,14 +73,18 @@ pub async fn get_overview_snapshot(
     };
     tokio::task::spawn_blocking(move || {
         let mut conn = open_reader_connection(&db_path)?;
-        query_overview_snapshot(
+        let mut snapshot = query_overview_snapshot(
             &mut conn,
             &filter,
             &domain_mode,
             &proxy_mode,
             retention_minute_days,
             retention_hour_days,
-        )
+        )?;
+        if let Some(series) = partial_series {
+            series.apply_to(&mut snapshot);
+        }
+        Ok(snapshot)
     })
     .await
     .map_err(|e| e.to_string())?
@@ -112,6 +127,7 @@ pub async fn get_domain_children(
         }
     }
 
+    let filter = sqlite_filter(filter, now_ts);
     state.request_flush_and_wait(FOREGROUND_FLUSH_TIMEOUT).await;
 
     let db_path = state.db_path.clone();
@@ -150,6 +166,7 @@ pub async fn get_app_processes(
         }
     }
 
+    let filter = sqlite_filter(filter, now_ts);
     state.request_flush_and_wait(FOREGROUND_FLUSH_TIMEOUT).await;
 
     let db_path = state.db_path.clone();

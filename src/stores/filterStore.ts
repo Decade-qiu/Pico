@@ -25,7 +25,11 @@ const [refreshTick, setRefreshTick] = createSignal<number>(0);
 function computeRange(p: TimePreset): [number, number] {
   const now = Math.floor(Date.now() / 1000);
   if (p === "1m") return [now - 59, now];
-  if (p === "5m") return [now - 299, now];
+  if (p === "5m") {
+    // Keep 59 complete intervals fixed while the current 5-second interval fills.
+    const current5s = now - (now % 5);
+    return [current5s - 59 * 5, now];
+  }
   const currentMin = now - (now % 60);
   // Half-open [start, end) upper bound so SQLite `bucket_ts < end_ts` includes the live minute
   // without leaking into the next whole minute/hour/day bucket on boundary seconds.
