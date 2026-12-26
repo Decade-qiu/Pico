@@ -25,6 +25,7 @@ pub struct SecondMeta {
     pub rule_id: u32,
     pub rule_full: String,
     pub rule_type: String,
+    pub protocol: u8,
 }
 
 #[derive(Debug, Clone)]
@@ -109,6 +110,22 @@ impl LiveSeries {
         snapshot.series = (self.timestamps, self.down, self.up);
         snapshot.coverage = self.coverage;
     }
+}
+
+fn rank_and_limit(items: &mut Vec<RankItem>, sort: Option<&str>, limit: usize) {
+    let metric = |r: &RankItem| match sort {
+        Some("down") => r.down_bytes,
+        Some("up") => r.up_bytes,
+        _ => r.total_bytes,
+    };
+    items.sort_unstable_by(|a, b| {
+        metric(b)
+            .cmp(&metric(a))
+            .then_with(|| b.total_bytes.cmp(&a.total_bytes))
+            .then_with(|| a.name.cmp(&b.name))
+            .then_with(|| a.id.cmp(&b.id))
+    });
+    items.truncate(limit);
 }
 
 pub struct SecondRingBuffer {
@@ -230,6 +247,12 @@ impl SecondRingBuffer {
             }
         }
 
+        if let Some(proto) = filter.protocol_code() {
+            if meta.protocol != proto {
+                return false;
+            }
+        }
+
         if !filter.include_apps.is_empty() && !filter.include_apps.contains(&meta.app_id) {
             return false;
         }
@@ -302,7 +325,7 @@ impl SecondRingBuffer {
     ) -> OverviewSnapshot {
         let scope = filter.effective_scope();
         let start_ts = filter.start_ts;
-        let end_ts = filter.end_ts.max(start_ts + 1);
+        let end_ts = filter.end_ts.max(start_ts);
         let mut series = LiveSeries::new(start_ts, end_ts, self.earliest_ts());
 
         let mut proxy_up = 0u64;
@@ -455,8 +478,7 @@ impl SecondRingBuffer {
                 }
             })
             .collect();
-        top_apps.sort_unstable_by_key(|a| std::cmp::Reverse(a.total_bytes));
-        top_apps.truncate(500);
+        rank_and_limit(&mut top_apps, filter.sorts.app.as_deref(), 500);
 
         let mut top_domains: Vec<RankItem> = dom_agg
             .into_iter()
@@ -487,8 +509,7 @@ impl SecondRingBuffer {
                 }
             })
             .collect();
-        top_domains.sort_unstable_by_key(|a| std::cmp::Reverse(a.total_bytes));
-        top_domains.truncate(2000);
+        rank_and_limit(&mut top_domains, filter.sorts.domain.as_deref(), 2000);
 
         let mut top_proxies: Vec<RankItem> = proxy_agg
             .into_iter()
@@ -519,8 +540,7 @@ impl SecondRingBuffer {
                 }
             })
             .collect();
-        top_proxies.sort_unstable_by_key(|a| std::cmp::Reverse(a.total_bytes));
-        top_proxies.truncate(500);
+        rank_and_limit(&mut top_proxies, filter.sorts.proxy.as_deref(), 500);
 
         let mut top_rules: Vec<RankItem> = rule_agg
             .into_iter()
@@ -549,8 +569,7 @@ impl SecondRingBuffer {
                 }
             })
             .collect();
-        top_rules.sort_unstable_by_key(|a| std::cmp::Reverse(a.total_bytes));
-        top_rules.truncate(500);
+        rank_and_limit(&mut top_rules, filter.sorts.rule.as_deref(), 500);
 
         OverviewSnapshot {
             proxy_up,
@@ -616,8 +635,7 @@ impl SecondRingBuffer {
                 }
             })
             .collect();
-        out.sort_unstable_by_key(|a| std::cmp::Reverse(a.total_bytes));
-        out.truncate(1000);
+        rank_and_limit(&mut out, filter.sorts.domain.as_deref(), 1000);
         out
     }
 
@@ -664,8 +682,7 @@ impl SecondRingBuffer {
                 }
             })
             .collect();
-        out.sort_unstable_by_key(|a| std::cmp::Reverse(a.total_bytes));
-        out.truncate(500);
+        rank_and_limit(&mut out, filter.sorts.app.as_deref(), 500);
         out
     }
 }
@@ -699,15 +716,18 @@ mod tests {
             rule_id: 1,
             rule_full: "MATCH".to_string(),
             rule_type: "MATCH".to_string(),
+            protocol: 1,
         })
     }
 
     fn base_filter(start_ts: i64, end_ts: i64, scope: &str) -> TrafficFilter {
         TrafficFilter {
+            sorts: Default::default(),
             start_ts,
             end_ts,
             only_proxy: scope == "proxy",
             traffic_scope: Some(scope.to_string()),
+            protocol: None,
             include_apps: vec![],
             exclude_apps: vec![],
             include_processes: vec![],
@@ -994,5 +1014,103 @@ mod tests {
         assert_eq!(dn[59], 90);
         assert_eq!(up[59], 50);
         assert_eq!(dn[0], 0);
+    }
+
+    #[test]
+    fn upload_ranking_before_limit_includes_the_only_uploader() {
+        let mut ring = SecondRingBuffer::default();
+        let deltas = (1..=2001)
+            .map(|id| {
+                let mut meta = make_meta("Group", "Node", 1, 1);
+                let m = Arc::make_mut(&mut meta);
+                m.domain_id = id;
+                m.root_domain = format!("site{id}.example");
+                SecondDelta {
+                    meta,
+                    up_bytes: if id == 2001 { 999 } else { 0 },
+                    down_bytes: if id == 2001 { 0 } else { 1000 },
+                    conn_count: 1,
+                }
+            })
+            .collect();
+        ring.push_frame(100, deltas);
+        let mut filter = base_filter(100, 100, "proxy");
+        filter.sorts.domain = Some("up".into());
+        let snap = ring.query_overview(&filter, "root", "exit", &Default::default());
+        assert_eq!(snap.top_domains.len(), 2000);
+        assert_eq!(snap.top_domains[0].up_bytes, 999);
+    }
+
+    #[test]
+    fn protocol_filter_filters_ring_overview_and_processes() {
+        let mut ring = SecondRingBuffer::default();
+        let ts = 1_700_005_000i64;
+        let tcp_meta = Arc::new(SecondMeta {
+            app_id: 1,
+            app_key: "Browser".to_string(),
+            app_name: "Browser".to_string(),
+            process_id: 10,
+            process_name: "Browser-TCP".to_string(),
+            domain_id: 1,
+            domain: "tcp.example.com".to_string(),
+            root_domain: "example.com".to_string(),
+            proxy_id: 1,
+            exit_node: "HK-01".to_string(),
+            entry_group: "Proxy".to_string(),
+            proxy_type: 1,
+            rule_id: 1,
+            rule_full: "MATCH".to_string(),
+            rule_type: "MATCH".to_string(),
+            protocol: 1,
+        });
+        let udp_meta = Arc::new(SecondMeta {
+            app_id: 1,
+            app_key: "Browser".to_string(),
+            app_name: "Browser".to_string(),
+            process_id: 11,
+            process_name: "Browser-QUIC".to_string(),
+            domain_id: 2,
+            domain: "quic.example.com".to_string(),
+            root_domain: "example.com".to_string(),
+            proxy_id: 1,
+            exit_node: "HK-01".to_string(),
+            entry_group: "Proxy".to_string(),
+            proxy_type: 1,
+            rule_id: 1,
+            rule_full: "MATCH".to_string(),
+            rule_type: "MATCH".to_string(),
+            protocol: 2,
+        });
+
+        ring.push_frame(
+            ts,
+            vec![
+                SecondDelta {
+                    meta: tcp_meta,
+                    up_bytes: 100,
+                    down_bytes: 400,
+                    conn_count: 2,
+                },
+                SecondDelta {
+                    meta: udp_meta,
+                    up_bytes: 300,
+                    down_bytes: 700,
+                    conn_count: 3,
+                },
+            ],
+        );
+
+        let mut udp_filter = base_filter(ts, ts, "proxy");
+        udp_filter.protocol = Some("udp".to_string());
+
+        let snap = ring.query_overview(&udp_filter, "root", "exit", &FxHashMap::default());
+        assert_eq!(snap.proxy_up, 300);
+        assert_eq!(snap.proxy_down, 700);
+        assert_eq!(snap.total_conns, 3);
+
+        let procs = ring.query_app_processes(&udp_filter, 1);
+        assert_eq!(procs.len(), 1);
+        assert_eq!(procs[0].name, "Browser-QUIC");
+        assert_eq!(procs[0].total_bytes, 1000);
     }
 }

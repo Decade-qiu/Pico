@@ -2,6 +2,7 @@ export type DomainMode = "root" | "full";
 export type ProxyMode = "exit" | "group";
 export type DimensionKind = "app" | "domain" | "proxy" | "rule";
 export type TrafficScope = "all" | "proxy" | "direct" | "proxy_and_direct";
+export type ProtocolFilter = "all" | "tcp" | "udp";
 export type NavPage = "overview" | "connections" | "proxies" | "settings";
 export type SettingsTab = "connection" | "general" | "storage";
 export type ProxySortMode = "default" | "delay_asc" | "name_asc";
@@ -14,7 +15,7 @@ export type CalendarPreset =
   | "this_month"
   | "last_month";
 export type CompareMode = "off" | "previous_period" | "custom";
-export type RankSortMode = "total" | "delta_desc" | "delta_asc";
+export type RankSortMode = "total" | "down" | "up" | "delta_desc" | "delta_asc";
 export type CoverageState =
   | "active"
   | "paused"
@@ -86,6 +87,7 @@ export interface LocalTimeValidation {
 export interface HistoryDimensionFilter {
   onlyProxy: boolean;
   trafficScope: TrafficScope;
+  protocol?: ProtocolFilter;
   includeApps: number[];
   excludeApps: number[];
   includeProcesses: number[];
@@ -320,10 +322,12 @@ export interface BucketInspectionDto {
 }
 
 export interface TrafficFilter {
+  sorts?: Partial<Record<DimensionKind, RankSortMode>>;
   startTs: number;
   endTs: number;
   onlyProxy: boolean;
   trafficScope: TrafficScope;
+  protocol?: ProtocolFilter;
   includeApps: number[];
   excludeApps: number[];
   includeProcesses: number[];
@@ -417,6 +421,7 @@ export interface LiveConnItem {
 export interface ConnViewQuery {
   tab: "active" | "closed";
   onlyProxy: boolean;
+  protocol?: ProtocolFilter;
   search: string;
   sortBy: "rate" | "total" | "time";
   desc: boolean;
@@ -451,6 +456,12 @@ export interface StorageStats {
   earliestTs?: number;
 }
 
+export interface RecentProxySwitch {
+  group: string;
+  node: string;
+  switchedAt: number;
+}
+
 export interface AppSettings {
   controllerUrl: string;
   socketPath?: string;
@@ -465,6 +476,93 @@ export interface AppSettings {
   delayTestTimeoutMs: number;
   hideUnavailableNodes: boolean;
   proxySortMode: ProxySortMode;
+  privacyMode: boolean;
+  favoriteNodes: string[];
+  recentProxySwitches: RecentProxySwitch[];
+}
+
+export interface SavedFilterChip {
+  kind: "app" | "process" | "domain" | "exitNode" | "entryGroup" | "rule";
+  mode: "include" | "exclude";
+  stableKey: string;
+  label: string;
+}
+
+export interface SavedCompareCustomStart {
+  date: string;
+  time?: string;
+  utcOffsetSec?: number;
+}
+
+export interface SavedViewConfig {
+  rangeIntent: RangeIntent;
+  isFixedDate: boolean;
+  compareMode: CompareMode;
+  compareCustomStart?: SavedCompareCustomStart | null;
+  trafficScope: TrafficScope;
+  protocol?: ProtocolFilter | null;
+  chips: SavedFilterChip[];
+}
+
+export interface SavedViewDto {
+  id: string;
+  name: string;
+  group: string;
+  tags: string[];
+  pinned: boolean;
+  config: SavedViewConfig;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface ResolvedSavedChipDto {
+  kind: "app" | "process" | "domain" | "exitNode" | "entryGroup" | "rule";
+  mode: "include" | "exclude";
+  id?: number | null;
+  value: string;
+  stableKey: string;
+  label: string;
+}
+
+export interface ResolvedSavedViewChipsDto {
+  resolved: ResolvedSavedChipDto[];
+  expired: SavedFilterChip[];
+}
+
+export interface QuickSearchItemDto {
+  kind: "app" | "process" | "domain" | "rule" | "exitNode" | "entryGroup";
+  id?: number | null;
+  stableKey: string;
+  name: string;
+  subLabel?: string | null;
+  iconCache?: string | null;
+}
+
+export interface SwitchCheckSummaryDto {
+  id: number;
+  group: string;
+  fromNode?: string | null;
+  toNode: string;
+  switchedAt: number;
+  expiresAt: number;
+  preMatchedCount: number;
+  truncated: boolean;
+}
+
+export interface CloseSwitchConnectionsRequest {
+  checkId: number;
+  ids: string[];
+}
+
+export interface SwitchCheckReportDto {
+  status: "active" | "expired" | "reconnected" | "none" | string;
+  summary?: SwitchCheckSummaryDto | null;
+  staleConnections: LiveConnItem[];
+  newConnections: LiveConnItem[];
+  staleTotalCount: number;
+  newTotalCount: number;
+  truncated: boolean;
+  checkedAt: number;
 }
 
 export interface ProxyNodeDto {

@@ -340,10 +340,12 @@ mod tests {
 
     fn empty_filter(start_ts: i64, end_ts: i64) -> TrafficFilter {
         TrafficFilter {
+            sorts: Default::default(),
             start_ts,
             end_ts,
             only_proxy: false,
             traffic_scope: Some("all".to_string()),
+            protocol: None,
             include_apps: vec![],
             exclude_apps: vec![],
             include_processes: vec![],

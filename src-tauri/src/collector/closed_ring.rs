@@ -29,6 +29,8 @@ pub struct LiveConnItem {
 pub struct ConnViewQuery {
     pub tab: String,
     pub only_proxy: bool,
+    #[serde(default)]
+    pub protocol: Option<String>,
     pub search: String,
     pub sort_by: String,
     pub desc: bool,

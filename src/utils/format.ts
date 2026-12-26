@@ -38,7 +38,7 @@ export function formatSignedPct(pct: number): string {
 
 export function formatSignedPp(pp: number, locale: Locale): string {
   if (!Number.isFinite(pp)) return "—";
-  const unit = locale === "zh" ? " 百分点" : " pp";
+  const unit = locale === "zh" ? " 个百分点" : " pp";
   if (Math.abs(pp) < 0.05) return `0.0${unit}`;
   const abs = Math.abs(pp).toFixed(1);
   return pp > 0 ? `+${abs}${unit}` : `${MINUS}${abs}${unit}`;

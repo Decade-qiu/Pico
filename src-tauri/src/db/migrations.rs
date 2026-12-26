@@ -177,9 +177,21 @@ pub fn run_migrations(conn: &Connection) -> Result<(), String> {
             quality_flag     TEXT NOT NULL DEFAULT 'unknown'
         ) WITHOUT ROWID;
 
+        CREATE TABLE IF NOT EXISTS saved_views (
+            id          TEXT PRIMARY KEY,
+            name        TEXT NOT NULL,
+            group_name  TEXT NOT NULL DEFAULT '',
+            tags_json   TEXT NOT NULL DEFAULT '[]',
+            pinned      INTEGER NOT NULL DEFAULT 1,
+            config_json TEXT NOT NULL,
+            created_at  INTEGER NOT NULL,
+            updated_at  INTEGER NOT NULL
+        ) WITHOUT ROWID;
+        CREATE INDEX IF NOT EXISTS idx_saved_views_pinned_updated ON saved_views(pinned, updated_at DESC);
+
         INSERT OR IGNORE INTO dim_clients (id, source_ip, alias) VALUES (1, '127.0.0.1', '本机');
-        INSERT INTO meta_kv (key, value) VALUES ('schema_version', '2')
-        ON CONFLICT(key) DO UPDATE SET value = '2';
+        INSERT INTO meta_kv (key, value) VALUES ('schema_version', '3')
+        ON CONFLICT(key) DO UPDATE SET value = '3';
         ",
     )
     .map_err(|e| e.to_string())

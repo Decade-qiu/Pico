@@ -13,6 +13,16 @@ import {
 const [activePage, _setActivePage] = createSignal<NavPage>("overview");
 const [settingsTab, setSettingsTab] = createSignal<SettingsTab>("connection");
 const [windowVisible, setWindowVisible] = createSignal<boolean>(true);
+const [commandPaletteOpen, setCommandPaletteOpen] = createSignal<boolean>(false);
+const [exportPreviewOpen, setExportPreviewOpen] = createSignal<boolean>(false);
+
+export function openCommandPalette() {
+  setCommandPaletteOpen(true);
+}
+
+export function closeCommandPalette() {
+  setCommandPaletteOpen(false);
+}
 
 function setActivePage(next: NavPage) {
   const prev = activePage();
@@ -68,6 +78,9 @@ const [appSettings, setAppSettings] = createSignal<AppSettings>({
   delayTestTimeoutMs: 5000,
   hideUnavailableNodes: false,
   proxySortMode: "default",
+  privacyMode: false,
+  favoriteNodes: [],
+  recentProxySwitches: [],
 });
 
 export async function loadInitialSettings() {
@@ -80,15 +93,31 @@ export async function loadInitialSettings() {
   }
 }
 
-export async function updateAppSettingsPatch(patch: Partial<AppSettings>): Promise<AppSettings> {
-  const merged: AppSettings = { ...appSettings(), ...patch };
-  if (patch.language) {
-    setLocale(patch.language as Locale);
-  }
-  const saved = await saveSettings(merged);
-  setAppSettings(saved);
-  setLocale(saved.language === "en" ? "en" : "zh");
-  return saved;
+let settingsPatchQueue: Promise<unknown> = Promise.resolve();
+
+export function updateAppSettingsPatch(
+  patchOrUpdater:
+    | Partial<AppSettings>
+    | ((prev: AppSettings) => Partial<AppSettings>)
+): Promise<AppSettings> {
+  const run = async (): Promise<AppSettings> => {
+    const current = appSettings();
+    const patch =
+      typeof patchOrUpdater === "function"
+        ? patchOrUpdater(current)
+        : patchOrUpdater;
+    const merged: AppSettings = { ...current, ...patch };
+    if (patch.language) {
+      setLocale(patch.language as Locale);
+    }
+    const saved = await saveSettings(merged);
+    setAppSettings(saved);
+    setLocale(saved.language === "en" ? "en" : "zh");
+    return saved;
+  };
+  const next = settingsPatchQueue.then(run, run);
+  settingsPatchQueue = next.catch(() => {});
+  return next;
 }
 
 const [latestTick, setLatestTick] = createSignal<RealtimeWaveTick>({
@@ -109,9 +138,12 @@ const [latestTick, setLatestTick] = createSignal<RealtimeWaveTick>({
 export {
   activePage,
   appSettings,
+  commandPaletteOpen,
+  exportPreviewOpen,
   latestTick,
   setActivePage,
   setAppSettings,
+  setExportPreviewOpen,
   setLatestTick,
   setSettingsTab,
   setWindowVisible,

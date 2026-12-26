@@ -7,6 +7,7 @@ import type {
   ExplicitRange,
   HistoryDimensionFilter,
   NavPage,
+  ProtocolFilter,
   ProxyMode,
   RangeIntent,
   RollingPreset,
@@ -22,6 +23,8 @@ export interface FilterChip {
   mode?: "include" | "exclude";
   id?: number;
   value: string;
+  /** Cross-session stable key used by Saved Views (e.g. "appKey\0processName" for processes). */
+  stableKey?: string;
   label: string;
 }
 
@@ -41,6 +44,7 @@ export interface OverviewReturnContext {
     compareCustomStart: CompareCustomStart | null;
     showCompareOverlay: boolean;
     trafficScope: TrafficScope;
+    protocolFilter: ProtocolFilter;
     chips: FilterChip[];
   };
   onReturn?: () => void;
@@ -57,6 +61,7 @@ const [compareCustomStart, setCompareCustomStart] = createSignal<CompareCustomSt
 const [showCompareOverlay, setShowCompareOverlay] = createSignal<boolean>(false);
 
 const [trafficScope, setTrafficScope] = createSignal<TrafficScope>("proxy");
+const [protocolFilter, setProtocolFilter] = createSignal<ProtocolFilter>("all");
 const [domainMode, setDomainMode] = createSignal<DomainMode>("root");
 const [proxyMode, setProxyMode] = createSignal<ProxyMode>("exit");
 const [chartScale, setChartScale] = createSignal<ChartScaleMode>("log");
@@ -252,10 +257,11 @@ export function removeChip(chip: FilterChip) {
   );
 }
 
-/** Clears dimension chips (and explicit proxy+direct billing scope badge) WITHOUT clearing range or zoom. */
+/** Clears dimension chips, protocol filter, and explicit billing scope badge WITHOUT clearing range or zoom. */
 export function clearAllChips() {
   batch(() => {
     setChips([]);
+    setProtocolFilter("all");
     if (trafficScope() === "proxy_and_direct") {
       setTrafficScope("all");
     }
@@ -269,6 +275,7 @@ export function clearAllChips() {
 export function enterOverviewWithContext(opts: {
   intent: RangeIntent;
   trafficScope: TrafficScope;
+  protocolFilter?: ProtocolFilter;
   chips?: FilterChip[];
   compareMode?: CompareMode;
   sourcePage: NavPage;
@@ -282,6 +289,7 @@ export function enterOverviewWithContext(opts: {
     compareCustomStart: compareCustomStart(),
     showCompareOverlay: showCompareOverlay(),
     trafficScope: trafficScope(),
+    protocolFilter: protocolFilter(),
     chips: chips(),
   };
   batch(() => {
@@ -295,6 +303,7 @@ export function enterOverviewWithContext(opts: {
     setFrozenAnchorTs(null);
     setRangeIntent(opts.intent);
     setTrafficScope(opts.trafficScope);
+    if (opts.protocolFilter) setProtocolFilter(opts.protocolFilter);
     if (opts.chips) setChips(opts.chips);
     setCompareMode(opts.compareMode ?? "off");
     setShowCompareOverlay(false);
@@ -313,6 +322,7 @@ export function returnFromOverviewOrigin() {
     setCompareCustomStart(prev.compareCustomStart);
     setShowCompareOverlay(prev.showCompareOverlay);
     setTrafficScope(prev.trafficScope);
+    setProtocolFilter(prev.protocolFilter);
     setChips(prev.chips);
     setOverviewOrigin(null);
     setRefreshTick((n) => n + 1);
@@ -323,9 +333,11 @@ export function returnFromOverviewOrigin() {
 export const activeDimensionFilter = createMemo<HistoryDimensionFilter>(() => {
   const currentChips = chips();
   const scope = trafficScope();
+  const proto = protocolFilter();
   return {
     onlyProxy: scope === "proxy",
     trafficScope: scope,
+    protocol: proto === "all" ? undefined : proto,
     includeApps: currentChips
       .filter((c) => c.kind === "app" && (c.mode ?? "include") === "include" && c.id !== undefined)
       .map((c) => c.id!),
@@ -388,18 +400,23 @@ export {
   frozenAnchorTs,
   livePaused,
   overviewOrigin,
+  protocolFilter,
   proxyMode,
   rangeIntent,
   refreshTick,
   setChartScale,
+  setChips,
   setCompareCustomStart,
   setCompareMode,
   setDomainMode,
   setFrozenAnchorTs,
   setLivePaused,
+  setProtocolFilter,
   setProxyMode,
+  setRangeIntent,
   setShowCompareOverlay,
   setTrafficScope,
+  setZoomRange,
   showCompareOverlay,
   trafficScope,
   zoomRange,

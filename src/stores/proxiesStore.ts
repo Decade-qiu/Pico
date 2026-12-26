@@ -1,7 +1,10 @@
 import { createSignal } from "solid-js";
 import { t } from "../i18n";
 import {
+  closeSwitchConnections,
+  dismissSwitchCheck,
   getProxiesSnapshot,
+  inspectSwitchConnections,
   openClashClient,
   refreshProfileUserinfo,
   selectProxyNode,
@@ -9,7 +12,14 @@ import {
   testProxyDelay,
   updateProxyProvider,
 } from "../ipc/commands";
-import type { ProxiesSnapshotDto, ProxyNodeDto } from "../ipc/types";
+import type {
+  ProxiesSnapshotDto,
+  ProxyNodeDto,
+  SwitchCheckReportDto,
+  SwitchCheckSummaryDto,
+} from "../ipc/types";
+import { setAppSettings, updateAppSettingsPatch } from "./appStore";
+import { maskProxyGroup, maskSubscriptionName, privacyMode } from "./privacyStore";
 
 const COLLAPSE_STORAGE_KEY = "pico.proxyGroupCollapsed";
 
@@ -40,7 +50,7 @@ function saveCollapsed(map: Record<string, boolean>) {
 const [proxiesSnapshot, setProxiesSnapshot] = createSignal<ProxiesSnapshotDto | null>(null);
 const [loadingProxies, setLoadingProxies] = createSignal(false);
 const [proxiesError, setProxiesError] = createSignal<string | null>(null);
-const [proxySearch, setProxySearch] = createSignal("");
+const [proxySearch, _setProxySearch] = createSignal("");
 const [testingGroups, setTestingGroups] = createSignal<Record<string, boolean>>({});
 const [testingNodes, setTestingNodes] = createSignal<Record<string, boolean>>({});
 const [timedOutNodes, setTimedOutNodes] = createSignal<Record<string, boolean>>({});
@@ -50,19 +60,55 @@ const [refreshingProfileId, setRefreshingProfileId] = createSignal<string | null
 const [collapsedGroups, _setCollapsedGroups] = createSignal<Record<string, boolean>>(
   loadSavedCollapsed()
 );
+const [filterCollapsedGroups, setFilterCollapsedGroups] = createSignal<Record<string, boolean>>(
+  {}
+);
 const [showAllSubs, setShowAllSubs] = createSignal(false);
-const [proxyNotice, setProxyNotice] = createSignal<{ ok: boolean; msg: string } | null>(null);
+const [favoritesOnly, _setFavoritesOnly] = createSignal(false);
+const [proxyNotice, setProxyNotice] = createSignal<{ ok: boolean; msg: () => string } | null>(null);
+const [switchCheckSummary, setSwitchCheckSummary] = createSignal<SwitchCheckSummaryDto | null>(null);
+const [switchCheckReport, setSwitchCheckReport] = createSignal<SwitchCheckReportDto | null>(null);
+const [switchCheckOpen, setSwitchCheckOpen] = createSignal(false);
+const [switchCheckLoading, setSwitchCheckLoading] = createSignal(false);
 
 let noticeTimer: number | undefined;
 let snapshotReqSeq = 0;
+let switchInspectSeq = 0;
 
-export function flashProxyNotice(ok: boolean, msg: string) {
-  setProxyNotice({ ok, msg });
+function flashProxyError(error: unknown) {
+  flashProxyNotice(false, () => privacyMode() ? t("privacy.error") : String(error));
+}
+
+export function flashProxyNotice(ok: boolean, msg: string | (() => string)) {
+  setProxyNotice({ ok, msg: typeof msg === "string" ? () => msg : msg });
   if (noticeTimer) window.clearTimeout(noticeTimer);
   noticeTimer = window.setTimeout(() => setProxyNotice(null), 3200);
 }
 
+const isProxiesFiltered = () => proxySearch().trim().length > 0 || favoritesOnly();
+
+export function setProxySearch(next: string) {
+  const wasEmpty = proxySearch().trim().length === 0;
+  const isEmpty = next.trim().length === 0;
+  _setProxySearch(next);
+  if (wasEmpty !== isEmpty) {
+    setFilterCollapsedGroups({});
+  }
+}
+
+export function setFavoritesOnly(next: boolean) {
+  _setFavoritesOnly(next);
+  setFilterCollapsedGroups({});
+}
+
 export function isGroupExpanded(groupName: string, index: number, mode: string): boolean {
+  if (isProxiesFiltered()) {
+    const overrides = filterCollapsedGroups();
+    if (groupName in overrides) {
+      return !overrides[groupName];
+    }
+    return true;
+  }
   const saved = collapsedGroups();
   if (groupName in saved) {
     return !saved[groupName];
@@ -74,20 +120,36 @@ export function isGroupExpanded(groupName: string, index: number, mode: string):
 }
 
 export function toggleGroupCollapsed(groupName: string, currentlyExpanded: boolean) {
+  if (isProxiesFiltered()) {
+    setFilterCollapsedGroups((prev) => ({ ...prev, [groupName]: currentlyExpanded }));
+    return;
+  }
   const next = { ...collapsedGroups(), [groupName]: currentlyExpanded };
   _setCollapsedGroups(next);
   saveCollapsed(next);
 }
 
 export function setGroupExpanded(groupName: string, expanded: boolean) {
+  if (isProxiesFiltered()) {
+    setFilterCollapsedGroups((prev) => ({ ...prev, [groupName]: !expanded }));
+  }
   const next = { ...collapsedGroups(), [groupName]: !expanded };
   _setCollapsedGroups(next);
   saveCollapsed(next);
 }
 
-export function setAllGroupsExpanded(expanded: boolean) {
+export function setAllGroupsExpanded(expanded: boolean, groupNames?: string[]) {
   const snap = proxiesSnapshot();
   if (!snap) return;
+  if (isProxiesFiltered()) {
+    const targets = groupNames ?? snap.groups.map((g) => g.name);
+    const next: Record<string, boolean> = { ...filterCollapsedGroups() };
+    for (const name of targets) {
+      next[name] = !expanded;
+    }
+    setFilterCollapsedGroups(next);
+    return;
+  }
   const next: Record<string, boolean> = {};
   for (const g of snap.groups) {
     next[g.name] = !expanded;
@@ -143,16 +205,122 @@ export async function handleSelectProxyNode(groupName: string, nodeName: string)
 
   patchNow(nodeName);
   try {
-    await selectProxyNode(groupName, nodeName);
+    const summary = await selectProxyNode(groupName, nodeName, prevNow);
+    const nowSec = Math.floor(Date.now() / 1000);
+    // Keep frontend settings mirror in sync with persisted recent_proxy_switches immediately
+    setAppSettings((prev) => {
+      const nextRecent = [
+        { group: groupName, node: nodeName, switchedAt: nowSec },
+        ...prev.recentProxySwitches.filter(
+          (e) => !(e.group === groupName && e.node === nodeName)
+        ),
+      ].slice(0, 12);
+      return { ...prev, recentProxySwitches: nextRecent };
+    });
+
+    switchInspectSeq++;
+    setSwitchCheckLoading(false);
+    if (summary) {
+      setSwitchCheckSummary(summary);
+      setSwitchCheckReport(null);
+      // Immediately inspect once so the user gets live stale-connection count without auto-closing anything
+      void handleInspectSwitchConnections();
+    } else {
+      setSwitchCheckSummary(null);
+      setSwitchCheckReport(null);
+      setSwitchCheckOpen(false);
+    }
   } catch (e) {
     patchNow(prevNow);
-    flashProxyNotice(false, String(e));
+    flashProxyError(e);
   } finally {
     setSwitchingGroups((prev) => {
       const next = { ...prev };
       delete next[groupName];
       return next;
     });
+  }
+}
+
+export async function handleInspectSwitchConnections() {
+  const seq = ++switchInspectSeq;
+  setSwitchCheckLoading(true);
+  try {
+    const report = await inspectSwitchConnections();
+    if (seq !== switchInspectSeq) return;
+    setSwitchCheckReport(report);
+    if (report.summary) {
+      setSwitchCheckSummary(report.summary);
+    } else if (report.status === "none") {
+      setSwitchCheckSummary(null);
+      setSwitchCheckOpen(false);
+    }
+  } catch (e) {
+    if (seq !== switchInspectSeq) return;
+    flashProxyError(e);
+  } finally {
+    if (seq === switchInspectSeq) {
+      setSwitchCheckLoading(false);
+    }
+  }
+}
+
+export async function handleCloseSwitchConnections(
+  check: SwitchCheckSummaryDto,
+  ids: string[]
+): Promise<number> {
+  if (ids.length === 0 || check.id !== switchCheckSummary()?.id) return 0;
+  if (Date.now() >= check.expiresAt * 1000) {
+    await handleInspectSwitchConnections();
+    return 0;
+  }
+  try {
+    const closed = await closeSwitchConnections({ checkId: check.id, ids });
+    const grp = check.group;
+    flashProxyNotice(
+      true,
+      () => t("proxies.switchCheck.closedNotice")
+        .replace("{n}", String(closed))
+        .replace("{group}", grp ? maskProxyGroup(grp) : "")
+    );
+    await handleInspectSwitchConnections();
+    return closed;
+  } catch (e) {
+    if (String(e) === "switch_check_invalid") {
+      flashProxyNotice(false, t("proxies.switchCheck.invalid"));
+      await handleInspectSwitchConnections();
+    } else {
+      flashProxyError(e);
+    }
+    return 0;
+  }
+}
+
+export async function handleDismissSwitchCheck() {
+  switchInspectSeq++;
+  setSwitchCheckSummary(null);
+  setSwitchCheckReport(null);
+  setSwitchCheckOpen(false);
+  setSwitchCheckLoading(false);
+  try {
+    await dismissSwitchCheck();
+  } catch {
+    // ignore
+  }
+}
+
+export async function handleToggleFavoriteNode(nodeName: string) {
+  try {
+    await updateAppSettingsPatch((prev) => {
+      const cur = prev.favoriteNodes;
+      const exists = cur.includes(nodeName);
+      const next = exists
+        ? cur.filter((n) => n !== nodeName)
+        : [nodeName, ...cur].slice(0, 200);
+      return { favoriteNodes: next };
+    });
+  } catch (e) {
+    flashProxyError(e);
   }
 }
 
@@ -185,7 +353,7 @@ export async function handleTestSingleNode(nodeName: string) {
       return { ...prev, groups: nextGroups, nodes: nextNodes };
     });
   } catch (e) {
-    flashProxyNotice(false, String(e));
+    flashProxyError(e);
   } finally {
     setTestingNodes((prev) => {
       const next = { ...prev };
@@ -265,7 +433,7 @@ export async function handleTestGroupDelay(groupName: string) {
       return { ...prev, groups: nextGroups, nodes: nextNodes };
     });
   } catch (e) {
-    flashProxyNotice(false, String(e));
+    flashProxyError(e);
   } finally {
     setTestingGroups((prev) => {
       const next = { ...prev };
@@ -284,9 +452,12 @@ export async function handleUpdateProvider(name: string) {
     setLoadingProxies(false);
     setProxiesError(null);
     setProxiesSnapshot(fresh);
-    flashProxyNotice(true, `${name} · ${t("proxies.sub.updateDone")}`);
+    flashProxyNotice(
+      true,
+      () => `${maskSubscriptionName(name)} · ${t("proxies.sub.updateDone")}`
+    );
   } catch (e) {
-    flashProxyNotice(false, String(e));
+    flashProxyError(e);
   } finally {
     setUpdatingProviderId(null);
   }
@@ -312,7 +483,7 @@ export async function handleRefreshProfileQuota(profileId: string) {
     });
     flashProxyNotice(true, t("proxies.sub.quotaUpdated"));
   } catch (e) {
-    flashProxyNotice(false, String(e));
+    flashProxyError(e);
   } finally {
     setRefreshingProfileId(null);
   }
@@ -322,20 +493,25 @@ export async function handleOpenClashClient(clientName: string) {
   try {
     await openClashClient(clientName);
   } catch (e) {
-    flashProxyNotice(false, String(e));
+    flashProxyError(e);
   }
 }
 
 export {
+  favoritesOnly,
   loadingProxies,
   proxiesError,
   proxiesSnapshot,
   proxyNotice,
   proxySearch,
   refreshingProfileId,
-  setProxySearch,
   setShowAllSubs,
+  setSwitchCheckOpen,
   showAllSubs,
+  switchCheckLoading,
+  switchCheckOpen,
+  switchCheckReport,
+  switchCheckSummary,
   switchingGroups,
   testingGroups,
   testingNodes,

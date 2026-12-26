@@ -308,9 +308,9 @@ pub fn refresh_tray_presentation(app: &AppHandle, state: &Arc<AppState>) {
     };
     let current_mode = display_mode_label(&state.backend_mode.read());
     let is_paused = state.paused.load(Ordering::Relaxed);
-    let (show_speed, is_en) = {
+    let (show_speed, is_en, privacy_mode) = {
         let cfg = state.settings.read();
-        (cfg.show_tray_speed, cfg.language == "en")
+        (cfg.show_tray_speed, cfg.language == "en", cfg.privacy_mode)
     };
 
     let status_text = if is_paused {
@@ -357,7 +357,19 @@ pub fn refresh_tray_presentation(app: &AppHandle, state: &Arc<AppState>) {
     } else {
         let parts: Vec<String> = top_apps
             .iter()
-            .map(|(name, rate)| format!("{name} ({}/s)", fmt_bytes_compact(*rate)))
+            .enumerate()
+            .map(|(idx, (name, rate))| {
+                let display = if privacy_mode {
+                    if is_en {
+                        format!("App {:02}", idx + 1)
+                    } else {
+                        format!("应用 {:02}", idx + 1)
+                    }
+                } else {
+                    name.clone()
+                };
+                format!("{display} ({}/s)", fmt_bytes_compact(*rate))
+            })
             .collect();
         format!(
             "{}: {}",

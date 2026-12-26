@@ -16,7 +16,6 @@ import {
   getSettings,
   getStorageStats,
   openDataDir,
-  saveSettings,
   testControllerConnection,
 } from "../ipc/commands";
 import type {
@@ -33,6 +32,7 @@ import {
   settingsTab,
   updateAppSettingsPatch,
 } from "../stores/appStore";
+import { maskUrl, privacyMode } from "../stores/privacyStore";
 import { formatBytes } from "../utils/format";
 
 const REFRESH_OPTIONS = [1, 3, 5, 15, 0] as const;
@@ -137,14 +137,12 @@ export function SettingsPage() {
   const handleSaveConnection = async () => {
     setSaveError(null);
     try {
-      const updated = await saveSettings({
-        ...appSettings(),
+      const updated = await updateAppSettingsPatch({
         controllerUrl: form().controllerUrl,
         socketPath: form().socketPath,
         secret: form().secret,
       });
       setForm(updated);
-      setAppSettings(updated);
       flashToast(t("settings.saved"));
     } catch (e) {
       setSaveError(String(e));
@@ -167,13 +165,11 @@ export function SettingsPage() {
   const handleSaveRetention = async () => {
     setSaveError(null);
     try {
-      const updated = await saveSettings({
-        ...appSettings(),
+      const updated = await updateAppSettingsPatch({
         retentionMinuteDays: form().retentionMinuteDays,
         retentionHourDays: form().retentionHourDays,
       });
       setForm(updated);
-      setAppSettings(updated);
       flashToast(t("settings.saved"));
     } catch (e) {
       setSaveError(String(e));
@@ -372,7 +368,10 @@ export function SettingsPage() {
                                 class="text-[11px] font-mono truncate mt-0.5"
                                 style={{ color: "var(--label-secondary)" }}
                               >
-                                {item.controllerUrl || item.socketPath} · {item.source}
+                                {privacyMode()
+                                  ? maskUrl(item.controllerUrl || item.socketPath || "")
+                                  : item.controllerUrl || item.socketPath}{" "}
+                                · {item.source}
                               </div>
                             </div>
                             <button
@@ -409,8 +408,14 @@ export function SettingsPage() {
                     <div class="flex items-center gap-2 shrink-0 w-72">
                       <input
                         type="text"
-                        value={form().controllerUrl}
+                        value={
+                          privacyMode()
+                            ? maskUrl(form().controllerUrl)
+                            : form().controllerUrl
+                        }
+                        readOnly={privacyMode()}
                         onInput={(e) => {
+                          if (privacyMode()) return;
                           setTestResult(null);
                           setForm({ ...form(), controllerUrl: e.currentTarget.value });
                         }}
@@ -445,7 +450,7 @@ export function SettingsPage() {
                     </div>
                     <div class="flex items-center gap-2 shrink-0 w-72">
                       <input
-                        type={showSecret() ? "text" : "password"}
+                        type={showSecret() && !privacyMode() ? "text" : "password"}
                         value={form().secret}
                         onInput={(e) => {
                           setTestResult(null);
@@ -456,16 +461,17 @@ export function SettingsPage() {
                       />
                       <button
                         type="button"
+                        disabled={privacyMode()}
                         onClick={() => setShowSecret(!showSecret())}
                         title={
                           showSecret()
                             ? t("settings.hideSecret")
                             : t("settings.showSecret")
                         }
-                        class="macos-icon-btn !w-8 !h-8 shrink-0"
+                        class="macos-icon-btn !w-8 !h-8 shrink-0 disabled:opacity-40"
                         style={{ background: "var(--surface-control)" }}
                       >
-                        <Show when={showSecret()} fallback={<EyeIcon />}>
+                        <Show when={showSecret() && !privacyMode()} fallback={<EyeIcon />}>
                           <EyeOffIcon />
                         </Show>
                       </button>
@@ -484,7 +490,7 @@ export function SettingsPage() {
                           color: res().ok ? "var(--status-ok)" : "var(--status-danger)",
                         }}
                       >
-                        {res().msg}
+                        {privacyMode() && !res().ok ? t("settings.testFail") : res().msg}
                       </div>
                     )}
                   </Show>
@@ -496,7 +502,7 @@ export function SettingsPage() {
                       class="text-xs font-medium"
                       style={{ color: "var(--status-danger)" }}
                     >
-                      {saveError()}
+                      {privacyMode() ? t("privacy.error") : saveError()}
                     </span>
                   </Show>
                   <Show when={savedToast()}>
@@ -644,6 +650,34 @@ export function SettingsPage() {
                       <span class="macos-switch-thumb" />
                     </button>
                   </div>
+
+                  {/* Screenshot Privacy Mode */}
+                  <div class="macos-settings-row">
+                    <div class="min-w-0">
+                      <div class="font-medium text-[13px]">
+                        {t("settings.privacyMode")}
+                      </div>
+                      <div
+                        class="mt-0.5 text-[11.5px]"
+                        style={{ color: "var(--label-secondary)" }}
+                      >
+                        {t("settings.privacyModeDesc")}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={privacyMode()}
+                      onClick={() =>
+                        void handleImmediatePatch({
+                          privacyMode: !privacyMode(),
+                        })
+                      }
+                      class="macos-switch"
+                    >
+                      <span class="macos-switch-thumb" />
+                    </button>
+                  </div>
                 </div>
 
                 <p
@@ -681,12 +715,13 @@ export function SettingsPage() {
                       <div class="flex items-center gap-2">
                         <input
                           type="text"
-                          value={form().delayTestUrl}
+                          value={maskUrl(form().delayTestUrl)}
+                          readOnly={privacyMode()}
                           onInput={(e) =>
                             setForm({ ...form(), delayTestUrl: e.currentTarget.value })
                           }
                           onKeyDown={(e) => {
-                            if (e.key === "Enter") {
+                            if (!privacyMode() && e.key === "Enter") {
                               void handleSaveDelayUrl();
                             }
                           }}
@@ -695,6 +730,7 @@ export function SettingsPage() {
                         />
                         <button
                           type="button"
+                          disabled={privacyMode()}
                           onClick={() => void handleSaveDelayUrl()}
                           class="px-2.5 py-1.5 rounded-lg font-medium cursor-pointer shrink-0 transition-colors"
                           style={{
@@ -710,6 +746,7 @@ export function SettingsPage() {
                           {(preset) => (
                             <button
                               type="button"
+                              disabled={privacyMode()}
                               onClick={() =>
                                 void handleImmediatePatch({ delayTestUrl: preset.url })
                               }
@@ -772,7 +809,7 @@ export function SettingsPage() {
                         class="text-xs font-medium"
                         style={{ color: "var(--status-danger)" }}
                       >
-                        {saveError()}
+                        {privacyMode() ? t("privacy.error") : saveError()}
                       </span>
                     </Show>
                     <Show when={savedToast()}>

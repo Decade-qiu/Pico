@@ -3,6 +3,14 @@ import { createMemo, createSignal, For, Show } from "solid-js";
 import { t } from "../../i18n";
 import type { LiveConnItem } from "../../ipc/types";
 import {
+  maskAppName,
+  maskDomain,
+  maskProcessName,
+  maskProxyChain,
+  maskProxyNode,
+  maskRule,
+} from "../../stores/privacyStore";
+import {
   formatBytes,
   formatCompactBytes,
   formatDuration,
@@ -109,8 +117,11 @@ export function VirtualConnTable(props: VirtualConnTableProps) {
                               size={22}
                             />
                             <div class="min-w-0">
-                              <div class="font-medium truncate leading-tight">
-                                {conn().appName}
+                              <div
+                                class="font-medium truncate leading-tight"
+                                title={maskAppName(conn().appName)}
+                              >
+                                {maskAppName(conn().appName)}
                               </div>
                               <div
                                 class="text-[10px] truncate mt-0.5"
@@ -124,15 +135,18 @@ export function VirtualConnTable(props: VirtualConnTableProps) {
                                       conn().appName.toLowerCase()
                                   }
                                 >
-                                  <span> · {conn().rawProcess}</span>
+                                  <span> · {maskProcessName(conn().rawProcess)}</span>
                                 </Show>
                               </div>
                             </div>
                           </div>
 
                           <div class="col-span-4 min-w-0">
-                            <div class="truncate font-mono text-[11.5px] leading-tight">
-                              {conn().target}
+                            <div
+                              class="truncate font-mono text-[11.5px] leading-tight"
+                              title={maskDomain(conn().target)}
+                            >
+                              {maskDomain(conn().target)}
                             </div>
                             <div
                               class="text-[10px] truncate mt-0.5"
@@ -140,12 +154,12 @@ export function VirtualConnTable(props: VirtualConnTableProps) {
                               title={
                                 conn().rule.toUpperCase() === "MATCH"
                                   ? t("overview.matchTooltip")
-                                  : conn().rule
+                                  : maskRule(conn().rule)
                               }
                             >
                               {conn().rule.toUpperCase() === "MATCH"
                                 ? `Match (${t("overview.matchFallback")})`
-                                : conn().rule}
+                                : maskRule(conn().rule)}
                             </div>
                           </div>
 
@@ -160,9 +174,9 @@ export function VirtualConnTable(props: VirtualConnTableProps) {
                                   ? "var(--accent)"
                                   : "var(--label-secondary)",
                               }}
-                              title={conn().chain}
+                              title={maskProxyChain(conn().chain)}
                             >
-                              {conn().exitNode}
+                              {maskProxyNode(conn().exitNode)}
                             </span>
                           </div>
 
@@ -246,28 +260,28 @@ export function VirtualConnTable(props: VirtualConnTableProps) {
                 <span style={{ color: "var(--label-tertiary)" }}>
                   {t("conn.detail.chain")}:{" "}
                 </span>
-                <span class="font-medium font-mono">{conn().chain}</span>
+                <span class="font-medium font-mono">{maskProxyChain(conn().chain)}</span>
               </span>
               <Show when={conn().rawProcess}>
                 <span class="truncate">
                   <span style={{ color: "var(--label-tertiary)" }}>
                     {t("conn.detail.process")}:{" "}
                   </span>
-                  <span class="font-mono">{conn().rawProcess}</span>
+                  <span class="font-mono">{maskProcessName(conn().rawProcess)}</span>
                 </span>
               </Show>
               <span class="truncate">
                 <span style={{ color: "var(--label-tertiary)" }}>
                   {t("conn.detail.rule")}:{" "}
                 </span>
-                <span class="font-mono">{conn().rule}</span>
+                <span class="font-mono">{maskRule(conn().rule)}</span>
               </span>
             </div>
 
             <div class="flex items-center gap-1.5 shrink-0">
               <button
                 type="button"
-                onClick={() => void navigator.clipboard?.writeText(conn().target)}
+                onClick={() => void navigator.clipboard?.writeText(maskDomain(conn().target))}
                 title={t("ctx.copy")}
                 class="macos-icon-btn !w-6 !h-6"
               >

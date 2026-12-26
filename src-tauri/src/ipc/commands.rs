@@ -1,5 +1,5 @@
 use crate::collector::second_ring::is_live_preset;
-use crate::config::{default_delay_test_url, persist_settings, AppSettings};
+use crate::config::{default_delay_test_url, persist_settings, AppSettings, RecentProxySwitch};
 use crate::db::history::{
     history_dimension_page_from_ring, history_overview_from_ring, inspect_bucket_from_ring,
     inspect_bucket_from_sqlite, query_history_dimension_page_with_plan,
@@ -10,6 +10,13 @@ use crate::db::history::{
 use crate::db::query::{
     query_app_processes, query_domain_children, query_overview_snapshot, query_storage_stats,
     OverviewSnapshot, RankItem, StorageStats, TrafficFilter,
+};
+use crate::db::saved_views::{
+    delete_saved_view as db_delete_saved_view, list_saved_views as db_list_saved_views,
+    quick_search_entities as db_quick_search_entities,
+    resolve_saved_view_chips as db_resolve_saved_view_chips,
+    upsert_saved_view as db_upsert_saved_view, QuickSearchItemDto, ResolvedSavedViewChipsDto,
+    SavedFilterChip, SavedViewDto, MAX_QUICK_SEARCH_LIMIT,
 };
 use crate::db::time_range::{resolve_time_plan, validate_custom_local_range, LocalTimeValidation};
 use crate::db::{open_reader_connection, open_writer_connection};
@@ -23,7 +30,10 @@ use crate::mihomo::models::{
     ProxiesSnapshotDto, ProxyNodeDto, RawProvidersResp, RawProxiesResp, SubscriptionCardDto,
     SubscriptionInfoDto,
 };
-use crate::state::{AppState, LiveProfileQuota};
+use crate::state::{
+    build_proxy_switch_check, classify_switch_connections, AppState, LiveProfileQuota,
+    SwitchCheckReportDto, SwitchCheckSummaryDto,
+};
 use chrono::DateTime;
 use std::collections::HashMap;
 use std::fs;
@@ -552,13 +562,25 @@ pub fn save_settings(
         "delay_asc" | "name_asc" => settings.proxy_sort_mode,
         _ => "default".to_string(),
     };
-
-    persist_settings(&state.app_data_dir, &settings)?;
+    let mut seen_favs = std::collections::HashSet::new();
+    settings.favorite_nodes.retain(|n| {
+        let trimmed = n.trim();
+        !trimmed.is_empty() && seen_favs.insert(trimmed.to_string())
+    });
+    settings.favorite_nodes.truncate(200);
+    // `recent_proxy_switches` is backend-owned (recorded by `select_proxy_node`), so preserve
+    // the authoritative server copy to avoid overwriting freshly recorded switches with a stale
+    // frontend snapshot during concurrent `save_settings` calls.
     {
         let mut guard = state.settings.write();
+        settings.recent_proxy_switches = guard.recent_proxy_switches.clone();
+        persist_settings(&state.app_data_dir, &settings)?;
+        if guard.controller_url != settings.controller_url || guard.secret != settings.secret {
+            state.invalidate_switch_check_on_reconnect();
+        }
         *guard = settings.clone();
+        let _ = state.settings_tx.send(settings.clone());
     }
-    let _ = state.settings_tx.send(settings.clone());
 
     // Never mutate OS login items / LaunchAgents from debug or isolated dev instances,
     // otherwise `target/debug/pico` creates a duplicate login item alongside `/Applications/Pico.app`.
@@ -829,15 +851,238 @@ pub async fn select_proxy_node(
     state: State<'_, Arc<AppState>>,
     group: String,
     node: String,
-) -> Result<(), String> {
+    from_node: Option<String>,
+) -> Result<Option<SwitchCheckSummaryDto>, String> {
     let (url, secret) = {
         let cfg = state.settings.read();
         (cfg.controller_url.clone(), cfg.secret.clone())
     };
+
+    // Take an on-demand in-memory snapshot right before the switch confirmation so idle
+    // frames carry zero snapshot overhead.
+    let ws_epoch_before = state.ws_session_epoch.load(Ordering::Acquire);
+    let pre_snapshot = state
+        .request_live_conns_snapshot(Duration::from_millis(500))
+        .await;
+
     state
         .rest_client
         .select_proxy(&url, &secret, &group, &node)
+        .await?;
+
+    let switched_at = chrono::Utc::now().timestamp();
+
+    // Record recent switch in settings (bounded to 12 deduplicated entries)
+    let mut cfg = state.settings.write();
+    if cfg.controller_url != url || cfg.secret != secret {
+        return Ok(None);
+    }
+    cfg.recent_proxy_switches
+        .retain(|entry| !(entry.group == group && entry.node == node));
+    cfg.recent_proxy_switches.insert(
+        0,
+        RecentProxySwitch {
+            group: group.clone(),
+            node: node.clone(),
+            switched_at,
+        },
+    );
+    cfg.recent_proxy_switches.truncate(12);
+    if let Err(err) = persist_settings(&state.app_data_dir, &cfg) {
+        // The controller has already switched. Keep the in-memory record.
+        eprintln!("[pico] could not persist recent proxy switch: {err}");
+    }
+    let mut current = state.switch_check.write();
+    let ws_epoch_after = state.ws_session_epoch.load(Ordering::Acquire);
+    if ws_epoch_after == ws_epoch_before {
+        if let Some(snapshot) = pre_snapshot {
+            let check_id = state.next_switch_check_id.fetch_add(1, Ordering::Relaxed);
+            let check = build_proxy_switch_check(
+                check_id,
+                group,
+                from_node,
+                node,
+                switched_at,
+                ws_epoch_after,
+                snapshot,
+            );
+            let summary = check.summary();
+            *current = Some(check);
+            return Ok(Some(summary));
+        }
+    }
+
+    current.take();
+    Ok(None)
+}
+
+#[tauri::command]
+pub async fn close_switch_connections(
+    state: State<'_, Arc<AppState>>,
+    check_id: u64,
+    ids: Vec<String>,
+) -> Result<u32, String> {
+    let live = state
+        .request_live_conns_snapshot(Duration::from_millis(500))
         .await
+        .ok_or("switch_check_invalid")?;
+    let (url, secret) = {
+        let cfg = state.settings.read();
+        let current = state.switch_check.read();
+        let check = current.as_ref().ok_or("switch_check_invalid")?;
+        check.validate_close(
+            check_id,
+            state.ws_session_epoch.load(Ordering::Acquire),
+            chrono::Utc::now().timestamp(),
+            live,
+            &ids,
+        )?;
+        (cfg.controller_url.clone(), cfg.secret.clone())
+    };
+    state
+        .rest_client
+        .close_connections(&url, &secret, Some(ids))
+        .await
+}
+
+#[tauri::command]
+pub async fn inspect_switch_connections(
+    state: State<'_, Arc<AppState>>,
+) -> Result<SwitchCheckReportDto, String> {
+    let now_ts = chrono::Utc::now().timestamp();
+    let check_opt = state.switch_check.read().clone();
+    let Some(check) = check_opt else {
+        return Ok(SwitchCheckReportDto {
+            status: "none".to_string(),
+            summary: None,
+            stale_connections: Vec::new(),
+            new_connections: Vec::new(),
+            stale_total_count: 0,
+            new_total_count: 0,
+            truncated: false,
+            checked_at: now_ts,
+        });
+    };
+
+    let invalid_report = |status: &str| {
+        let mut current = state.switch_check.write();
+        if current.as_ref().is_some_and(|c| c.id == check.id) {
+            current.take();
+        }
+        SwitchCheckReportDto {
+            status: status.to_string(),
+            summary: Some(check.summary()),
+            stale_connections: Vec::new(),
+            new_connections: Vec::new(),
+            stale_total_count: 0,
+            new_total_count: 0,
+            truncated: check.truncated,
+            checked_at: chrono::Utc::now().timestamp(),
+        }
+    };
+    if state.ws_session_epoch.load(Ordering::Acquire) != check.ws_epoch {
+        return Ok(invalid_report("reconnected"));
+    }
+    if now_ts >= check.expires_at {
+        return Ok(invalid_report("expired"));
+    }
+    let Some(live_conns) = state
+        .request_live_conns_snapshot(Duration::from_millis(500))
+        .await
+    else {
+        return Ok(invalid_report("reconnected"));
+    };
+
+    // Neither a reconnect nor a newer switch may reuse this pending inspection.
+    let checked_at = chrono::Utc::now().timestamp();
+    if state.ws_session_epoch.load(Ordering::Acquire) != check.ws_epoch {
+        return Ok(invalid_report("reconnected"));
+    }
+    if checked_at >= check.expires_at {
+        return Ok(invalid_report("expired"));
+    }
+    if state.switch_check.read().as_ref().map(|c| c.id) != Some(check.id) {
+        return Err("switch_check_invalid".into());
+    }
+    Ok(classify_switch_connections(&check, live_conns, checked_at))
+}
+
+#[tauri::command]
+pub fn dismiss_switch_check(state: State<'_, Arc<AppState>>) {
+    state.switch_check.write().take();
+}
+
+#[tauri::command]
+pub async fn list_saved_views(
+    state: State<'_, Arc<AppState>>,
+) -> Result<Vec<SavedViewDto>, String> {
+    let db_path = state.db_path.clone();
+    tokio::task::spawn_blocking(move || {
+        let conn = open_reader_connection(&db_path)?;
+        db_list_saved_views(&conn)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn save_saved_view(
+    state: State<'_, Arc<AppState>>,
+    view: SavedViewDto,
+) -> Result<SavedViewDto, String> {
+    let db_path = state.db_path.clone();
+    let now_ts = chrono::Utc::now().timestamp();
+    tokio::task::spawn_blocking(move || {
+        let conn = open_writer_connection(&db_path)?;
+        db_upsert_saved_view(&conn, view, now_ts)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn delete_saved_view(
+    state: State<'_, Arc<AppState>>,
+    id: String,
+) -> Result<bool, String> {
+    let db_path = state.db_path.clone();
+    tokio::task::spawn_blocking(move || {
+        let conn = open_writer_connection(&db_path)?;
+        db_delete_saved_view(&conn, &id)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn resolve_saved_view_chips(
+    state: State<'_, Arc<AppState>>,
+    chips: Vec<SavedFilterChip>,
+) -> Result<ResolvedSavedViewChipsDto, String> {
+    let db_path = state.db_path.clone();
+    tokio::task::spawn_blocking(move || {
+        let conn = open_reader_connection(&db_path)?;
+        db_resolve_saved_view_chips(&conn, &chips)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn quick_search_entities(
+    state: State<'_, Arc<AppState>>,
+    query: String,
+    kind_filter: Option<String>,
+    limit: Option<u32>,
+) -> Result<Vec<QuickSearchItemDto>, String> {
+    let db_path = state.db_path.clone();
+    let cap = limit.unwrap_or(MAX_QUICK_SEARCH_LIMIT);
+    tokio::task::spawn_blocking(move || {
+        let conn = open_reader_connection(&db_path)?;
+        db_quick_search_entities(&conn, &query, kind_filter.as_deref(), cap)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]

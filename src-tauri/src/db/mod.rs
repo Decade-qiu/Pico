@@ -4,6 +4,7 @@ pub mod history;
 pub mod migrations;
 pub mod query;
 pub mod rollup;
+pub mod saved_views;
 pub mod time_range;
 pub mod writer;
 

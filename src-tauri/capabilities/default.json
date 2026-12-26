@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Pico main window with live traffic charts and analytics drill-downs",
+  "description": "Pico main window with live traffic charts, analytics drill-downs and switch connection checks",
   "windows": ["main"],
   "permissions": [
     "core:default",
@@ -9,6 +9,7 @@
     "core:window:allow-show",
     "core:window:allow-hide",
     "core:window:allow-set-focus",
+    "core:window:allow-set-title",
     "core:window:allow-close",
     "autostart:default"
   ]

@@ -5,6 +5,7 @@ use crate::collector::normalizer::{
     classify_proxy_chains, encode_protocol, extract_target_and_root, normalize_rule,
 };
 use crate::collector::second_ring::{SecondDelta, SecondMeta};
+use crate::config::AppSettings;
 use crate::db::coverage::CoverageRecorder;
 use crate::db::dict_cache::{DictCache, LazyDictTx};
 use crate::db::rollup::{local_day_bounds, run_periodic_rollup_and_gc};
@@ -26,6 +27,10 @@ use tokio::sync::{mpsc, oneshot};
 use tokio_tungstenite::connect_async;
 
 const BACKGROUND_FLUSH_INTERVAL_SEC: i64 = 30;
+
+fn connection_settings_changed(prev: &AppSettings, next: &AppSettings) -> bool {
+    prev.controller_url != next.controller_url || prev.secret != next.secret
+}
 
 struct TrackedConn {
     dims: ResolvedDims,
@@ -402,6 +407,14 @@ pub fn spawn_collector_loop(app_handle: AppHandle, state: Arc<AppState>) {
                 return;
             }
         };
+        let mut conn_snapshot_req_rx = match state.conn_snapshot_req_rx.lock().take() {
+            Some(rx) => rx,
+            None => {
+                eprintln!("[pico] collector conn snapshot channel already taken");
+                let _ = state.flush_done_tx.send(true);
+                return;
+            }
+        };
         let mut db_conn = match crate::db::open_writer_connection(&state.db_path) {
             Ok(conn) => conn,
             Err(e) => {
@@ -458,7 +471,7 @@ pub fn spawn_collector_loop(app_handle: AppHandle, state: Arc<AppState>) {
                 return;
             }
 
-            let cfg = settings_rx.borrow().clone();
+            let cfg = settings_rx.borrow_and_update().clone();
             let now_ts = chrono::Utc::now().timestamp();
 
             if now_ts - last_rollup_ts >= 1800 {
@@ -522,6 +535,9 @@ pub fn spawn_collector_loop(app_handle: AppHandle, state: Arc<AppState>) {
                     loop {
                         tokio::select! {
                             _ = &mut sleep => break,
+                            Some(reply_tx) = conn_snapshot_req_rx.recv() => {
+                                drop(reply_tx);
+                            }
                             Some(first_req) = flush_req_rx.recv() => {
                                 handle_flush_requests(
                                     first_req,
@@ -534,7 +550,12 @@ pub fn spawn_collector_loop(app_handle: AppHandle, state: Arc<AppState>) {
                                     &mut last_flush_ts,
                                 );
                             }
-                            _ = settings_rx.changed() => break,
+                            _ = settings_rx.changed() => {
+                                let next_cfg = settings_rx.borrow_and_update().clone();
+                                if connection_settings_changed(&cfg, &next_cfg) {
+                                    break;
+                                }
+                            }
                             _ = shutdown_rx.changed() => {
                                 if *shutdown_rx.borrow() {
                                     let now = chrono::Utc::now().timestamp();
@@ -584,6 +605,9 @@ pub fn spawn_collector_loop(app_handle: AppHandle, state: Arc<AppState>) {
                     loop {
                         tokio::select! {
                             _ = &mut sleep => break,
+                            Some(reply_tx) = conn_snapshot_req_rx.recv() => {
+                                drop(reply_tx);
+                            }
                             Some(first_req) = flush_req_rx.recv() => {
                                 handle_flush_requests(
                                     first_req,
@@ -597,9 +621,12 @@ pub fn spawn_collector_loop(app_handle: AppHandle, state: Arc<AppState>) {
                                 );
                             }
                             _ = settings_rx.changed() => {
-                                backoff_ms = 500;
-                                last_ws_err_logged = false;
-                                break;
+                                let next_cfg = settings_rx.borrow_and_update().clone();
+                                if connection_settings_changed(&cfg, &next_cfg) {
+                                    backoff_ms = 500;
+                                    last_ws_err_logged = false;
+                                    break;
+                                }
                             }
                             _ = shutdown_rx.changed() => {
                                 if *shutdown_rx.borrow() {
@@ -621,6 +648,7 @@ pub fn spawn_collector_loop(app_handle: AppHandle, state: Arc<AppState>) {
             };
 
             let connect_ts = chrono::Utc::now().timestamp();
+            state.invalidate_switch_check_on_reconnect();
             let session_id = match start_sampling_session(&db_conn, connect_ts, &cfg.controller_url)
             {
                 Ok(id) => Some(id),
@@ -661,7 +689,12 @@ pub fn spawn_collector_loop(app_handle: AppHandle, state: Arc<AppState>) {
                         }
                     }
                     _ = settings_rx.changed() => {
+                        let next_cfg = settings_rx.borrow_and_update().clone();
+                        if !connection_settings_changed(&cfg, &next_cfg) {
+                            continue;
+                        }
                         let now = chrono::Utc::now().timestamp();
+                        state.invalidate_switch_check_on_reconnect();
                         coverage.on_disconnected(now, "settings_changed");
                         sync_live_coverage(&state, &coverage);
                         match flush_on_state_transition(&mut accumulator, &mut coverage, &mut db_conn, session_id, now, &state) {
@@ -687,6 +720,10 @@ pub fn spawn_collector_loop(app_handle: AppHandle, state: Arc<AppState>) {
                             &state,
                             &mut last_flush_ts,
                         );
+                    }
+                    Some(reply_tx) = conn_snapshot_req_rx.recv() => {
+                        let items = build_active_conn_items(&tracked_map);
+                        let _ = reply_tx.send(items);
                     }
                     _ = state.conn_snapshot_notify.notified() => {
                         if !state.conn_subs.read().is_empty() {
@@ -1043,6 +1080,7 @@ pub fn spawn_collector_loop(app_handle: AppHandle, state: Arc<AppState>) {
                                         rule_id,
                                         rule_full,
                                         rule_type,
+                                        protocol,
                                     });
 
                                     pending_new_conns.push(PendingNewConn {
@@ -1238,6 +1276,7 @@ pub fn spawn_collector_loop(app_handle: AppHandle, state: Arc<AppState>) {
 }
 
 fn mark_disconnected(app_handle: &AppHandle, state: &Arc<AppState>) {
+    state.invalidate_switch_check_on_reconnect();
     {
         let mut rt = state.runtime.write();
         rt.latest_tick.connected = false;
@@ -1304,15 +1343,37 @@ fn dispatch_conn_streams(state: &Arc<AppState>) {
 #[cfg(test)]
 mod tests {
     use super::{
-        apply_committed_new_conns, local_day_bounds, PendingNewConn, TodayTotals, TrackedConn,
+        apply_committed_new_conns, connection_settings_changed, local_day_bounds, PendingNewConn,
+        TodayTotals, TrackedConn,
     };
     use crate::collector::accumulator::{MinuteAccumulator, ResolvedDims};
     use crate::collector::second_ring::SecondMeta;
+    use crate::config::AppSettings;
     use crate::db::dict_cache::{DictCache, LazyDictTx};
     use crate::db::migrations::run_migrations;
     use rusqlite::Connection;
     use rustc_hash::FxHashMap;
     use std::sync::Arc;
+
+    #[test]
+    fn connection_settings_changed_ignores_non_connection_preferences() {
+        let base = AppSettings::default();
+        let mut ui_only = base.clone();
+        ui_only.privacy_mode = !base.privacy_mode;
+        ui_only.favorite_nodes.push("HK-01".to_string());
+        ui_only.proxy_sort_mode = "delay_asc".to_string();
+        ui_only.hide_unavailable_nodes = true;
+        ui_only.language = "en".to_string();
+        assert!(!connection_settings_changed(&base, &ui_only));
+
+        let mut url_changed = base.clone();
+        url_changed.controller_url = "http://127.0.0.1:9099".to_string();
+        assert!(connection_settings_changed(&base, &url_changed));
+
+        let mut secret_changed = base.clone();
+        secret_changed.secret = "new-secret".to_string();
+        assert!(connection_settings_changed(&base, &secret_changed));
+    }
 
     #[test]
     fn local_day_bounds_brackets_timestamp_and_stays_stable_within_day() {
@@ -1416,6 +1477,7 @@ mod tests {
                     rule_id,
                     rule_full: "MATCH".to_string(),
                     rule_type: "MATCH".to_string(),
+                    protocol: 1,
                 }),
                 raw_process: "Safari".to_string(),
                 icon_cache: None,

@@ -3,13 +3,17 @@ import {
   BoltIcon,
   CheckIcon,
   ChevronRightIcon,
+  ClockIcon,
   CloseIcon,
   ExternalLinkIcon,
   RefreshIcon,
   SearchIcon,
+  StarIcon,
   SubscriptionIcon,
 } from "../components/common/Icons";
+import { TrafficSearchInput } from "../components/common/TrafficSearchInput";
 import { UnifiedToolbar } from "../components/layout/UnifiedToolbar";
+import { SwitchCheckPanel } from "../components/proxies/SwitchCheckPanel";
 import { locale, t, type I18nKey } from "../i18n";
 import type {
   ProxyNodeDto,
@@ -19,16 +23,26 @@ import type {
 import {
   activePage,
   appSettings,
+  latestTick,
   openSettings,
   updateAppSettingsPatch,
   windowVisible,
 } from "../stores/appStore";
 import {
+  maskProxyGroup,
+  maskProxyNode,
+  maskSubscriptionName,
+  privacyMode,
+} from "../stores/privacyStore";
+import {
+  favoritesOnly,
+  handleInspectSwitchConnections,
   handleOpenClashClient,
   handleRefreshProfileQuota,
   handleSelectProxyNode,
   handleTestGroupDelay,
   handleTestSingleNode,
+  handleToggleFavoriteNode,
   handleUpdateProvider,
   isGroupExpanded,
   loadingProxies,
@@ -39,10 +53,12 @@ import {
   proxySearch,
   refreshingProfileId,
   setAllGroupsExpanded,
+  setFavoritesOnly,
   setGroupExpanded,
   setProxySearch,
   setShowAllSubs,
   showAllSubs,
+  switchCheckSummary,
   switchingGroups,
   testingGroups,
   testingNodes,
@@ -178,6 +194,9 @@ export function ProxiesPage() {
 
   onMount(() => {
     void loadProxiesSnapshot();
+    if (switchCheckSummary()) {
+      void handleInspectSwitchConnections();
+    }
   });
 
   // Hide-on-Close preserves mounted WebView; refresh snapshot when window reopens on this page.
@@ -186,8 +205,20 @@ export function ProxiesPage() {
     const visible = windowVisible();
     if (visible && !prevVisible && activePage() === "proxies") {
       void loadProxiesSnapshot();
+      if (switchCheckSummary()) {
+        void handleInspectSwitchConnections();
+      }
     }
     prevVisible = visible;
+  });
+
+  let wasConnected = latestTick().connected;
+  createEffect(() => {
+    const connected = latestTick().connected;
+    if (wasConnected && !connected && switchCheckSummary()) {
+      void handleInspectSwitchConnections();
+    }
+    wasConnected = connected;
   });
 
   // Delay skeleton reveal by 200ms so fast local fetches never flash.
@@ -207,6 +238,17 @@ export function ProxiesPage() {
 
   const sortMode = () => appSettings().proxySortMode;
   const hideUnavailable = () => appSettings().hideUnavailableNodes;
+  const favoriteNodesSet = createMemo(() => new Set(appSettings().favoriteNodes));
+  const recentSwitchesList = createMemo(() => {
+    const snap = proxiesSnapshot();
+    const recents = appSettings().recentProxySwitches;
+    if (!snap) return [];
+    const groupByName = new Map(snap.groups.map((g) => [g.name, g]));
+    return recents.filter((entry) => {
+      const grp = groupByName.get(entry.group);
+      return Boolean(grp && grp.all.includes(entry.node));
+    });
+  });
 
   const uniqueLeafNodeCount = createMemo(() => {
     const snap = proxiesSnapshot();
@@ -257,6 +299,8 @@ export function ProxiesPage() {
 
     const needle = proxySearch().trim().toLowerCase();
     const hideBad = hideUnavailable();
+    const onlyFavs = favoritesOnly();
+    const favSet = favoriteNodesSet();
     const sort = sortMode();
     const timedOut = timedOutNodes();
 
@@ -272,6 +316,9 @@ export function ProxiesPage() {
       let members = group.all.filter((memberName) => {
         const info = snap.nodes[memberName];
         const nested = isNestedGroup(memberName, snap.nodes);
+        if (onlyFavs && !favSet.has(memberName)) {
+          return false;
+        }
         if (needle.length > 0 && !groupMatchesSearch) {
           const matchName = memberName.toLowerCase().includes(needle);
           const matchType = (info?.nodeType ?? "").toLowerCase().includes(needle);
@@ -312,7 +359,7 @@ export function ProxiesPage() {
         members = [...members].sort((a, b) => a.localeCompare(b));
       }
 
-      if (needle.length === 0 || members.length > 0) {
+      if ((needle.length === 0 && !onlyFavs) || members.length > 0) {
         names.push(group.name);
         byName[group.name] = {
           group,
@@ -353,8 +400,12 @@ export function ProxiesPage() {
 
   const allExpanded = createMemo(() => {
     const snap = proxiesSnapshot();
-    if (!snap || snap.groups.length === 0) return false;
-    return snap.groups.every((g, idx) => isGroupExpanded(g.name, idx, snap.mode));
+    const data = visibleGroupData();
+    if (!snap || data.names.length === 0) return false;
+    return data.names.every((name) => {
+      const e = data.byName[name];
+      return e ? isGroupExpanded(name, e.originalIndex, snap.mode) : false;
+    });
   });
 
   const renderSubscriptionCard = (subId: string) => {
@@ -402,7 +453,9 @@ export function ProxiesPage() {
                 </span>
                 <div class="min-w-0">
                   <div class="flex items-center gap-1.5 flex-wrap">
-                    <span class="text-[13.5px] font-semibold truncate">{card().name}</span>
+                    <span class="text-[13.5px] font-semibold truncate">
+                      {maskSubscriptionName(card().name)}
+                    </span>
                     <span
                       class="px-1.5 py-0.2 rounded text-[10px] font-medium shrink-0"
                       style={{
@@ -627,10 +680,13 @@ export function ProxiesPage() {
                 color: notice().ok ? "var(--status-ok)" : "var(--status-danger)",
               }}
             >
-              <span class="truncate">{notice().msg}</span>
+              <span class="truncate">{notice().msg()}</span>
             </div>
           )}
         </Show>
+
+        {/* Post-Switch Stale & New Connection Inspector (A6) */}
+        <SwitchCheckPanel />
 
         {/* Connection Error Card */}
         <Show when={proxiesError()}>
@@ -644,7 +700,7 @@ export function ProxiesPage() {
                   class="text-xs font-mono truncate"
                   style={{ color: "var(--label-secondary)" }}
                 >
-                  {err()}
+                  {privacyMode() ? t("privacy.error") : err()}
                 </div>
               </div>
               <div class="flex items-center gap-2 shrink-0">
@@ -797,16 +853,82 @@ export function ProxiesPage() {
           </section>
         </Show>
 
+        {/* Recent Switches Compact Strip */}
+        <Show when={recentSwitchesList().length > 0}>
+          <section class="macos-card px-3.5 py-2.5 flex flex-wrap items-center gap-2 text-xs">
+            <div
+              class="inline-flex items-center gap-1.5 text-[10.5px] font-semibold uppercase tracking-wider shrink-0"
+              style={{ color: "var(--label-tertiary)" }}
+            >
+              <ClockIcon class="w-3 h-3" />
+              <span>{t("proxies.recent.section")}</span>
+            </div>
+            <div class="flex flex-wrap gap-1.5 min-w-0">
+              <For each={recentSwitchesList().slice(0, 6)}>
+                {(rec) => {
+                  const snap = () => proxiesSnapshot();
+                  const grp = () => snap()?.groups.find((g) => g.name === rec.group);
+                  const isActive = () => grp()?.now === rec.node;
+                  const isSel = () => (grp()?.nodeType ?? "").toLowerCase() === "selector";
+                  const rel = () => formatRelativeUpdated(rec.switchedAt);
+                  return (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (isSel() && !isActive()) {
+                          void handleSelectProxyNode(rec.group, rec.node);
+                        } else {
+                          locateActiveNode(rec.group, rec.node);
+                        }
+                      }}
+                      title={`${maskProxyGroup(rec.group)} → ${maskProxyNode(rec.node)}`}
+                      class="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-lg text-[11px] cursor-pointer transition-colors border"
+                      style={{
+                        background: isActive()
+                          ? "var(--accent-soft)"
+                          : "var(--surface-control)",
+                        "border-color": isActive()
+                          ? "var(--accent-border)"
+                          : "transparent",
+                        color: isActive() ? "var(--accent)" : "var(--label-primary)",
+                      }}
+                    >
+                      <span
+                        class="text-[10px] truncate max-w-[90px]"
+                        style={{ color: "var(--label-tertiary)" }}
+                      >
+                        {maskProxyGroup(rec.group)}
+                      </span>
+                      <span class="truncate max-w-[140px] font-medium">
+                        {maskProxyNode(rec.node)}
+                      </span>
+                      <Show when={rel()}>
+                        {(r) => (
+                          <span
+                            class="text-[10px] shrink-0"
+                            style={{ color: "var(--label-tertiary)" }}
+                          >
+                            {r()}
+                          </span>
+                        )}
+                      </Show>
+                    </button>
+                  );
+                }}
+              </For>
+            </div>
+          </section>
+        </Show>
+
         {/* Filter, Sort & Group Controls Bar */}
         <Show when={(proxiesSnapshot()?.groups.length ?? 0) > 0}>
           <div class="flex flex-wrap items-center justify-between gap-2.5">
             {/* Search Box */}
             <div class="relative w-52 sm:w-64">
               <SearchIcon class="w-3.5 h-3.5 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none opacity-55" />
-              <input
-                type="text"
+              <TrafficSearchInput
                 value={proxySearch()}
-                onInput={(e) => setProxySearch(e.currentTarget.value)}
+                onInput={setProxySearch}
                 placeholder={t("proxies.searchPlaceholder")}
                 class="macos-input w-full pl-7 pr-6 py-1.5 text-xs"
               />
@@ -840,10 +962,28 @@ export function ProxiesPage() {
 
               <button
                 type="button"
+                onClick={() => setFavoritesOnly(!favoritesOnly())}
+                class="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11.5px] font-medium border transition-colors cursor-pointer"
+                style={{
+                  background: favoritesOnly()
+                    ? "var(--accent-soft)"
+                    : "var(--surface-control)",
+                  "border-color": favoritesOnly()
+                    ? "var(--accent-border)"
+                    : "var(--separator)",
+                  color: favoritesOnly() ? "var(--accent)" : "var(--label-secondary)",
+                }}
+              >
+                <StarIcon class="w-3 h-3" filled={favoritesOnly()} />
+                <span>{t("proxies.favorites.only")}</span>
+              </button>
+
+              <button
+                type="button"
                 onClick={() =>
-                  void updateAppSettingsPatch({
-                    hideUnavailableNodes: !hideUnavailable(),
-                  })
+                  void updateAppSettingsPatch((prev) => ({
+                    hideUnavailableNodes: !prev.hideUnavailableNodes,
+                  }))
                 }
                 class="px-2.5 py-1 rounded-lg text-[11.5px] font-medium border transition-colors cursor-pointer"
                 style={{
@@ -859,10 +999,10 @@ export function ProxiesPage() {
                 {t("proxies.hideUnavailable")}
               </button>
 
-              <Show when={(proxiesSnapshot()?.groups.length ?? 0) > 1}>
+              <Show when={visibleGroupNames().length > 0 && (proxiesSnapshot()?.groups.length ?? 0) > 1}>
                 <button
                   type="button"
-                  onClick={() => setAllGroupsExpanded(!allExpanded())}
+                  onClick={() => setAllGroupsExpanded(!allExpanded(), visibleGroupNames())}
                   class="px-2.5 py-1 rounded-lg text-[11.5px] font-medium transition-colors cursor-pointer"
                   style={{
                     background: "var(--surface-control)",
@@ -885,7 +1025,7 @@ export function ProxiesPage() {
                 class="macos-card py-12 text-center text-xs"
                 style={{ color: "var(--label-tertiary)" }}
               >
-                {proxySearch().trim().length > 0 || hideUnavailable()
+                {proxySearch().trim().length > 0 || hideUnavailable() || favoritesOnly()
                   ? t("proxies.emptyFiltered")
                   : t("proxies.emptyGroups")}
               </div>
@@ -903,14 +1043,11 @@ export function ProxiesPage() {
                 });
                 const isSelectable = () =>
                   (group()?.nodeType ?? "").toLowerCase() === "selector";
-                const isSearching = () => proxySearch().trim().length > 0;
                 const expanded = () => {
                   const e = entry();
                   const snap = proxiesSnapshot();
                   if (!e || !snap) return false;
-                  return (
-                    isSearching() || isGroupExpanded(groupName, e.originalIndex, snap.mode)
-                  );
+                  return isGroupExpanded(groupName, e.originalIndex, snap.mode);
                 };
                 const isTestingGroup = () => Boolean(testingGroups()[groupName]);
                 const nowName = () => group()?.now;
@@ -944,7 +1081,7 @@ export function ProxiesPage() {
                               }`}
                             />
                             <span class="text-[13.5px] font-semibold truncate">
-                              {groupName}
+                              {maskProxyGroup(groupName)}
                             </span>
                             <span
                               class="px-1.5 py-0.2 rounded text-[10px] font-medium shrink-0"
@@ -974,7 +1111,7 @@ export function ProxiesPage() {
                               {(activeName) => (
                                 <button
                                   type="button"
-                                  title={`${activeName()} · ${t("proxies.locateActive")}`}
+                                  title={`${maskProxyNode(activeName())} · ${t("proxies.locateActive")}`}
                                   onClick={(e) => {
                                     e.stopPropagation();
                                     locateActiveNode(groupName, activeName());
@@ -989,7 +1126,7 @@ export function ProxiesPage() {
                                     class="truncate font-medium"
                                     style={{ color: "var(--label-primary)" }}
                                   >
-                                    {activeName()}
+                                    {maskProxyNode(activeName())}
                                   </span>
                                   <Show when={nowDelay()}>
                                     {(d) => (
@@ -1082,6 +1219,14 @@ export function ProxiesPage() {
                                       isSelectable() && !switchingGroups()[groupName];
                                     const refKey = cardMapKey(groupName, memberName);
                                     const isLocated = () => locatedCardKey() === refKey;
+                                    const isFav = () => favoriteNodesSet().has(memberName);
+                                    const canFavorite = () => !isBuiltinNode(memberName);
+                                    const memberDisplay = () =>
+                                      nested()
+                                        ? maskProxyGroup(memberName)
+                                        : maskProxyNode(memberName);
+                                    const leafDisplay = () =>
+                                      resolvedLeaf() ? maskProxyNode(resolvedLeaf()!) : undefined;
 
                                     return (
                                       <div
@@ -1097,10 +1242,10 @@ export function ProxiesPage() {
                                         tabIndex={isSelectable() ? 0 : undefined}
                                         title={
                                           isSelectable()
-                                            ? resolvedLeaf()
-                                              ? `${memberName} → ${resolvedLeaf()}`
-                                              : memberName
-                                            : `${memberName} · ${t("proxies.readonlyGroup")}`
+                                            ? leafDisplay()
+                                              ? `${memberDisplay()} → ${leafDisplay()}`
+                                              : memberDisplay()
+                                            : `${memberDisplay()} · ${t("proxies.readonlyGroup")}`
                                         }
                                         onClick={() => {
                                           if (canSelect()) {
@@ -1111,6 +1256,7 @@ export function ProxiesPage() {
                                           }
                                         }}
                                         onKeyDown={(e) => {
+                                          if (e.target !== e.currentTarget) return;
                                           if (
                                             canSelect() &&
                                             (e.key === "Enter" || e.key === " ")
@@ -1122,7 +1268,7 @@ export function ProxiesPage() {
                                             );
                                           }
                                         }}
-                                        class={`relative overflow-hidden rounded-[10px] px-3 py-2.5 flex flex-col justify-between gap-2 transition-[background-color,border-color,box-shadow] border ${
+                                        class={`group/card relative overflow-hidden rounded-[10px] px-3 py-2.5 flex flex-col justify-between gap-2 transition-[background-color,border-color,box-shadow] border ${
                                           isSelectable()
                                             ? "cursor-pointer"
                                             : "cursor-default"
@@ -1147,7 +1293,7 @@ export function ProxiesPage() {
                                           />
                                         </Show>
 
-                                        {/* Row 1: Node Name (up to 2 lines for long airport names) + Active Check */}
+                                        {/* Row 1: Node Name (up to 2 lines for long airport names) + Favorite + Active Check */}
                                         <div class="flex items-start justify-between gap-1.5 min-w-0">
                                           <span
                                             class="text-[12.5px] font-medium line-clamp-2 break-words leading-snug"
@@ -1157,16 +1303,41 @@ export function ProxiesPage() {
                                                 : "var(--label-primary)",
                                             }}
                                           >
-                                            {memberName}
+                                            {memberDisplay()}
                                           </span>
-                                          <Show when={isSelected()}>
-                                            <span
-                                              class="shrink-0 mt-0.5"
-                                              style={{ color: "var(--accent)" }}
-                                            >
-                                              <CheckIcon class="w-3.5 h-3.5" />
-                                            </span>
-                                          </Show>
+                                          <div class="flex items-center gap-1 shrink-0 mt-0.5">
+                                            <Show when={canFavorite()}>
+                                              <button
+                                                type="button"
+                                                title={
+                                                  isFav()
+                                                    ? t("proxies.favorites.remove")
+                                                    : t("proxies.favorites.add")
+                                                }
+                                                onClick={(e) => {
+                                                  e.stopPropagation();
+                                                  void handleToggleFavoriteNode(memberName);
+                                                }}
+                                                class={`p-0.5 rounded transition-opacity cursor-pointer ${
+                                                  isFav()
+                                                    ? "opacity-100"
+                                                    : "opacity-0 group-hover/card:opacity-65 hover:!opacity-100"
+                                                }`}
+                                                style={{
+                                                  color: isFav()
+                                                    ? "var(--status-warn)"
+                                                    : "var(--label-tertiary)",
+                                                }}
+                                              >
+                                                <StarIcon class="w-3 h-3" filled={isFav()} />
+                                              </button>
+                                            </Show>
+                                            <Show when={isSelected()}>
+                                              <span style={{ color: "var(--accent)" }}>
+                                                <CheckIcon class="w-3.5 h-3.5" />
+                                              </span>
+                                            </Show>
+                                          </div>
                                         </div>
 
                                         {/* Row 2: Protocol / Nested Exit Node + Single-Node Delay Test Button */}
@@ -1179,7 +1350,7 @@ export function ProxiesPage() {
                                               {nodeInfo()?.nodeType || "Proxy"}
                                             </span>
                                             <Show
-                                              when={nested() && resolvedLeaf()}
+                                              when={nested() && leafDisplay()}
                                               fallback={
                                                 <Show when={!nested() && nodeInfo()?.udp}>
                                                   <span

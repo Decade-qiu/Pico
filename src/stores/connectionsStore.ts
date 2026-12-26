@@ -1,4 +1,5 @@
 import { createSignal } from "solid-js";
+import type { ProtocolFilter } from "../ipc/types";
 
 export type ConnTab = "active" | "closed";
 export type ConnSortBy = "rate" | "total" | "time";
@@ -21,12 +22,15 @@ function writeLS(key: string, val: string) {
 
 const initTab: ConnTab = readLS("pico.conn.tab") === "closed" ? "closed" : "active";
 const initOnlyProxy = readLS("pico.conn.onlyProxy") === "1";
+const rawProto = readLS("pico.conn.protocol");
+const initProto: ProtocolFilter = rawProto === "tcp" || rawProto === "udp" ? rawProto : "all";
 const rawSort = readLS("pico.conn.sortBy");
 const initSort: ConnSortBy =
   rawSort === "total" || rawSort === "time" || rawSort === "rate" ? rawSort : "rate";
 
 const [connTab, _setConnTab] = createSignal<ConnTab>(initTab);
 const [connOnlyProxy, _setConnOnlyProxy] = createSignal<boolean>(initOnlyProxy);
+const [connProtocol, _setConnProtocol] = createSignal<ProtocolFilter>(initProto);
 const [connSearch, setConnSearch] = createSignal<string>("");
 const [connSortBy, _setConnSortBy] = createSignal<ConnSortBy>(initSort);
 const [connPaused, setConnPaused] = createSignal<boolean>(false);
@@ -64,6 +68,11 @@ export function setConnTab(next: ConnTab) {
 export function setConnOnlyProxy(next: boolean) {
   _setConnOnlyProxy(next);
   writeLS("pico.conn.onlyProxy", next ? "1" : "0");
+}
+
+export function setConnProtocol(next: ProtocolFilter) {
+  _setConnProtocol(next);
+  writeLS("pico.conn.protocol", next);
 }
 
 export function setConnSortBy(next: ConnSortBy) {
@@ -145,6 +154,7 @@ export function hydrateWaveHistory(history: [number[], number[], number[]]) {
 export {
   connOnlyProxy,
   connPaused,
+  connProtocol,
   connSearch,
   connSortBy,
   connTab,

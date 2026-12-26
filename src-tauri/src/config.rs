@@ -1,6 +1,15 @@
 use serde::{Deserialize, Serialize};
 use std::fs;
+use std::io::Write;
 use std::path::{Path, PathBuf};
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct RecentProxySwitch {
+    pub group: String,
+    pub node: String,
+    pub switched_at: i64,
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -30,6 +39,12 @@ pub struct AppSettings {
     pub hide_unavailable_nodes: bool,
     #[serde(default = "default_proxy_sort_mode")]
     pub proxy_sort_mode: String,
+    #[serde(default)]
+    pub privacy_mode: bool,
+    #[serde(default)]
+    pub favorite_nodes: Vec<String>,
+    #[serde(default)]
+    pub recent_proxy_switches: Vec<RecentProxySwitch>,
 }
 
 fn default_minute_days() -> u32 {
@@ -76,6 +91,9 @@ impl Default for AppSettings {
             delay_test_timeout_ms: default_delay_test_timeout_ms(),
             hide_unavailable_nodes: false,
             proxy_sort_mode: default_proxy_sort_mode(),
+            privacy_mode: false,
+            favorite_nodes: Vec::new(),
+            recent_proxy_switches: Vec::new(),
         }
     }
 }
@@ -97,6 +115,32 @@ pub fn load_or_init_settings(app_data_dir: &Path) -> (AppSettings, bool) {
 pub fn persist_settings(app_data_dir: &Path, settings: &AppSettings) -> Result<(), String> {
     fs::create_dir_all(app_data_dir).map_err(|e| e.to_string())?;
     let path = settings_file_path(app_data_dir);
-    let json = serde_json::to_string_pretty(settings).map_err(|e| e.to_string())?;
-    fs::write(path, json).map_err(|e| e.to_string())
+    let json = serde_json::to_vec_pretty(settings).map_err(|e| e.to_string())?;
+    let mut tmp = tempfile::NamedTempFile::new_in(app_data_dir).map_err(|e| e.to_string())?;
+    tmp.write_all(&json).map_err(|e| e.to_string())?;
+    tmp.persist(path).map_err(|e| e.error.to_string())?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn replacing_settings_updates_existing_file_without_temp_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut cfg = AppSettings::default();
+        persist_settings(dir.path(), &cfg).unwrap();
+        cfg.privacy_mode = true;
+        cfg.recent_proxy_switches.push(RecentProxySwitch {
+            group: "Group".into(),
+            node: "Example".into(),
+            switched_at: 123,
+        });
+        persist_settings(dir.path(), &cfg).unwrap();
+        let (loaded, first_run) = load_or_init_settings(dir.path());
+        assert!(!first_run && loaded.privacy_mode);
+        assert_eq!(loaded.recent_proxy_switches, cfg.recent_proxy_switches);
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
 }

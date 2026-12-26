@@ -1,7 +1,8 @@
-import { For, Show } from "solid-js";
+import { createMemo, For, Show } from "solid-js";
 import { locale, t, type I18nKey } from "../../i18n";
 import type { BucketCoverageState, BucketInspectionDto } from "../../ipc/types";
 import type { FilterChip } from "../../stores/filterStore";
+import { maskAppName, maskDomain } from "../../stores/privacyStore";
 import {
   formatBytes,
   formatCoverageDuration,
@@ -33,15 +34,17 @@ function covReasonText(reason?: string | null): string {
 }
 
 function covStateText(st: BucketCoverageState): string {
-  const map: Record<BucketCoverageState, I18nKey> = {
-    collected: "cov.state.collected",
-    estimated: "cov.state.estimated",
-    partial: "cov.state.partial",
-    uncollected: "cov.state.uncollected",
-    unknown: "cov.state.unknown",
-    future: "cov.state.future",
-  };
-  return t(map[st]);
+  switch (st) {
+    case "collected":
+    case "estimated":
+      return t("cov.state.collected");
+    case "partial":
+      return t("cov.state.partial");
+    case "future":
+      return t("cov.state.future");
+    default:
+      return t("cov.state.uncollected");
+  }
 }
 
 export function BucketInspectionBar(props: BucketInspectionBarProps) {
@@ -54,10 +57,18 @@ export function BucketInspectionBar(props: BucketInspectionBarProps) {
   const effectiveUp = () => props.detail?.upBytes ?? props.previewUp;
   const effectiveState = () => props.detail?.coverageState ?? props.previewState;
   const effectiveReason = () => props.detail?.coverageReason ?? props.previewReason;
+  const showCoverageBadge = () => {
+    const st = effectiveState();
+    return st !== "collected" && st !== "estimated";
+  };
+  const canZoomDirectly = createMemo(
+    () => props.detail?.canZoomDirectly ?? durationSec() >= 15
+  );
 
   const handleAnalyze = () => {
-    if (props.detail) {
-      props.onAnalyzeRange(props.detail.suggestedZoomStartTs, props.detail.suggestedZoomEndTs);
+    const detail = props.detail;
+    if (detail) {
+      props.onAnalyzeRange(detail.suggestedZoomStartTs, detail.suggestedZoomEndTs);
       return;
     }
     if (durationSec() >= 15) {
@@ -88,25 +99,23 @@ export function BucketInspectionBar(props: BucketInspectionBarProps) {
           <span class="font-semibold" style={{ color: "var(--label-primary)" }}>
             {formatRangeDisplay(props.startTs, props.endTs, locale(), durationSec() < 60)}
           </span>
-          <Show when={effectiveState() !== "collected"}>
+          <Show when={showCoverageBadge()}>
             <span
               class="px-1.5 py-0.5 rounded text-[10px] font-medium"
               style={{
-                background:
-                  effectiveState() === "uncollected"
-                    ? "var(--status-danger-soft)"
-                    : "var(--status-warn-soft)",
-                color:
-                  effectiveState() === "uncollected"
-                    ? "var(--status-danger)"
-                    : "var(--status-warn)",
+                background: "var(--status-warn-soft)",
+                color: "var(--status-warn)",
               }}
             >
               {covStateText(effectiveState())}
-              <Show when={props.detail && effectiveState() === "partial"}>
-                {" "}
-                ({formatCoverageDuration(props.detail!.coveredSec, locale())} /{" "}
-                {formatCoverageDuration(props.detail!.durationSec, locale())})
+              <Show when={effectiveState() === "partial" ? props.detail : undefined}>
+                {(d) => (
+                  <>
+                    {" "}
+                    ({formatCoverageDuration(d().coveredSec, locale())} /{" "}
+                    {formatCoverageDuration(d().durationSec, locale())})
+                  </>
+                )}
               </Show>
             </span>
           </Show>
@@ -138,13 +147,7 @@ export function BucketInspectionBar(props: BucketInspectionBarProps) {
                 color: "#ffffff",
               }}
             >
-              {props.detail
-                ? props.detail.canZoomDirectly
-                  ? t("bucket.analyze")
-                  : t("bucket.expand15s")
-                : durationSec() >= 15
-                ? t("bucket.analyze")
-                : t("bucket.expand15s")}
+              {canZoomDirectly() ? t("bucket.analyze") : t("bucket.expand15s")}
             </button>
           </Show>
           <button
@@ -204,11 +207,13 @@ export function BucketInspectionBar(props: BucketInspectionBarProps) {
                         {(app) => (
                           <button
                             type="button"
+                            title={maskAppName(app.name, app.key)}
                             onClick={() =>
                               props.onFilterChip({
                                 kind: "app",
                                 id: app.id,
                                 value: app.key,
+                                stableKey: app.key,
                                 label: app.name,
                               })
                             }
@@ -218,8 +223,15 @@ export function BucketInspectionBar(props: BucketInspectionBarProps) {
                               color: "var(--label-primary)",
                             }}
                           >
-                            <AppIcon name={app.name} iconCache={app.iconCache} size={14} />
-                            <span class="max-w-[120px] truncate font-medium">{app.name}</span>
+                            <AppIcon
+                              name={app.name}
+                              stableKey={app.key}
+                              iconCache={app.iconCache}
+                              size={14}
+                            />
+                            <span class="max-w-[120px] truncate font-medium">
+                              {maskAppName(app.name, app.key)}
+                            </span>
                             <span
                               class="tabular-nums text-[10.5px]"
                               style={{ color: "var(--label-secondary)" }}
@@ -254,10 +266,12 @@ export function BucketInspectionBar(props: BucketInspectionBarProps) {
                         {(dom) => (
                           <button
                             type="button"
+                            title={maskDomain(dom.name)}
                             onClick={() =>
                               props.onFilterChip({
                                 kind: "domain",
                                 value: dom.key,
+                                stableKey: dom.key,
                                 label: dom.name,
                               })
                             }
@@ -268,7 +282,7 @@ export function BucketInspectionBar(props: BucketInspectionBarProps) {
                             }}
                           >
                             <span class="font-mono max-w-[150px] truncate font-medium">
-                              {dom.name}
+                              {maskDomain(dom.name)}
                             </span>
                             <span
                               class="tabular-nums text-[10.5px]"

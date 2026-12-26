@@ -4,7 +4,7 @@ export PATH := $(HOME)/Library/pnpm/bin:$(HOME)/.cargo/bin:/opt/homebrew/bin:$(P
 PNPM  := $(shell command -v pnpm 2>/dev/null || echo "$(HOME)/Library/pnpm/bin/pnpm")
 CARGO := $(shell command -v cargo 2>/dev/null || echo "$(HOME)/.cargo/bin/cargo")
 
-.PHONY: help dev dev-isolated dev-shared check lint fmt build install-mac clean
+.PHONY: help dev dev-isolated dev-shared check lint test fmt build install-mac clean
 
 help: ## Show available Pico development & build commands
 	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-15s\033[0m %s\n", $$1, $$2}'
@@ -17,12 +17,16 @@ dev: dev-isolated ## Safe default alias for dev-isolated
 dev-shared: ## Start dev mode using default production DB (ONLY run when Pico.app is quit)
 	$(PNPM) tauri dev
 
-check: ## Run all frontend & Rust quality gates (typecheck, build, fmt, clippy)
+check: ## Run all frontend & Rust quality gates (typecheck, build, fmt, clippy, test)
 	$(PNPM) build
 	$(CARGO) fmt --manifest-path src-tauri/Cargo.toml -- --check
 	$(CARGO) clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
+	$(CARGO) test --manifest-path src-tauri/Cargo.toml
 
 lint: check ## Alias for check
+
+test: ## Run Rust unit tests
+	$(CARGO) test --manifest-path src-tauri/Cargo.toml
 
 fmt: ## Auto-format Rust source files
 	$(CARGO) fmt --manifest-path src-tauri/Cargo.toml

@@ -2,6 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import type {
   AppSettings,
   BucketInspectRequest,
+  CloseSwitchConnectionsRequest,
   BucketInspectionDto,
   DiscoveredBackend,
   DomainMode,
@@ -12,10 +13,16 @@ import type {
   OverviewSnapshot,
   ProxiesSnapshotDto,
   ProxyMode,
+  QuickSearchItemDto,
   RankItem,
   RankedDimensionPage,
+  ResolvedSavedViewChipsDto,
+  SavedFilterChip,
+  SavedViewDto,
   StorageStats,
   SubscriptionInfoDto,
+  SwitchCheckReportDto,
+  SwitchCheckSummaryDto,
   TrafficFilter,
 } from "./types";
 
@@ -315,6 +322,9 @@ export async function getSettings(): Promise<AppSettings> {
       delayTestTimeoutMs: 5000,
       hideUnavailableNodes: false,
       proxySortMode: "default",
+      privacyMode: false,
+      favoriteNodes: [],
+      recentProxySwitches: [],
     };
   }
   return invoke<AppSettings>("get_settings");
@@ -337,9 +347,90 @@ export async function getProxiesSnapshot(): Promise<ProxiesSnapshotDto> {
   return invoke<ProxiesSnapshotDto>("get_proxies_snapshot");
 }
 
-export async function selectProxyNode(group: string, node: string): Promise<void> {
+export async function selectProxyNode(
+  group: string,
+  node: string,
+  fromNode?: string
+): Promise<SwitchCheckSummaryDto | null> {
+  if (!isTauri()) return null;
+  return invoke<SwitchCheckSummaryDto | null>("select_proxy_node", {
+    group,
+    node,
+    fromNode: fromNode ?? null,
+  });
+}
+
+export async function closeSwitchConnections({ checkId, ids }: CloseSwitchConnectionsRequest): Promise<number> {
+  if (!isTauri()) return 0;
+  return invoke<number>("close_switch_connections", { checkId, ids });
+}
+
+export async function inspectSwitchConnections(): Promise<SwitchCheckReportDto> {
+  if (!isTauri()) {
+    return {
+      status: "none",
+      summary: null,
+      staleConnections: [],
+      newConnections: [],
+      staleTotalCount: 0,
+      newTotalCount: 0,
+      truncated: false,
+      checkedAt: Math.floor(Date.now() / 1000),
+    };
+  }
+  return invoke<SwitchCheckReportDto>("inspect_switch_connections");
+}
+
+export async function dismissSwitchCheck(): Promise<void> {
   if (!isTauri()) return;
-  return invoke<void>("select_proxy_node", { group, node });
+  return invoke<void>("dismiss_switch_check");
+}
+
+export async function listSavedViews(): Promise<SavedViewDto[]> {
+  if (!isTauri()) return [];
+  return invoke<SavedViewDto[]>("list_saved_views");
+}
+
+export async function saveSavedView(view: SavedViewDto): Promise<SavedViewDto> {
+  if (!isTauri()) return view;
+  return invoke<SavedViewDto>("save_saved_view", { view });
+}
+
+export async function deleteSavedView(id: string): Promise<boolean> {
+  if (!isTauri()) return true;
+  return invoke<boolean>("delete_saved_view", { id });
+}
+
+export async function resolveSavedViewChips(
+  chips: SavedFilterChip[]
+): Promise<ResolvedSavedViewChipsDto> {
+  if (!isTauri()) {
+    return {
+      resolved: chips.map((c) => ({
+        kind: c.kind,
+        mode: c.mode,
+        id: null,
+        value: c.stableKey,
+        stableKey: c.stableKey,
+        label: c.label,
+      })),
+      expired: [],
+    };
+  }
+  return invoke<ResolvedSavedViewChipsDto>("resolve_saved_view_chips", { chips });
+}
+
+export async function quickSearchEntities(
+  query: string,
+  kindFilter?: string | null,
+  limit = 30
+): Promise<QuickSearchItemDto[]> {
+  if (!isTauri()) return [];
+  return invoke<QuickSearchItemDto[]>("quick_search_entities", {
+    query,
+    kindFilter: kindFilter ?? null,
+    limit: Math.min(30, Math.max(1, limit)),
+  });
 }
 
 export async function testProxyDelay(node: string): Promise<number | null> {

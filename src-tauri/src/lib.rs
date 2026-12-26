@@ -49,12 +49,16 @@ pub fn run() {
                 tauri::async_runtime::spawn(async move {
                     let found = discover_local_backends().await;
                     if let Some(best) = found.into_iter().find(|b| b.reachable) {
-                        let mut next = state_boot.settings.read().clone();
+                        let mut current = state_boot.settings.write();
+                        let mut next = current.clone();
                         next.controller_url = best.controller_url;
                         next.socket_path = best.socket_path;
                         next.secret = best.secret;
-                        let _ = persist_settings(&state_boot.app_data_dir, &next);
-                        *state_boot.settings.write() = next.clone();
+                        if let Err(err) = persist_settings(&state_boot.app_data_dir, &next) {
+                            eprintln!("[pico] could not persist discovered controller: {err}");
+                        }
+                        state_boot.invalidate_switch_check_on_reconnect();
+                        *current = next.clone();
                         let _ = state_boot.settings_tx.send(next);
                     }
                 });
@@ -89,6 +93,14 @@ pub fn run() {
             ipc::commands::save_settings,
             ipc::commands::get_proxies_snapshot,
             ipc::commands::select_proxy_node,
+            ipc::commands::inspect_switch_connections,
+            ipc::commands::close_switch_connections,
+            ipc::commands::dismiss_switch_check,
+            ipc::commands::list_saved_views,
+            ipc::commands::save_saved_view,
+            ipc::commands::delete_saved_view,
+            ipc::commands::resolve_saved_view_chips,
+            ipc::commands::quick_search_entities,
             ipc::commands::test_proxy_delay,
             ipc::commands::test_group_delay,
             ipc::commands::update_proxy_provider,

@@ -14,7 +14,9 @@ import type {
   BucketCoverageState,
   CompareSeriesDto,
   CoverageSummaryDto,
+  ResolvedRangeMeta,
 } from "../../ipc/types";
+import { coverageBarSpans, historyCoverageRuns, type BinaryBarState } from "../../utils/coverage";
 import type { ChartScaleMode } from "../../stores/filterStore";
 import {
   binaryLinearSplits,
@@ -33,7 +35,11 @@ import {
   formatRate,
   formatSignedBytes,
 } from "../../utils/format";
-import { CompareIcon, PeakIcon, PlusIcon } from "../common/Icons";
+import { CompareIcon, PlusIcon } from "../common/Icons";
+
+const Y_AXIS_WIDTH = 54;
+const PLOT_LEFT_PADDING = 4;
+const PLOT_RIGHT_PADDING = 8;
 
 interface TimeSeriesChartProps {
   data: [number[], number[], number[]];
@@ -45,6 +51,7 @@ interface TimeSeriesChartProps {
   bucketStates?: BucketCoverageState[];
   bucketReasons?: (string | null)[];
   coverageSummary?: CoverageSummaryDto | null;
+  coverageRange?: ResolvedRangeMeta;
   compareSeries?: CompareSeriesDto | null;
   compareLabel?: string;
   showCompareOverlay?: boolean;
@@ -62,7 +69,7 @@ interface TimeSeriesChartProps {
   onSelectRange?: (startTs: number, endTs: number) => void;
   onResetZoom?: () => void;
   onFocusActive?: () => void;
-  onViewGaps?: () => void;
+  onViewGaps?: (rect?: DOMRect) => void;
 }
 
 interface HoverDetails {
@@ -109,21 +116,13 @@ function formatHoverTime(ts: number, bucketSec: number): string {
   return `${datePart} ${hm}`;
 }
 
-function stateLabelKey(st: BucketCoverageState): I18nKey {
-  switch (st) {
-    case "collected":
-      return "cov.state.collected";
-    case "estimated":
-      return "cov.state.estimated";
-    case "partial":
-      return "cov.state.partial";
-    case "uncollected":
-      return "cov.state.uncollected";
-    case "future":
-      return "cov.state.future";
-    default:
-      return "cov.state.unknown";
+function stateLabelKey(st: BucketCoverageState | BinaryBarState): I18nKey {
+  if (st === "future") return "cov.state.future";
+  if (st === "partial") return "cov.state.partial";
+  if (st === "collected" || st === "estimated") {
+    return "cov.state.collected";
   }
+  return "cov.state.uncollected";
 }
 
 export function TimeSeriesChart(props: TimeSeriesChartProps) {
@@ -133,7 +132,6 @@ export function TimeSeriesChart(props: TimeSeriesChartProps) {
   let latestBucketSec = props.bucketSec;
   let latestBucketStates: BucketCoverageState[] | undefined = props.bucketStates;
   let latestCompare: CompareSeriesDto | null | undefined = props.compareSeries;
-  let latestLockedIdx: number | null | undefined = props.lockedIndex;
   let pointerDownPos: { x: number; y: number } | null = null;
 
   const [isDark, setIsDark] = createSignal(
@@ -172,80 +170,42 @@ export function TimeSeriesChart(props: TimeSeriesChartProps) {
     return t("overview.dragHint");
   });
 
-  // Find peak bucket index (max down + up among valid buckets; earliest wins ties)
-  const peakIndex = createMemo<number | null>(() => {
-    const ts = props.data[0];
-    const dn = props.data[1];
-    const up = props.data[2];
-    const states = props.bucketStates;
-    const from = props.coveredFrom;
-    let bestIdx: number | null = null;
-    let bestVal = 0;
-
-    for (let i = 0; i < ts.length; i++) {
-      if (from === null) continue;
-      if (from !== undefined && ts[i] < from) continue;
-      const tot = (dn[i] ?? 0) + (up[i] ?? 0);
-      const st = states?.[i];
-      if (st === "future") continue;
-      if ((st === "uncollected" || st === "unknown") && tot === 0) continue;
-      if (tot > bestVal) {
-        bestVal = tot;
-        bestIdx = i;
-      }
-    }
-    return bestIdx;
-  });
-
-  // Merge contiguous bucketStates into compact visual runs for the coverage bar
-  const coverageBarRuns = createMemo<{ state: BucketCoverageState; count: number }[]>(() => {
+  // Merge contiguous bucketStates into binary (green = collected / yellow = uncollected) visual runs
+  const coverageBarRuns = createMemo<{ state: BinaryBarState; count: number }[]>(() => {
     const states = props.bucketStates;
     if (states && states.length > 0) {
-      const runs: { state: BucketCoverageState; count: number }[] = [];
-      for (const st of states) {
-        const last = runs[runs.length - 1];
-        if (last && last.state === st) {
-          last.count++;
-        } else {
-          runs.push({ state: st, count: 1 });
-        }
-      }
-      return runs;
+      return historyCoverageRuns(
+        props.coverageSummary, states, props.data[0], props.bucketEnds, props.bucketSec, props.coverageRange
+      );
     }
     // Live warmup indicator for 1m / 5m
     const ts = props.data[0];
     if (props.coveredFrom !== undefined && ts.length > 0) {
       if (props.coveredFrom === null) {
-        return [{ state: "unknown", count: ts.length }];
+        return [{ state: "uncollected", count: ts.length }];
       }
       let uncov = 0;
       for (let i = 0; i < ts.length; i++) {
         if (ts[i] < props.coveredFrom) uncov++;
       }
-      const runs: { state: BucketCoverageState; count: number }[] = [];
-      if (uncov > 0) runs.push({ state: "unknown", count: uncov });
+      const runs: { state: BinaryBarState; count: number }[] = [];
+      if (uncov > 0) runs.push({ state: "uncollected", count: uncov });
       if (ts.length - uncov > 0) runs.push({ state: "collected", count: ts.length - uncov });
       return runs;
     }
     return [];
   });
 
+  const coverageSpans = createMemo(() => coverageBarSpans(coverageBarRuns()));
+
   const gapNoticeText = createMemo(() => {
     const cov = props.coverageSummary;
     if (!cov || cov.totalSec <= 0) return null;
-    if (cov.missingSec > 0) {
-      return t("cov.missingBanner").replace(
+    const uncollectedSec = cov.missingSec + cov.unknownSec;
+    if (uncollectedSec > 0) {
+      return t("cov.uncollectedBanner").replace(
         "{dur}",
-        formatCoverageDuration(cov.missingSec, locale())
-      );
-    }
-    if (cov.quality === "estimated") {
-      return t("cov.estimatedBanner");
-    }
-    if (cov.unknownSec > 0 && cov.activeSec + cov.estimatedSec + cov.partialSec > 0) {
-      return t("cov.unknownBanner").replace(
-        "{dur}",
-        formatCoverageDuration(cov.unknownSec, locale())
+        formatCoverageDuration(uncollectedSec, locale())
       );
     }
     return null;
@@ -383,7 +343,7 @@ export function TimeSeriesChart(props: TimeSeriesChartProps) {
     const opts: uPlot.Options = {
       width: containerRef.clientWidth || 680,
       height: 186,
-      padding: [12, 8, 4, 4],
+      padding: [12, PLOT_RIGHT_PADDING, 4, PLOT_LEFT_PADDING],
       legend: { show: false },
       cursor: {
         drag: { x: true, y: false, setScale: false },
@@ -427,7 +387,7 @@ export function TimeSeriesChart(props: TimeSeriesChartProps) {
           ticks: { show: true, stroke: leftAxisLine, width: 1, size: 4 },
           grid: { show: true, stroke: faintGrid, width: 1 },
           gap: 5,
-          size: 54,
+          size: Y_AXIS_WIDTH,
           font: "10.5px -apple-system, BlinkMacSystemFont, sans-serif",
           splits: mode === "log" ? symlogSplits : binaryLinearSplits,
           values:
@@ -443,7 +403,7 @@ export function TimeSeriesChart(props: TimeSeriesChartProps) {
           ticks: { show: true, stroke: rightAxisLine, width: 1, size: 4 },
           grid: { show: false },
           gap: 5,
-          size: 54,
+          size: Y_AXIS_WIDTH,
           font: "10.5px -apple-system, BlinkMacSystemFont, sans-serif",
           splits: mode === "log" ? symlogSplits : binaryLinearSplits,
           values:
@@ -472,7 +432,8 @@ export function TimeSeriesChart(props: TimeSeriesChartProps) {
               if (dist <= 8 && props.onLockIndex) {
                 const idx = u.cursor.idx;
                 if (idx != null && idx >= 0 && idx < latestRawData[0].length) {
-                  props.onLockIndex(latestLockedIdx === idx ? null : idx);
+                  const curLocked = untrack(() => props.lockedIndex);
+                  props.onLockIndex(curLocked === idx ? null : idx);
                 }
               }
             };
@@ -482,7 +443,7 @@ export function TimeSeriesChart(props: TimeSeriesChartProps) {
         ],
         draw: [
           (u) => {
-            const idx = latestLockedIdx;
+            const idx = untrack(() => props.lockedIndex);
             if (idx == null || idx < 0 || idx >= u.data[0].length) return;
             const xVal = u.data[0][idx];
             if (xVal == null) return;
@@ -564,7 +525,6 @@ export function TimeSeriesChart(props: TimeSeriesChartProps) {
     latestBucketSec = untrack(() => props.bucketSec);
     latestBucketStates = untrack(() => props.bucketStates);
     latestCompare = untrack(() => props.compareSeries);
-    latestLockedIdx = untrack(() => props.lockedIndex);
     setHoverInfo(null);
     plot = new uPlot(opts, untrack(plotData), containerRef);
   });
@@ -580,9 +540,9 @@ export function TimeSeriesChart(props: TimeSeriesChartProps) {
     }
   });
 
-  // Redraw highlight band whenever lockedIndex changes
+  // Redraw highlight band whenever lockedIndex changes (manual lock/unlock or shift)
   createEffect(() => {
-    latestLockedIdx = props.lockedIndex;
+    void props.lockedIndex;
     plot?.redraw(false, true);
   });
 
@@ -673,31 +633,6 @@ export function TimeSeriesChart(props: TimeSeriesChartProps) {
             </button>
           </Show>
 
-          {/* Jump to Peak button */}
-          <Show when={peakIndex() !== null && props.onLockIndex}>
-            <button
-              type="button"
-              onClick={() => {
-                const idx = peakIndex();
-                if (idx !== null) props.onLockIndex?.(idx);
-              }}
-              class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10.5px] font-medium cursor-pointer transition-colors"
-              style={{
-                background:
-                  props.lockedIndex === peakIndex() && peakIndex() !== null
-                    ? "var(--accent-soft)"
-                    : "var(--surface-control)",
-                color:
-                  props.lockedIndex === peakIndex() && peakIndex() !== null
-                    ? "var(--accent)"
-                    : "var(--label-secondary)",
-              }}
-            >
-              <PeakIcon class="w-3 h-3" />
-              <span>{t("overview.jumpPeak")}</span>
-            </button>
-          </Show>
-
           <Show when={props.canFocusActive && !props.isZoomed && props.onFocusActive}>
             <button
               type="button"
@@ -780,7 +715,7 @@ export function TimeSeriesChart(props: TimeSeriesChartProps) {
               </Show>
               <Show
                 when={
-                  info().state !== "collected" &&
+                  ["partial", "unknown", "uncollected"].includes(info().state) &&
                   info().down !== null &&
                   info().up !== null
                 }
@@ -843,20 +778,31 @@ export function TimeSeriesChart(props: TimeSeriesChartProps) {
 
       <div ref={containerRef} class="w-full h-[186px] cursor-crosshair" />
 
-      {/* Coverage Quality Strip aligned with uPlot plotting area (54px y-axes on left & right) */}
-      <Show when={coverageBarRuns().length > 0}>
-        <div class="mt-1 px-[54px]">
+      {/* Align the coverage strip with the plot inside both axes and padding. */}
+      <Show when={coverageSpans().length > 0}>
+        <div
+          class="mt-1"
+          style={{
+            "padding-left": `${Y_AXIS_WIDTH + PLOT_LEFT_PADDING}px`,
+            "padding-right": `${Y_AXIS_WIDTH + PLOT_RIGHT_PADDING}px`,
+          }}
+        >
           <div
-            class="w-full h-[5px] rounded-full overflow-hidden flex"
+            class="coverage-strip relative w-full h-[5px] rounded-full overflow-hidden"
             style={{ background: "var(--rank-track)" }}
             title={t("cov.title")}
           >
-            <For each={coverageBarRuns()}>
-              {(run) => (
+            <For each={coverageSpans()}>
+              {(span) => (
                 <div
-                  class={`h-full cov-seg-${run.state}`}
-                  style={{ flex: `${run.count} 1 0%` }}
-                  title={t(stateLabelKey(run.state))}
+                  class={`absolute inset-y-0 cov-seg-${span.state}`}
+                  style={{
+                    left: span.state === "uncollected"
+                      ? `min(${span.left}%, 100% - 2px)`
+                      : `${span.left}%`,
+                    width: `${span.width}%`,
+                  }}
+                  title={t(stateLabelKey(span.state))}
                 />
               )}
             </For>
@@ -864,7 +810,7 @@ export function TimeSeriesChart(props: TimeSeriesChartProps) {
         </div>
       </Show>
 
-      {/* Textual Coverage Notice + View Gaps button (accessible alongside hatched texture) */}
+      {/* Coverage notice and gap details */}
       <Show when={gapNoticeText()}>
         {(msg) => (
           <div class="mt-2 flex flex-wrap items-center justify-between gap-2 px-1 text-[11px]">
@@ -872,7 +818,8 @@ export function TimeSeriesChart(props: TimeSeriesChartProps) {
             <Show when={props.onViewGaps}>
               <button
                 type="button"
-                onClick={props.onViewGaps}
+                data-cov-trigger="true"
+                onClick={(e) => props.onViewGaps?.(e.currentTarget.getBoundingClientRect())}
                 class="text-[11px] font-medium cursor-pointer hover:underline shrink-0"
                 style={{ color: "var(--accent)" }}
               >

@@ -4,6 +4,7 @@ import {
   createResource,
   createSignal,
   For,
+  type JSX,
   onCleanup,
   onMount,
   Show,
@@ -19,6 +20,7 @@ import {
   ChevronRightIcon,
   CloseIcon,
   CopyIcon,
+  ExportIcon,
   FilterIcon,
   PlusIcon,
   RefreshIcon,
@@ -29,6 +31,7 @@ import { TimeRangePicker } from "../components/common/TimeRangePicker";
 import { UnifiedToolbar } from "../components/layout/UnifiedToolbar";
 import { BucketInspectionBar } from "../components/overview/BucketInspectionBar";
 import { CoverageDetailsPopover } from "../components/overview/CoverageDetailsPopover";
+import { ExportPreviewModal, type ExportPreviewPayload } from "../components/overview/ExportPreviewModal";
 import { locale, t, type I18nKey } from "../i18n";
 import {
   getAppProcesses,
@@ -46,6 +49,7 @@ import type {
   HistoryOverviewSnapshot,
   MetricDeltaDto,
   OverviewSnapshot,
+  ProtocolFilter,
   ProxyShareDeltaDto,
   RankItem,
   RankSortMode,
@@ -56,8 +60,12 @@ import type {
 import {
   activePage,
   appSettings,
+  commandPaletteOpen,
+  exportPreviewOpen,
   inspectInConnections,
   latestTick,
+  openCommandPalette,
+  setExportPreviewOpen,
   windowVisible,
 } from "../stores/appStore";
 import {
@@ -79,6 +87,7 @@ import {
   livePaused,
   manualRefresh,
   overviewOrigin,
+  protocolFilter,
   proxyMode,
   rangeIntent,
   refreshTick,
@@ -88,6 +97,7 @@ import {
   rollingPreset,
   selectZoomRange,
   setChartScale,
+  setProtocolFilter,
   setProxyMode,
   setShowCompareOverlay,
   setTrafficScope,
@@ -99,6 +109,16 @@ import {
   zoomRange,
   type FilterChip,
 } from "../stores/filterStore";
+import {
+  maskAppName,
+  maskChipDisplay,
+  maskDomain,
+  maskProcessName,
+  maskProxyGroup,
+  maskProxyNode,
+  maskRule,
+  maskTargetGroups,
+} from "../stores/privacyStore";
 import {
   formatBytes,
   formatCompactBytes,
@@ -135,7 +155,6 @@ interface ContextMenuState {
   y: number;
   chip: Omit<FilterChip, "mode">;
   canExclude: boolean;
-  copyText: string;
   liveSearch: string;
 }
 
@@ -146,7 +165,6 @@ interface DimensionListState {
   hasMore: boolean;
   other?: RankedDimensionPage["other"];
   loading: boolean;
-  serverFiltered: boolean;
 }
 
 function emptyDimState(sort: RankSortMode = "total"): DimensionListState {
@@ -157,11 +175,10 @@ function emptyDimState(sort: RankSortMode = "total"): DimensionListState {
     hasMore: false,
     other: undefined,
     loading: false,
-    serverFiltered: false,
   };
 }
 
-function pageToDimState(page: RankedDimensionPage, sort: RankSortMode, serverFiltered = false): DimensionListState {
+function pageToDimState(page: RankedDimensionPage, sort: RankSortMode): DimensionListState {
   return {
     sort,
     items: page.items,
@@ -169,7 +186,6 @@ function pageToDimState(page: RankedDimensionPage, sort: RankSortMode, serverFil
     hasMore: page.hasMore,
     other: page.other,
     loading: false,
-    serverFiltered,
   };
 }
 
@@ -179,6 +195,20 @@ function liveItemsToDelta(items: RankItem[]): DeltaRankItem[] {
     stableKey: item.key,
     deltaStatus: "off",
   }));
+}
+
+function barPctForSort(item: { totalBytes: number; downBytes: number; upBytes: number; share: number }, sort: RankSortMode, metricMax: number): number {
+  if (sort === "down") {
+    return item.downBytes > 0 && metricMax > 0
+      ? Math.min(100, Math.max(1.2, (item.downBytes / metricMax) * 100))
+      : 0;
+  }
+  if (sort === "up") {
+    return item.upBytes > 0 && metricMax > 0
+      ? Math.min(100, Math.max(1.2, (item.upBytes / metricMax) * 100))
+      : 0;
+  }
+  return item.totalBytes > 0 ? Math.min(100, Math.max(1.2, item.share * 100)) : 0;
 }
 
 function isMatchRule(item: RankItem): boolean {
@@ -194,7 +224,7 @@ function formatChipText(chip: FilterChip): string {
     entryGroup: "overview.chip.entryGroup",
     rule: "overview.chip.rule",
   };
-  const base = `${t(prefixMap[chip.kind])}: ${chip.label}`;
+  const base = `${t(prefixMap[chip.kind])}: ${maskChipDisplay(chip)}`;
   return chip.mode === "exclude" ? `${t("filter.excludePrefix")} ${base}` : base;
 }
 
@@ -273,6 +303,21 @@ function DeltaPill(props: {
   );
 }
 
+function KpiDeltaLine(props: { children: JSX.Element; throughNote?: string | null }) {
+  return (
+    <div class="mt-1 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[10.5px] tabular-nums">
+      {props.children}
+      <Show when={props.throughNote}>
+        {(note) => (
+          <span class="text-[9.5px] truncate lg:max-xl:basis-full" style={{ color: "var(--label-tertiary)" }}>
+            {note()}
+          </span>
+        )}
+      </Show>
+    </div>
+  );
+}
+
 function KpiDeltaRow(props: {
   delta?: MetricDeltaDto;
   isCount?: boolean;
@@ -299,13 +344,12 @@ function KpiDeltaRow(props: {
         };
         const suffixText = () => {
           if (d().status === "new") return t("delta.new");
-          if (d().status === "limited") return t("delta.limited");
           if (d().deltaPct != null) return formatSignedPct(d().deltaPct!);
           return null;
         };
 
         return (
-          <div class="mt-1 flex flex-wrap items-center gap-1.5 text-[10.5px] tabular-nums">
+          <KpiDeltaLine throughNote={props.throughNote}>
             <span class="font-semibold" style={{ color: color() }}>
               {mainText()}
             </span>
@@ -314,83 +358,54 @@ function KpiDeltaRow(props: {
                 <span
                   class="px-1 rounded text-[9.5px] font-medium"
                   style={{
-                    background:
-                      d().status === "limited"
-                        ? "var(--status-warn-soft)"
-                        : d().status === "new"
-                        ? "var(--accent-soft)"
-                        : "var(--surface-control)",
-                    color:
-                      d().status === "limited"
-                        ? "var(--status-warn)"
-                        : d().status === "new"
-                        ? "var(--accent)"
-                        : "var(--label-secondary)",
+                    background: d().status === "new" ? "var(--accent-soft)" : "var(--surface-control)",
+                    color: d().status === "new" ? "var(--accent)" : "var(--label-secondary)",
                   }}
                 >
                   {suf()}
                 </span>
               )}
             </Show>
-            <Show when={props.throughNote}>
-              {(note) => (
-                <span class="text-[9.5px] truncate" style={{ color: "var(--label-tertiary)" }}>
-                  {note()}
-                </span>
-              )}
-            </Show>
-          </div>
+          </KpiDeltaLine>
         );
       }}
     </Show>
   );
 }
 
-function ProxyShareDeltaRow(props: { delta?: ProxyShareDeltaDto }) {
+function ProxyShareDeltaRow(props: { delta?: ProxyShareDeltaDto; throughNote?: string | null }) {
+  const pp = createMemo(() => {
+    const d = props.delta;
+    return d?.deltaPp ?? (d?.comparePct != null ? d.currentPct - d.comparePct : null);
+  });
   return (
-    <Show when={props.delta && props.delta.status !== "off" ? props.delta : undefined}>
-      {(d) => (
-        <div class="mt-1 flex items-center gap-1.5 text-[10.5px] tabular-nums">
-          <Show
-            when={d().status === "comparable" && d().deltaPp != null}
-            fallback={
-              <span
-                class="text-[10px] font-medium"
-                style={{
-                  color:
-                    d().status === "limited" ? "var(--status-warn)" : "var(--label-tertiary)",
-                }}
-              >
-                {d().status === "limited"
-                  ? t("delta.limited")
-                  : d().status === "unchanged"
-                  ? t("delta.unchanged")
-                  : t("delta.uncomparable")}
-              </span>
-            }
-          >
-            <span
-              class="font-semibold"
-              style={{
-                color:
-                  (d().deltaPp ?? 0) > 0
-                    ? "var(--accent)"
-                    : (d().deltaPp ?? 0) < 0
-                    ? "var(--label-secondary)"
-                    : "var(--label-tertiary)",
-              }}
-            >
-              {formatSignedPp(d().deltaPp!, locale())}
+    <Show when={props.delta && props.delta.status !== "off"}>
+      <KpiDeltaLine throughNote={props.throughNote}>
+        <Show
+          when={pp() != null}
+          fallback={
+            <span class="text-[10px] font-medium" style={{ color: "var(--label-tertiary)" }}>
+              {props.delta?.status === "unchanged" ? t("delta.unchanged") : t("delta.uncomparable")}
             </span>
-          </Show>
-        </div>
-      )}
+          }
+        >
+          <span
+            class="font-semibold"
+            style={{
+              color: pp()! > 0 ? "var(--accent)" : pp()! < 0 ? "var(--label-secondary)" : "var(--label-tertiary)",
+            }}
+          >
+            {formatSignedPp(pp()!, locale())}
+          </span>
+        </Show>
+      </KpiDeltaLine>
     </Show>
   );
 }
 
 function SortToggle(props: {
   sort: RankSortMode;
+  canDelta: boolean;
   onChange: (next: RankSortMode) => void;
 }) {
   const isDelta = () => props.sort === "delta_desc" || props.sort === "delta_asc";
@@ -400,43 +415,62 @@ function SortToggle(props: {
         type="button"
         data-active={props.sort === "total"}
         onClick={() => props.onChange("total")}
+        title={t("rank.sortTotal")}
         class="macos-segmented-btn !py-0.5 !px-1.5 !text-[10.5px]"
       >
-        {t("rank.sortTraffic")}
+        {t("rank.sortTotalShort")}
       </button>
       <button
         type="button"
-        data-active={isDelta()}
-        onClick={() =>
-          props.onChange(props.sort === "delta_desc" ? "delta_asc" : "delta_desc")
-        }
-        title={
-          props.sort === "delta_asc" ? t("rank.sortDeltaAsc") : t("rank.sortDeltaDesc")
-        }
+        data-active={props.sort === "down"}
+        onClick={() => props.onChange("down")}
+        title={t("rank.sortDown")}
         class="macos-segmented-btn !py-0.5 !px-1.5 !text-[10.5px]"
       >
-        {t("rank.sortDelta")}
-        <Show when={isDelta()}>
-          <span class="ml-0.5">{props.sort === "delta_asc" ? "↑" : "↓"}</span>
-        </Show>
+        ↓
       </button>
+      <button
+        type="button"
+        data-active={props.sort === "up"}
+        onClick={() => props.onChange("up")}
+        title={t("rank.sortUp")}
+        class="macos-segmented-btn !py-0.5 !px-1.5 !text-[10.5px]"
+      >
+        ↑
+      </button>
+      <Show when={props.canDelta}>
+        <button
+          type="button"
+          data-active={isDelta()}
+          onClick={() =>
+            props.onChange(props.sort === "delta_desc" ? "delta_asc" : "delta_desc")
+          }
+          title={
+            props.sort === "delta_asc" ? t("rank.sortDeltaAsc") : t("rank.sortDeltaDesc")
+          }
+          class="macos-segmented-btn !py-0.5 !px-1.5 !text-[10.5px]"
+        >
+          {t("rank.sortDelta")}
+          <Show when={isDelta()}>
+            <span class="ml-0.5">{props.sort === "delta_asc" ? "↑" : "↓"}</span>
+          </Show>
+        </button>
+      </Show>
     </div>
   );
 }
 
 export function OverviewPage() {
   let rootRef: HTMLDivElement | undefined;
+  let filterPopoverRef: HTMLDivElement | undefined;
 
   const [contentWidth, setContentWidth] = createSignal(900);
   const [isAutoTicking, setIsAutoTicking] = createSignal(false);
-  const [datePopoverOpen, setDatePopoverOpen] = createSignal(false);
+  const [timePopoverOpen, setTimePopoverOpen] = createSignal(false);
+  const [filterPopoverOpen, setFilterPopoverOpen] = createSignal(false);
   const [coverageOpen, setCoverageOpen] = createSignal(false);
+  const [coverageAnchorRect, setCoverageAnchorRect] = createSignal<DOMRect | null>(null);
   const [moreChipsOpen, setMoreChipsOpen] = createSignal(false);
-
-  // Per-card quick search
-  const [appSearch, setAppSearch] = createSignal("");
-  const [domainSearch, setDomainSearch] = createSignal("");
-  const [ruleSearch, setRuleSearch] = createSignal("");
 
   // Per-dimension sort & paginated lists (history mode)
   const [appSort, setAppSort] = createSignal<RankSortMode>("total");
@@ -462,20 +496,24 @@ export function OverviewPage() {
   const [loading, setLoading] = createSignal(false);
   const [queryError, setQueryError] = createSignal<string | null>(null);
 
-  // Locked chart bucket inspection state
-  const [lockedIndex, setLockedIndex] = createSignal<number | null>(null);
+  // Locked chart bucket inspection state (anchored by bucket startTs so cursor tracks live shifts)
+  const [lockedStartTs, setLockedStartTs] = createSignal<number | null>(null);
   const [bucketDetail, setBucketDetail] = createSignal<BucketInspectionDto | null>(null);
   const [bucketLoading, setBucketLoading] = createSignal(false);
   const [bucketError, setBucketError] = createSignal<string | null>(null);
 
   let mainReqSeq = 0;
   let inspectReqSeq = 0;
+  let lastInspectedIdentity = "";
+  let lastInspectedBytes = "";
   let pendingRefreshOnShow = false;
   const dimReqSeq: Record<DimensionKind, number> = { app: 0, domain: 0, proxy: 0, rule: 0 };
-  const searchTimers: Partial<Record<DimensionKind, number>> = {};
 
-  const compactToolbar = createMemo(
-    () => contentWidth() < (locale() === "en" ? 820 : 760)
+  const compactTime = createMemo(
+    () => contentWidth() < (locale() === "en" ? 780 : 820)
+  );
+  const compactControls = createMemo(
+    () => contentWidth() < (locale() === "en" ? 620 : 640)
   );
   const compactChips = createMemo(() => contentWidth() < 740);
 
@@ -484,7 +522,13 @@ export function OverviewPage() {
       setCtxMenu(null);
       setMoreChipsOpen(false);
     };
+    const onDocMouseDown = (e: MouseEvent) => {
+      if (filterPopoverOpen() && filterPopoverRef && !filterPopoverRef.contains(e.target as Node)) {
+        setFilterPopoverOpen(false);
+      }
+    };
     window.addEventListener("click", closeMenu);
+    window.addEventListener("mousedown", onDocMouseDown);
     window.addEventListener("scroll", closeMenu, true);
 
     const ro = new ResizeObserver((entries) => {
@@ -493,30 +537,32 @@ export function OverviewPage() {
     });
     if (rootRef) ro.observe(rootRef);
 
-    // Unified Esc priority hierarchy: popover -> locked bucket -> zoom -> dimension chips
+    // Unified Esc priority hierarchy: modals -> popovers -> locked bucket -> zoom -> dimension chips
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key !== "Escape" || activePage() !== "overview") return;
+      if (commandPaletteOpen() || exportPreviewOpen()) return;
       const tag = (e.target as HTMLElement | null)?.tagName;
       const editingInput = tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT";
-      if (editingInput) {
-        if (datePopoverOpen()) {
-          e.preventDefault();
-          setDatePopoverOpen(false);
-        }
-        return;
-      }
+      if (editingInput) return;
 
-      if (ctxMenu() || datePopoverOpen() || coverageOpen() || moreChipsOpen()) {
+      if (
+        ctxMenu() ||
+        timePopoverOpen() ||
+        filterPopoverOpen() ||
+        coverageOpen() ||
+        moreChipsOpen()
+      ) {
         e.preventDefault();
         setCtxMenu(null);
-        setDatePopoverOpen(false);
+        setTimePopoverOpen(false);
+        setFilterPopoverOpen(false);
         setCoverageOpen(false);
         setMoreChipsOpen(false);
         return;
       }
-      if (lockedIndex() !== null) {
+      if (lockedStartTs() !== null) {
         e.preventDefault();
-        setLockedIndex(null);
+        setLockedStartTs(null);
         return;
       }
       if (zoomRange() !== null) {
@@ -524,7 +570,11 @@ export function OverviewPage() {
         resetZoom();
         return;
       }
-      if (chips().length > 0 || trafficScope() === "proxy_and_direct") {
+      if (
+        chips().length > 0 ||
+        protocolFilter() !== "all" ||
+        trafficScope() === "proxy_and_direct"
+      ) {
         e.preventDefault();
         clearAllChips();
       }
@@ -533,30 +583,31 @@ export function OverviewPage() {
 
     onCleanup(() => {
       window.removeEventListener("click", closeMenu);
+      window.removeEventListener("mousedown", onDocMouseDown);
       window.removeEventListener("scroll", closeMenu, true);
       window.removeEventListener("keydown", onKeyDown);
       ro.disconnect();
-      Object.values(searchTimers).forEach((id) => {
-        if (id !== undefined) window.clearTimeout(id);
-      });
     });
   });
 
-  // Reset locked point & delta sorts when switching out of comparison or changing range
+  // Reset locked point & coverage popover when changing range
   createEffect(() => {
     void rangeIntent();
     void zoomRange();
-    setLockedIndex(null);
+    lastInspectedIdentity = "";
+    lastInspectedBytes = "";
+    setLockedStartTs(null);
     setBucketDetail(null);
     setBucketError(null);
+    setCoverageOpen(false);
   });
 
   createEffect(() => {
     if (compareMode() === "off") {
-      if (appSort() !== "total") setAppSort("total");
-      if (domainSort() !== "total") setDomainSort("total");
-      if (proxySort() !== "total") setProxySort("total");
-      if (ruleSort() !== "total") setRuleSort("total");
+      if (appSort() === "delta_desc" || appSort() === "delta_asc") setAppSort("total");
+      if (domainSort() === "delta_desc" || domainSort() === "delta_asc") setDomainSort("total");
+      if (proxySort() === "delta_desc" || proxySort() === "delta_asc") setProxySort("total");
+      if (ruleSort() === "delta_desc" || ruleSort() === "delta_asc") setRuleSort("total");
     }
   });
 
@@ -578,7 +629,10 @@ export function OverviewPage() {
     void tick;
 
     if (liveMode) {
-      const filter = activeLiveTrafficFilter();
+      const filter = {
+        ...activeLiveTrafficFilter(),
+        sorts: { app: appSort(), domain: domainSort(), proxy: proxySort(), rule: ruleSort() },
+      };
       const seq = ++mainReqSeq;
       setLoading(true);
       setQueryError(null);
@@ -648,50 +702,29 @@ export function OverviewPage() {
         setHistorySnap(snap);
 
         const syncDim = (
-          dim: "app" | "domain" | "rule",
+          dim: DimensionKind,
           page: RankedDimensionPage,
           sentSort: RankSortMode,
           curSort: RankSortMode,
-          searchVal: string,
           setDim: typeof setAppDim
         ) => {
-          const q = searchVal.trim();
-          if ((q && page.hasMore) || curSort !== sentSort) {
+          // Even if the sort changed mid-flight, never keep rows from the previous filter.
+          setDim(pageToDimState(page, sentSort));
+          if (curSort !== sentSort) {
             fetchDimensionPage(dim, {
               sort: curSort,
-              search: q,
               offset: 0,
               append: false,
               anchorTs: snap.range.cutoffTs,
               silent: wasAutoTick,
             });
-          } else {
-            setDim(pageToDimState(page, curSort, false));
           }
         };
 
-        syncDim("app", snap.apps, aSort, untrack(appSort), untrack(appSearch), setAppDim);
-        syncDim(
-          "domain",
-          snap.domains,
-          dSort,
-          untrack(domainSort),
-          untrack(domainSearch),
-          setDomainDim
-        );
-        const curProxySort = untrack(proxySort);
-        if (curProxySort !== prSort) {
-          fetchDimensionPage("proxy", {
-            sort: curProxySort,
-            offset: 0,
-            append: false,
-            anchorTs: snap.range.cutoffTs,
-            silent: wasAutoTick,
-          });
-        } else {
-          setProxyDim(pageToDimState(snap.proxies, curProxySort, false));
-        }
-        syncDim("rule", snap.rules, rSort, untrack(ruleSort), untrack(ruleSearch), setRuleDim);
+        syncDim("app", snap.apps, aSort, untrack(appSort), setAppDim);
+        syncDim("domain", snap.domains, dSort, untrack(domainSort), setDomainDim);
+        syncDim("proxy", snap.proxies, prSort, untrack(proxySort), setProxyDim);
+        syncDim("rule", snap.rules, rSort, untrack(ruleSort), setRuleDim);
 
         setQueryError(null);
         setLoading(false);
@@ -705,25 +738,23 @@ export function OverviewPage() {
       });
   });
 
-  // Fetch single dimension page (for Load More pagination, server-side search, or sort change)
+  // Fetch single dimension page (for Load More pagination or sort change)
   const fetchDimensionPage = (
     dim: DimensionKind,
     opts: {
       sort: RankSortMode;
-      search?: string;
       offset: number;
       append?: boolean;
       anchorTs?: number | null;
       silent?: boolean;
     }
   ) => {
-    if (isLiveRingMode()) return;
-    if (searchTimers[dim] !== undefined) {
-      window.clearTimeout(searchTimers[dim]);
-      searchTimers[dim] = undefined;
-    }
+    if (isLiveRingMode() || (opts.append && loading())) return;
     const snap = historySnap();
+    const parentSeq = mainReqSeq;
     const seq = ++dimReqSeq[dim];
+    const isCurrent = () =>
+      parentSeq === mainReqSeq && seq === dimReqSeq[dim] && snap === historySnap();
     const setDim =
       dim === "app"
         ? setAppDim
@@ -734,7 +765,7 @@ export function OverviewPage() {
         : setRuleDim;
 
     if (!opts.silent) {
-      setDim((prev) => ({ ...prev, loading: true, sort: opts.sort }));
+      setDim((prev) => ({ ...prev, loading: true }));
     }
 
     void getHistoryDimensionPage({
@@ -747,12 +778,11 @@ export function OverviewPage() {
       domainMode: "root",
       proxyMode: proxyMode(),
       sort: opts.sort,
-      search: opts.search?.trim() || undefined,
       offset: opts.offset,
       limit: 100,
     })
       .then((page) => {
-        if (seq !== dimReqSeq[dim]) return;
+        if (!isCurrent()) return;
         if (!windowVisible() || activePage() !== "overview") {
           setDim((prev) => ({ ...prev, loading: false }));
           return;
@@ -764,12 +794,12 @@ export function OverviewPage() {
           hasMore: page.hasMore,
           other: page.other,
           loading: false,
-          serverFiltered: Boolean(opts.search?.trim()),
         }));
       })
-      .catch(() => {
-        if (seq !== dimReqSeq[dim]) return;
+      .catch((err) => {
+        if (!isCurrent()) return;
         setDim((prev) => ({ ...prev, loading: false }));
+        setQueryError(formatQueryError(String(err)));
       });
   };
 
@@ -779,28 +809,8 @@ export function OverviewPage() {
     else if (dim === "proxy") setProxySort(next);
     else setRuleSort(next);
 
-    const search =
-      dim === "app" ? appSearch() : dim === "domain" ? domainSearch() : dim === "rule" ? ruleSearch() : "";
-    fetchDimensionPage(dim, { sort: next, search, offset: 0, append: false });
-  };
-
-  const handleDimensionSearchInput = (dim: "app" | "domain" | "rule", value: string) => {
-    if (dim === "app") setAppSearch(value);
-    else if (dim === "domain") setDomainSearch(value);
-    else setRuleSearch(value);
-
-    if (isLiveRingMode()) return;
-    const state = dim === "app" ? appDim() : dim === "domain" ? domainDim() : ruleDim();
-    // Local instant filter when entire dimension is already loaded; server-side search when paginated!
-    if (!state.hasMore && !state.serverFiltered && state.totalCount <= 100) return;
-
-    if (searchTimers[dim] !== undefined) {
-      window.clearTimeout(searchTimers[dim]);
-    }
-    searchTimers[dim] = window.setTimeout(() => {
-      const sort = dim === "app" ? appSort() : dim === "domain" ? domainSort() : ruleSort();
-      fetchDimensionPage(dim, { sort, search: value, offset: 0, append: false });
-    }, 200);
+    if (isLiveRingMode() || loading()) return;
+    fetchDimensionPage(dim, { sort: next, offset: 0, append: false });
   };
 
   // Resolved TrafficFilter for child drill-downs (uses exact active snapshot bounds, never re-clocks!)
@@ -825,9 +835,9 @@ export function OverviewPage() {
   const [appProcesses] = createResource(
     () => {
       const id = expandedAppId();
-      if (id === null) return null;
+      if (id === null || (!isLiveRingMode() && historySnap()?.range.dataTier === "day")) return null;
       const ctx = drilldownContext();
-      return { filter: ctx.filter, halfOpen: ctx.halfOpen, appId: id };
+      return { filter: { ...ctx.filter, sorts: { app: appSort() } }, halfOpen: ctx.halfOpen, appId: id };
     },
     ({ filter, halfOpen, appId }) => getAppProcesses(filter, appId, halfOpen)
   );
@@ -837,7 +847,7 @@ export function OverviewPage() {
       const root = expandedRootDomain();
       if (!root) return null;
       const ctx = drilldownContext();
-      return { filter: ctx.filter, halfOpen: ctx.halfOpen, root };
+      return { filter: { ...ctx.filter, sorts: { domain: domainSort() } }, halfOpen: ctx.halfOpen, root };
     },
     ({ filter, halfOpen, root }) => getDomainChildren(filter, root, halfOpen)
   );
@@ -917,7 +927,37 @@ export function OverviewPage() {
     return d.coverage[0]?.startTs ?? null;
   });
 
-  // Bucket inspection effect: fires at most ONE IPC when a valid bucket is locked
+  // Dynamically map locked timestamp -> current array index so the vertical bar tracks live curve shifts
+  const lockedIndex = createMemo<number | null>(() => {
+    const ts = lockedStartTs();
+    if (ts === null) return null;
+    const series = activeSeries();
+    if (!series || series[0].length === 0) return null;
+    const idx = series[0].indexOf(ts);
+    return idx >= 0 ? idx : null;
+  });
+
+  // Automatically release lock when the locked bucket scrolls off the left edge of the active window
+  createEffect(() => {
+    const ts = lockedStartTs();
+    if (ts === null) return;
+    const series = activeSeries();
+    if (series[0].length > 0 && series[0].indexOf(ts) === -1) {
+      setLockedStartTs(null);
+    }
+  });
+
+  const handleLockIndex = (idx: number | null) => {
+    if (idx === null) {
+      setLockedStartTs(null);
+      return;
+    }
+    const series = activeSeries();
+    const ts = series[0][idx];
+    setLockedStartTs(ts !== undefined ? ts : null);
+  };
+
+  // Bucket inspection preview derived from dynamic lockedIndex
   const lockedBucketPreview = createMemo(() => {
     const idx = lockedIndex();
     if (idx === null) return null;
@@ -938,9 +978,17 @@ export function OverviewPage() {
     return { idx, startTs, endTs, down, up, state, reason };
   });
 
+  // Inspect locked bucket without redundant IPCs or flickering across background live ticks
   createEffect(() => {
     const preview = lockedBucketPreview();
+    const filter = activeDimensionFilter();
+    const pMode = proxyMode();
+    const live = isLiveRingMode();
+
     if (!preview) {
+      lastInspectedIdentity = "";
+      lastInspectedBytes = "";
+      inspectReqSeq++;
       setBucketDetail(null);
       setBucketLoading(false);
       setBucketError(null);
@@ -952,24 +1000,41 @@ export function OverviewPage() {
       (preview.state === "uncollected" || preview.state === "unknown") &&
       preview.down + preview.up === 0
     ) {
+      lastInspectedIdentity = "";
+      lastInspectedBytes = "";
+      inspectReqSeq++;
       setBucketDetail(null);
       setBucketLoading(false);
       setBucketError(null);
       return;
     }
 
-    const seq = ++inspectReqSeq;
-    setBucketLoading(true);
-    setBucketError(null);
-    setBucketDetail(null);
+    const identity = `${live ? "L" : "H"}|${preview.startTs}|${preview.endTs}|${pMode}|${JSON.stringify(filter)}`;
+    const bytesSig = `${preview.down}|${preview.up}`;
+    const sameBucket = identity === lastInspectedIdentity;
 
-    const hSnap = historySnap();
-    const lSnap = liveSnap();
-    const parentStart = isLiveRingMode()
+    // Historical bucket whose traffic did not change on background tick -> keep existing detail intact
+    if (sameBucket && bytesSig === lastInspectedBytes) {
+      return;
+    }
+
+    lastInspectedIdentity = identity;
+    lastInspectedBytes = bytesSig;
+
+    const seq = ++inspectReqSeq;
+    if (!sameBucket) {
+      setBucketLoading(true);
+      setBucketError(null);
+      setBucketDetail(null);
+    }
+
+    const hSnap = untrack(historySnap);
+    const lSnap = untrack(liveSnap);
+    const parentStart = live
       ? lSnap?.series[0][0]
       : hSnap?.range.effectiveStartTs;
-    const parentEnd = isLiveRingMode()
-      ? (lSnap?.series[0][lSnap.series[0].length - 1] ?? preview.endTs) + activeBucketSec()
+    const parentEnd = live
+      ? (lSnap?.series[0][lSnap.series[0].length - 1] ?? preview.endTs) + untrack(activeBucketSec)
       : hSnap?.range.effectiveEndTs;
 
     void inspectTimeBucket({
@@ -977,11 +1042,11 @@ export function OverviewPage() {
       endTs: preview.endTs,
       parentStartTs: parentStart,
       parentEndTs: parentEnd,
-      filter: activeDimensionFilter(),
+      filter,
       domainMode: "root",
-      proxyMode: proxyMode(),
-      preferLiveRing: isLiveRingMode(),
-      anchorTs: isLiveRingMode() ? null : hSnap?.range.cutoffTs ?? frozenAnchorTs(),
+      proxyMode: pMode,
+      preferLiveRing: live || hSnap?.range.dataTier === "second",
+      anchorTs: live ? null : hSnap?.range.cutoffTs ?? untrack(frozenAnchorTs),
     })
       .then((detail) => {
         if (seq !== inspectReqSeq) return;
@@ -990,6 +1055,7 @@ export function OverviewPage() {
           return;
         }
         setBucketDetail(detail);
+        setBucketError(null);
         setBucketLoading(false);
       })
       .catch((err) => {
@@ -1007,9 +1073,9 @@ export function OverviewPage() {
   ) => {
     e.preventDefault();
     e.stopPropagation();
-    const x = Math.min(e.clientX, window.innerWidth - 196);
-    const y = Math.min(e.clientY, window.innerHeight - 160);
-    setCtxMenu({ x, y, chip, canExclude, copyText: chip.label, liveSearch });
+    const x = Math.min(e.clientX, window.innerWidth - 208);
+    const y = Math.min(e.clientY, window.innerHeight - 190);
+    setCtxMenu({ x, y, chip, canExclude, liveSearch });
   };
 
   const showUserLoading = () => loading() && !isAutoTicking();
@@ -1096,38 +1162,76 @@ export function OverviewPage() {
     selectZoomRange(Math.max(series[0][0], e - pad), last + activeBucketSec());
   };
 
-  // Filtered lists for all 4 leaderboards
-  const visibleApps = createMemo<DeltaRankItem[]>(() => {
-    const list = isLiveRingMode() ? liveItemsToDelta(liveSnap()?.topApps ?? []) : appDim().items;
-    if (!isLiveRingMode() && appDim().serverFiltered) return list;
-    const q = appSearch().trim().toLowerCase();
-    return q ? list.filter((i) => i.name.toLowerCase().includes(q)) : list;
-  });
-
-  const visibleDomains = createMemo<DeltaRankItem[]>(() => {
-    const list = isLiveRingMode()
-      ? liveItemsToDelta(liveSnap()?.topDomains ?? [])
-      : domainDim().items;
-    if (!isLiveRingMode() && domainDim().serverFiltered) return list;
-    const q = domainSearch().trim().toLowerCase();
-    return q ? list.filter((i) => i.name.toLowerCase().includes(q)) : list;
-  });
-
-  const visibleProxies = createMemo<DeltaRankItem[]>(() =>
-    isLiveRingMode() ? liveItemsToDelta(liveSnap()?.topProxies ?? []) : proxyDim().items
+  // Sorted lists for all 4 leaderboards
+  const visibleApps = createMemo<DeltaRankItem[]>(() =>
+    isLiveRingMode()
+      ? liveItemsToDelta(liveSnap()?.topApps ?? [])
+      : appDim().items
   );
 
-  const visibleRules = createMemo<DeltaRankItem[]>(() => {
-    const list = isLiveRingMode() ? liveItemsToDelta(liveSnap()?.topRules ?? []) : ruleDim().items;
-    if (!isLiveRingMode() && ruleDim().serverFiltered) return list;
-    const q = ruleSearch().trim().toLowerCase();
-    return q
-      ? list.filter(
-          (i) =>
-            i.name.toLowerCase().includes(q) ||
-            (i.targetGroup ?? "").toLowerCase().includes(q)
-        )
-      : list;
+  const visibleDomains = createMemo<DeltaRankItem[]>(() =>
+    isLiveRingMode()
+      ? liveItemsToDelta(liveSnap()?.topDomains ?? [])
+      : domainDim().items
+  );
+
+  const visibleProxies = createMemo<DeltaRankItem[]>(() =>
+    isLiveRingMode()
+      ? liveItemsToDelta(liveSnap()?.topProxies ?? [])
+      : proxyDim().items
+  );
+
+  const visibleRules = createMemo<DeltaRankItem[]>(() =>
+    isLiveRingMode()
+      ? liveItemsToDelta(liveSnap()?.topRules ?? [])
+      : ruleDim().items
+  );
+
+  const sortedAppProcesses = createMemo(() =>
+    appProcesses.latest ?? []
+  );
+  const sortedDomainChildren = createMemo(() =>
+    domainChildren.latest ?? []
+  );
+
+  const isDayTier = createMemo(
+    () => !isLiveRingMode() && historySnap()?.range.dataTier === "day"
+  );
+
+  // Auto-collapse expanded app processes when entering Day tier (where process details are archived)
+  createEffect(() => {
+    if (isDayTier() && expandedAppId() !== null) {
+      setExpandedAppId(null);
+    }
+  });
+
+  const appMetricMax = createMemo(() => {
+    const s = appSort();
+    return visibleApps().reduce(
+      (max, it) => Math.max(max, s === "down" ? it.downBytes : s === "up" ? it.upBytes : it.totalBytes),
+      0
+    );
+  });
+  const domainMetricMax = createMemo(() => {
+    const s = domainSort();
+    return visibleDomains().reduce(
+      (max, it) => Math.max(max, s === "down" ? it.downBytes : s === "up" ? it.upBytes : it.totalBytes),
+      0
+    );
+  });
+  const ruleMetricMax = createMemo(() => {
+    const s = ruleSort();
+    return visibleRules().reduce(
+      (max, it) => Math.max(max, s === "down" ? it.downBytes : s === "up" ? it.upBytes : it.totalBytes),
+      0
+    );
+  });
+  const proxyMetricMax = createMemo(() => {
+    const s = proxySort();
+    return visibleProxies().reduce(
+      (max, it) => Math.max(max, s === "down" ? it.downBytes : s === "up" ? it.upBytes : it.totalBytes),
+      0
+    );
   });
 
   const chipState = (kind: FilterChip["kind"], value: string): "include" | "exclude" | null => {
@@ -1153,17 +1257,28 @@ export function OverviewPage() {
     return t("scope.all");
   };
 
-  // Show unified second strip only when natural/custom range, zoom, compare, filters, billing origin, or coverage notice exist
+  const hasCustomFilter = createMemo(
+    () => trafficScope() !== "proxy" || protocolFilter() !== "all"
+  );
+
+  const filterSummaryLabel = createMemo(() => {
+    if (!hasCustomFilter()) return t("filter.activeFilters");
+    const parts: string[] = [];
+    if (trafficScope() !== "proxy" || protocolFilter() !== "all") {
+      parts.push(scopeBadgeText());
+    }
+    if (protocolFilter() !== "all") {
+      parts.push(protocolFilter().toUpperCase());
+    }
+    return parts.join(" · ");
+  });
+
+  // Show unified second strip only when non-rolling range, zoom, compare, filters, billing origin, or coverage notice exist
   const hasCoverageNotice = createMemo(() => {
     if (isLiveRingMode()) return false;
     const cov = historySnap()?.coverage;
     if (!cov) return false;
-    return (
-      cov.missingSec > 0 ||
-      cov.unknownSec > 0 ||
-      cov.quality === "estimated" ||
-      cov.archivedPrecision !== "exact"
-    );
+    return cov.missingSec + cov.unknownSec > 0 || cov.archivedPrecision !== "exact";
   });
 
   const showContextStrip = createMemo(
@@ -1172,18 +1287,64 @@ export function OverviewPage() {
       zoomRange() !== null ||
       compareMode() !== "off" ||
       chips().length > 0 ||
+      protocolFilter() !== "all" ||
       trafficScope() === "proxy_and_direct" ||
       overviewOrigin() !== null ||
       hasCoverageNotice()
   );
+
+  const exportRangeLabel = createMemo(() => {
+    if (!isLiveRingMode() && historySnap()) {
+      const r = historySnap()!.range;
+      return formatRangeDisplay(r.effectiveStartTs, r.effectiveEndTs, locale());
+    }
+    const preset = rollingPreset();
+    return preset ? t(`time.${preset}` as I18nKey) : t("overview.title");
+  });
+
+  const canExport = createMemo(() => {
+    if (loading() || queryError() || pendingRefreshOnShow) return false;
+    if (isLiveRingMode()) return !!liveSnap();
+    return !!historySnap() && appDim().sort === appSort() && domainDim().sort === domainSort()
+      && proxyDim().sort === proxySort() && ruleDim().sort === ruleSort();
+  });
+
+  // A command-palette request may arrive before the first snapshot. Freeze the
+  // first matching result for the lifetime of this preview, including its filters.
+  const exportPayload = createMemo<ExportPreviewPayload | null>((previous) => {
+    if (!exportPreviewOpen()) return null;
+    if (previous) return previous;
+    if (!canExport()) return null;
+    return {
+      rangeLabel: exportRangeLabel(),
+      scope: trafficScope(),
+      protocol: protocolFilter(),
+      chips: chips(),
+      proxyDown: proxyDown(),
+      proxyUp: proxyUp(),
+      directDown: directDown(),
+      directUp: directUp(),
+      totalConns: totalConns(),
+      apps: visibleApps(),
+      domains: visibleDomains(),
+      proxies: visibleProxies(),
+      proxyMode: proxyMode(),
+      rules: visibleRules(),
+    };
+  }, null);
+  createEffect(() => {
+    if (exportPreviewOpen() && !exportPayload() && queryError()) setExportPreviewOpen(false);
+  });
+  onCleanup(() => setExportPreviewOpen(false));
 
   const coverageTriggerText = createMemo(() => {
     const cov = historySnap()?.coverage;
     if (!cov) return null;
     if (compactChips()) return t("cov.details");
     const collected = cov.activeSec + cov.estimatedSec + cov.partialSec;
-    if (cov.totalSec > 0 && collected < cov.totalSec) {
-      return `${t("cov.collectedApprox")} ${formatCoverageDuration(collected, locale())} / ${formatCoverageDuration(cov.totalSec, locale())}`;
+    const uncollected = cov.missingSec + cov.unknownSec;
+    if (cov.totalSec > 0 && uncollected > 0) {
+      return `${t("cov.collectedPrefix")} ${formatCoverageDuration(collected, locale())} / ${formatCoverageDuration(cov.totalSec, locale())}`;
     }
     return t("cov.details");
   });
@@ -1260,45 +1421,235 @@ export function OverviewPage() {
         }
         right={
           <>
+            {/* 1. Time Window Selector (6 rolling presets or compact dropdown) */}
             <TimeRangePicker
-              compact={compactToolbar()}
-              open={datePopoverOpen()}
-              onOpenChange={setDatePopoverOpen}
+              compact={compactTime()}
+              open={timePopoverOpen()}
+              onOpenChange={(open) => {
+                setTimePopoverOpen(open);
+                if (open) setFilterPopoverOpen(false);
+              }}
             />
 
-            {/* 3-Way Scope Selector: All | Proxy | Direct */}
-            <div class="macos-segmented">
-              <For
-                each={[
-                  { id: "all" as TrafficScope, key: "scope.all" as I18nKey },
-                  { id: "proxy" as TrafficScope, key: "scope.proxy" as I18nKey },
-                  { id: "direct" as TrafficScope, key: "scope.direct" as I18nKey },
-                ]}
+            {/* 2. Quick Search (⌘K, migrated from sidebar) */}
+            <Show
+              when={!compactControls()}
+              fallback={
+                <button
+                  type="button"
+                  onClick={openCommandPalette}
+                  title={t("overview.searchButtonTooltip")}
+                  class="macos-icon-btn"
+                >
+                  <SearchIcon class="w-3.5 h-3.5" />
+                </button>
+              }
+            >
+              <button
+                type="button"
+                onClick={openCommandPalette}
+                title={t("overview.searchButtonTooltip")}
+                class="inline-flex items-center gap-2 px-2.5 py-[4px] rounded-[8px] border text-[11.5px] cursor-pointer transition-colors hover:opacity-90 whitespace-nowrap"
+                style={{
+                  background: "var(--surface-control)",
+                  "border-color": "var(--separator)",
+                  color: "var(--label-secondary)",
+                }}
               >
-                {(opt) => (
+                <span class="inline-flex items-center gap-1.5">
+                  <SearchIcon class="w-3.5 h-3.5 opacity-75" />
+                  <span>{t("overview.searchButton")}</span>
+                </span>
+                <kbd
+                  class="px-1 py-0.2 rounded text-[9.5px] font-mono shrink-0"
+                  style={{
+                    background: "var(--surface-elevated)",
+                    color: "var(--label-tertiary)",
+                  }}
+                >
+                  ⌘K
+                </kbd>
+              </button>
+            </Show>
+
+            {/* 3. Unified Traffic Scope & Protocol Filter Popover */}
+            <div ref={filterPopoverRef} class="relative inline-flex items-center">
+              <Show
+                when={!compactControls()}
+                fallback={
                   <button
                     type="button"
-                    data-active={
-                      trafficScope() === opt.id ||
-                      (opt.id === "all" && trafficScope() === "proxy_and_direct")
-                    }
-                    onClick={() => setTrafficScope(opt.id)}
-                    class="macos-segmented-btn"
+                    onClick={() => {
+                      const next = !filterPopoverOpen();
+                      setFilterPopoverOpen(next);
+                      if (next) setTimePopoverOpen(false);
+                    }}
+                    title={`${t("filter.popoverTitle")}: ${scopeBadgeText()} · ${
+                      protocolFilter() === "all"
+                        ? t("protocol.allShort")
+                        : protocolFilter().toUpperCase()
+                    }`}
+                    data-active={hasCustomFilter() || filterPopoverOpen()}
+                    class="macos-icon-btn relative"
                   >
-                    {t(opt.key)}
+                    <FilterIcon class="w-3.5 h-3.5" />
+                    <Show when={hasCustomFilter()}>
+                      <span
+                        class="absolute top-1 right-1 w-1.5 h-1.5 rounded-full"
+                        style={{ background: "var(--accent)" }}
+                      />
+                    </Show>
                   </button>
-                )}
-              </For>
+                }
+              >
+                <button
+                  type="button"
+                  onClick={() => {
+                    const next = !filterPopoverOpen();
+                    setFilterPopoverOpen(next);
+                    if (next) setTimePopoverOpen(false);
+                  }}
+                  title={t("filter.popoverTitle")}
+                  class="inline-flex items-center gap-1.5 px-2.5 py-[4px] rounded-[8px] border text-[11.5px] font-medium cursor-pointer transition-colors whitespace-nowrap"
+                  style={{
+                    background:
+                      hasCustomFilter() || filterPopoverOpen()
+                        ? "var(--accent-soft)"
+                        : "var(--surface-control)",
+                    "border-color":
+                      hasCustomFilter() || filterPopoverOpen()
+                        ? "var(--accent-border)"
+                        : "var(--separator)",
+                    color:
+                      hasCustomFilter() || filterPopoverOpen()
+                        ? "var(--accent)"
+                        : "var(--label-secondary)",
+                  }}
+                >
+                  <FilterIcon class="w-3.5 h-3.5 opacity-85" />
+                  <span>{filterSummaryLabel()}</span>
+                  <ChevronDownIcon
+                    class={`w-3 h-3 opacity-75 transition-transform duration-150 ${
+                      filterPopoverOpen() ? "rotate-180" : ""
+                    }`}
+                  />
+                </button>
+              </Show>
+
+              <Show when={filterPopoverOpen()}>
+                <div
+                  class="macos-context-menu absolute right-0 top-full mt-1.5 z-50 !w-[252px] !p-3 space-y-3 text-xs"
+                  onClick={(e) => e.stopPropagation()}
+                >
+                  <div class="flex items-center justify-between gap-2">
+                    <span
+                      class="text-[11px] font-semibold"
+                      style={{ color: "var(--label-primary)" }}
+                    >
+                      {t("filter.popoverTitle")}
+                    </span>
+                    <Show when={hasCustomFilter()}>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setTrafficScope("proxy");
+                          setProtocolFilter("all");
+                        }}
+                        class="text-[10.5px] font-medium cursor-pointer hover:underline"
+                        style={{ color: "var(--accent)" }}
+                      >
+                        {t("filter.resetDefault")}
+                      </button>
+                    </Show>
+                  </div>
+
+                  {/* Scope Selector */}
+                  <div class="space-y-1.5">
+                    <div
+                      class="text-[10.5px] font-medium"
+                      style={{ color: "var(--label-secondary)" }}
+                    >
+                      {t("filter.scopeLabel")}
+                    </div>
+                    <div class="macos-segmented w-full grid grid-cols-3">
+                      <For
+                        each={[
+                          { id: "all" as TrafficScope, key: "scope.all" as I18nKey },
+                          { id: "proxy" as TrafficScope, key: "scope.proxy" as I18nKey },
+                          { id: "direct" as TrafficScope, key: "scope.direct" as I18nKey },
+                        ]}
+                      >
+                        {(opt) => (
+                          <button
+                            type="button"
+                            data-active={
+                              trafficScope() === opt.id ||
+                              (opt.id === "all" && trafficScope() === "proxy_and_direct")
+                            }
+                            onClick={() => setTrafficScope(opt.id)}
+                            class="macos-segmented-btn text-center"
+                          >
+                            {t(opt.key)}
+                          </button>
+                        )}
+                      </For>
+                    </div>
+                  </div>
+
+                  {/* Protocol Selector */}
+                  <div class="space-y-1.5">
+                    <div
+                      class="text-[10.5px] font-medium"
+                      style={{ color: "var(--label-secondary)" }}
+                    >
+                      {t("filter.protocolLabel")}
+                    </div>
+                    <div class="macos-segmented w-full grid grid-cols-3">
+                      <For
+                        each={[
+                          { id: "all" as ProtocolFilter, label: t("protocol.allShort") },
+                          { id: "tcp" as ProtocolFilter, label: "TCP" },
+                          { id: "udp" as ProtocolFilter, label: "UDP" },
+                        ]}
+                      >
+                        {(opt) => (
+                          <button
+                            type="button"
+                            data-active={protocolFilter() === opt.id}
+                            onClick={() => setProtocolFilter(opt.id)}
+                            class="macos-segmented-btn text-center"
+                          >
+                            {opt.label}
+                          </button>
+                        )}
+                      </For>
+                    </div>
+                  </div>
+                </div>
+              </Show>
             </div>
 
-            <button
-              type="button"
-              onClick={manualRefresh}
-              title={t("filter.refresh")}
-              class="macos-icon-btn"
-            >
-              <RefreshIcon class={`w-3.5 h-3.5 ${showUserLoading() ? "animate-spin" : ""}`} />
-            </button>
+            {/* 4. Actions: Export & Refresh */}
+            <div class="inline-flex items-center gap-1 shrink-0">
+              <button
+                type="button"
+                disabled={!canExport()}
+                onClick={() => setExportPreviewOpen(true)}
+                title={t("export.buttonTooltip")}
+                class="macos-icon-btn"
+              >
+                <ExportIcon class="w-3.5 h-3.5" />
+              </button>
+
+              <button
+                type="button"
+                onClick={manualRefresh}
+                title={t("filter.refresh")}
+                class="macos-icon-btn"
+              >
+                <RefreshIcon class={`w-3.5 h-3.5 ${showUserLoading() ? "animate-spin" : ""}`} />
+              </button>
+            </div>
           </>
         }
       />
@@ -1469,6 +1820,28 @@ export function OverviewPage() {
               </span>
             </Show>
 
+            {/* Protocol Filter Chip */}
+            <Show when={protocolFilter() !== "all"}>
+              <span
+                class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md font-medium"
+                style={{
+                  background: "var(--accent-soft)",
+                  color: "var(--accent)",
+                }}
+              >
+                <span>
+                  {t("filter.protocolLabel")}: {protocolFilter().toUpperCase()}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setProtocolFilter("all")}
+                  class="opacity-75 hover:opacity-100 cursor-pointer"
+                >
+                  <CloseIcon class="w-2.5 h-2.5" />
+                </button>
+              </span>
+            </Show>
+
             {/* Dimension Filter Chips */}
             <For each={displayedChips()}>
               {(chip) => {
@@ -1538,7 +1911,7 @@ export function OverviewPage() {
               </div>
             </Show>
 
-            <Show when={chips().length > 0}>
+            <Show when={chips().length > 0 || protocolFilter() !== "all"}>
               <button
                 type="button"
                 onClick={clearAllChips}
@@ -1550,21 +1923,25 @@ export function OverviewPage() {
             </Show>
           </div>
 
-          {/* Right: Coverage Summary Trigger */}
+          {/* Right: Binary Coverage Summary Trigger (Green = All Collected / Yellow = Has Uncollected) */}
           <Show when={!isLiveRingMode() && coverageTriggerText()}>
             {(label) => {
               const cov = () => historySnap()?.coverage;
               const dotColor = () => {
                 const c = cov();
                 if (!c) return "var(--label-tertiary)";
-                if (c.quality === "complete") return "var(--status-ok)";
-                if (c.missingSec > 0) return "var(--status-danger)";
-                return "var(--status-warn)";
+                return c.missingSec + c.unknownSec > 0
+                  ? "var(--status-warn)"
+                  : "var(--status-ok)";
               };
               return (
                 <button
                   type="button"
-                  onClick={() => setCoverageOpen(!coverageOpen())}
+                  data-cov-trigger="true"
+                  onClick={(e) => {
+                    setCoverageAnchorRect(e.currentTarget.getBoundingClientRect());
+                    setCoverageOpen(!coverageOpen());
+                  }}
                   class="inline-flex items-center gap-1.5 text-[11px] font-medium cursor-pointer hover:opacity-85 shrink-0 tabular-nums"
                   style={{ color: "var(--label-secondary)" }}
                 >
@@ -1585,19 +1962,21 @@ export function OverviewPage() {
         </div>
       </Show>
 
+      {/* Anchored Coverage Details Popover */}
+      <Show when={coverageOpen() && !isLiveRingMode() && historySnap()}>
+        {(snap) => (
+          <CoverageDetailsPopover
+            current={snap().coverage}
+            compare={snap().compare?.coverage}
+            compareLabel={compareLabelText(snap().compare?.meta.compareLabelKind)}
+            anchorRect={coverageAnchorRect()}
+            onClose={() => setCoverageOpen(false)}
+          />
+        )}
+      </Show>
+
       {/* Main Scrollable Content */}
       <div class="flex-1 overflow-y-auto px-5 py-4 space-y-4">
-        {/* Expandable Coverage Details Panel */}
-        <Show when={coverageOpen() && !isLiveRingMode() && historySnap()}>
-          {(snap) => (
-            <CoverageDetailsPopover
-              current={snap().coverage}
-              compare={snap().compare?.coverage}
-              compareLabel={compareLabelText(snap().compare?.meta.compareLabelKind)}
-              onClose={() => setCoverageOpen(false)}
-            />
-          )}
-        </Show>
 
         {/* Warning / Error Banners */}
         <Show when={latestTick().findProcessOff}>
@@ -1690,7 +2069,7 @@ export function OverviewPage() {
                 trafficScope() === "proxy" ? "inset 0 0 0 1.5px var(--accent)" : undefined,
               opacity: trafficScope() === "direct" ? 0.72 : 1,
             }}
-            class="macos-card text-left p-3.5 cursor-pointer transition-all hover:opacity-100"
+            class="macos-card flex flex-col text-left p-3.5 cursor-pointer transition-all hover:opacity-100"
           >
             <div class="flex items-center justify-between gap-2 text-[11px] font-medium">
               <span style={{ color: "var(--label-secondary)" }}>
@@ -1729,7 +2108,7 @@ export function OverviewPage() {
                 trafficScope() === "direct" ? "inset 0 0 0 1.5px var(--accent)" : undefined,
               opacity: trafficScope() === "proxy" ? 0.72 : 1,
             }}
-            class="macos-card text-left p-3.5 cursor-pointer transition-all hover:opacity-100"
+            class="macos-card flex flex-col text-left p-3.5 cursor-pointer transition-all hover:opacity-100"
           >
             <div class="flex items-center justify-between gap-2 text-[11px] font-medium">
               <span style={{ color: "var(--label-secondary)" }}>
@@ -1769,7 +2148,7 @@ export function OverviewPage() {
                   ? "inset 0 0 0 1.5px var(--accent)"
                   : undefined,
             }}
-            class="macos-card text-left p-3.5 cursor-pointer transition-all"
+            class="macos-card flex flex-col text-left p-3.5 cursor-pointer transition-all"
           >
             <div class="flex items-center justify-between gap-2 text-[11px] font-medium">
               <span style={{ color: "var(--label-secondary)" }}>
@@ -1785,19 +2164,24 @@ export function OverviewPage() {
             >
               {proxyPct().toFixed(1)}%
             </div>
-            <div
-              class="w-full h-1.5 rounded-full overflow-hidden mt-2"
-              style={{ background: "var(--rank-track)" }}
-            >
+            <div class="mt-1 flex h-[1lh] items-center text-[11px]">
               <div
-                class="h-full rounded-full transition-all duration-300"
-                style={{
-                  width: `${Math.min(100, proxyPct())}%`,
-                  background: "var(--accent)",
-                }}
-              />
+                class="w-full h-1.5 rounded-full overflow-hidden"
+                style={{ background: "var(--rank-track)" }}
+              >
+                <div
+                  class="h-full rounded-full transition-all duration-300"
+                  style={{
+                    width: `${Math.min(100, proxyPct())}%`,
+                    background: "var(--accent)",
+                  }}
+                />
+              </div>
             </div>
-            <ProxyShareDeltaRow delta={compareData()?.proxyShareDelta} />
+            <ProxyShareDeltaRow
+              delta={compareData()?.proxyShareDelta}
+              throughNote={compareThroughNote()}
+            />
           </button>
 
           {/* Card 4: Interval Connections (strictly matching active scope) */}
@@ -1832,7 +2216,11 @@ export function OverviewPage() {
                 </span>
               </Show>
             </div>
-            <KpiDeltaRow delta={compareData()?.connsDelta} isCount />
+            <KpiDeltaRow
+              delta={compareData()?.connsDelta}
+              throughNote={compareThroughNote()}
+              isCount
+            />
           </div>
         </div>
 
@@ -1850,6 +2238,7 @@ export function OverviewPage() {
             bucketStates={activeBucketStates()}
             bucketReasons={activeBucketReasons()}
             coverageSummary={isLiveRingMode() ? null : historySnap()?.coverage ?? null}
+            coverageRange={isLiveRingMode() ? undefined : historySnap()?.range}
             compareSeries={compareActiveComparable() ? compareData()?.series ?? null : null}
             compareLabel={compareLabelText(compareData()?.meta.compareLabelKind)}
             showCompareOverlay={showCompareOverlay()}
@@ -1865,11 +2254,14 @@ export function OverviewPage() {
             isZoomed={zoomRange() !== null}
             canFocusActive={canFocusActive()}
             lockedIndex={lockedIndex()}
-            onLockIndex={setLockedIndex}
+            onLockIndex={handleLockIndex}
             onSelectRange={selectZoomRange}
             onResetZoom={resetZoom}
             onFocusActive={handleFocusActive}
-            onViewGaps={() => setCoverageOpen(true)}
+            onViewGaps={(rect) => {
+              setCoverageAnchorRect(rect ?? null);
+              setCoverageOpen(true);
+            }}
           />
 
           <Show when={lockedBucketPreview()}>
@@ -1885,11 +2277,11 @@ export function OverviewPage() {
                 detail={bucketDetail()}
                 error={bucketError()}
                 onAnalyzeRange={(s, e) => {
-                  setLockedIndex(null);
+                  setLockedStartTs(null);
                   selectZoomRange(s, e);
                 }}
                 onFilterChip={(chip) => toggleChip(chip)}
-                onClose={() => setLockedIndex(null)}
+                onClose={() => setLockedStartTs(null)}
               />
             )}
           </Show>
@@ -1919,22 +2311,11 @@ export function OverviewPage() {
                 </span>
               </div>
               <div class="flex items-center gap-1.5 shrink-0">
-                <Show when={compareActiveComparable()}>
-                  <SortToggle
-                    sort={appSort()}
-                    onChange={(next) => handleDimensionSortChange("app", next)}
-                  />
-                </Show>
-                <div class="relative w-28 sm:w-32">
-                  <SearchIcon class="w-3 h-3 absolute left-2 top-1/2 -translate-y-1/2 pointer-events-none opacity-55" />
-                  <input
-                    type="text"
-                    value={appSearch()}
-                    onInput={(e) => handleDimensionSearchInput("app", e.currentTarget.value)}
-                    placeholder={t("overview.searchPlaceholder")}
-                    class="macos-input w-full pl-6.5 pr-2 py-1 text-[11px]"
-                  />
-                </div>
+                <SortToggle
+                  sort={appSort()}
+                  canDelta={compareActiveComparable()}
+                  onChange={(next) => handleDimensionSortChange("app", next)}
+                />
               </div>
             </div>
 
@@ -1955,9 +2336,9 @@ export function OverviewPage() {
                     {(item, idx) => {
                       const expanded = () => expandedAppId() === item.id;
                       const state = () => chipState("app", item.key);
-                      const pct = () =>
-                        item.totalBytes > 0 ? Math.min(100, Math.max(1.2, item.share * 100)) : 0;
+                      const pct = () => barPctForSort(item, appSort(), appMetricMax());
                       const color = () => barColorFor(idx());
+                      const displayName = () => maskAppName(item.name, item.key);
 
                       return (
                         <div style={{ "border-color": "var(--separator-subtle)" }}>
@@ -1967,13 +2348,20 @@ export function OverviewPage() {
                                 kind: "app",
                                 id: item.id,
                                 value: item.key,
+                                stableKey: item.key,
                                 label: item.name,
                               })
                             }
                             onContextMenu={(e) =>
                               openContextMenu(
                                 e,
-                                { kind: "app", id: item.id, value: item.key, label: item.name },
+                                {
+                                  kind: "app",
+                                  id: item.id,
+                                  value: item.key,
+                                  stableKey: item.key,
+                                  label: item.name,
+                                },
                                 true,
                                 item.name
                               )
@@ -2001,20 +2389,32 @@ export function OverviewPage() {
                             </Show>
 
                             <div class="flex items-center gap-2.5">
-                              <AppIcon name={item.name} iconCache={item.iconCache} size={24} />
+                              <AppIcon
+                                name={item.name}
+                                stableKey={item.key}
+                                iconCache={item.iconCache}
+                                size={24}
+                              />
 
                               <div class="min-w-0 flex-1 space-y-1">
                                 <div class="flex items-center justify-between gap-2 text-xs">
                                   <span
+                                    title={displayName()}
                                     class={`font-medium truncate ${
                                       state() === "exclude" ? "line-through opacity-65" : ""
                                     }`}
                                   >
-                                    {item.name}
+                                    {displayName()}
                                   </span>
                                   <div class="flex items-center gap-2 shrink-0 tabular-nums">
                                     <span class="font-semibold text-right min-w-[62px]">
-                                      {formatBytes(item.totalBytes)}
+                                      {formatBytes(
+                                        appSort() === "down"
+                                          ? item.downBytes
+                                          : appSort() === "up"
+                                          ? item.upBytes
+                                          : item.totalBytes
+                                      )}
                                     </span>
                                     <Show
                                       when={compareActiveComparable()}
@@ -2041,11 +2441,16 @@ export function OverviewPage() {
 
                                 <div class="flex items-center justify-between gap-2 text-[10.5px]">
                                   <Show
-                                    when={item.childCount > 0}
+                                    when={item.childCount > 0 && !isDayTier()}
                                     fallback={
                                       <span
                                         class="tabular-nums"
                                         style={{ color: "var(--label-tertiary)" }}
+                                        title={
+                                          isDayTier()
+                                            ? t("overview.tierError.process_day")
+                                            : undefined
+                                        }
                                       >
                                         {item.connCount.toLocaleString()}{" "}
                                         {t("overview.connsCount")}
@@ -2131,7 +2536,7 @@ export function OverviewPage() {
                                   }
                                 >
                                   <Show
-                                    when={(appProcesses.latest ?? []).length > 0}
+                                    when={sortedAppProcesses().length > 0}
                                     fallback={
                                       <div
                                         class="text-[11px] py-0.5"
@@ -2141,12 +2546,15 @@ export function OverviewPage() {
                                       </div>
                                     }
                                   >
-                                    <For each={appProcesses.latest ?? []}>
+                                    <For each={sortedAppProcesses()}>
                                       {(proc, pIdx) => {
                                         const procKey = () => String(proc.id);
+                                        const procStableKey = () => `${item.key}\0${proc.name}`;
                                         const procState = () =>
                                           chipState("process", procKey());
                                         const procLabel = () => `${item.name} · ${proc.name}`;
+                                        const procDisplay = () =>
+                                          maskProcessName(proc.name, procStableKey());
                                         return (
                                           <div
                                             onClick={() =>
@@ -2154,6 +2562,7 @@ export function OverviewPage() {
                                                 kind: "process",
                                                 id: proc.id,
                                                 value: procKey(),
+                                                stableKey: procStableKey(),
                                                 label: procLabel(),
                                               })
                                             }
@@ -2164,6 +2573,7 @@ export function OverviewPage() {
                                                   kind: "process",
                                                   id: proc.id,
                                                   value: procKey(),
+                                                  stableKey: procStableKey(),
                                                   label: procLabel(),
                                                 },
                                                 true,
@@ -2193,6 +2603,7 @@ export function OverviewPage() {
                                             </Show>
                                             <div class="flex items-center justify-between gap-2">
                                               <span
+                                                title={procDisplay()}
                                                 class={`font-mono truncate ${
                                                   procState() === "exclude"
                                                     ? "line-through opacity-65"
@@ -2200,7 +2611,7 @@ export function OverviewPage() {
                                                 }`}
                                                 style={{ color: "var(--label-primary)" }}
                                               >
-                                                {proc.name}
+                                                {procDisplay()}
                                               </span>
                                               <div class="flex items-center gap-2 shrink-0 tabular-nums">
                                                 <span
@@ -2291,7 +2702,6 @@ export function OverviewPage() {
                             onClick={() =>
                               fetchDimensionPage("app", {
                                 sort: appSort(),
-                                search: appSearch(),
                                 offset: appDim().items.length,
                                 append: true,
                               })
@@ -2331,22 +2741,11 @@ export function OverviewPage() {
                 </span>
               </div>
               <div class="flex items-center gap-1.5 shrink-0">
-                <Show when={compareActiveComparable()}>
-                  <SortToggle
-                    sort={domainSort()}
-                    onChange={(next) => handleDimensionSortChange("domain", next)}
-                  />
-                </Show>
-                <div class="relative w-28 sm:w-32">
-                  <SearchIcon class="w-3 h-3 absolute left-2 top-1/2 -translate-y-1/2 pointer-events-none opacity-55" />
-                  <input
-                    type="text"
-                    value={domainSearch()}
-                    onInput={(e) => handleDimensionSearchInput("domain", e.currentTarget.value)}
-                    placeholder={t("overview.searchPlaceholder")}
-                    class="macos-input w-full pl-6.5 pr-2 py-1 text-[11px]"
-                  />
-                </div>
+                <SortToggle
+                  sort={domainSort()}
+                  canDelta={compareActiveComparable()}
+                  onChange={(next) => handleDimensionSortChange("domain", next)}
+                />
               </div>
             </div>
 
@@ -2367,9 +2766,9 @@ export function OverviewPage() {
                     {(item, idx) => {
                       const expanded = () => expandedRootDomain() === item.key;
                       const state = () => chipState("domain", item.key);
-                      const pct = () =>
-                        item.totalBytes > 0 ? Math.min(100, Math.max(1.2, item.share * 100)) : 0;
+                      const pct = () => barPctForSort(item, domainSort(), domainMetricMax());
                       const color = () => barColorFor(idx());
+                      const domDisplay = () => maskDomain(item.name);
 
                       return (
                         <div style={{ "border-color": "var(--separator-subtle)" }}>
@@ -2378,13 +2777,19 @@ export function OverviewPage() {
                               toggleChip({
                                 kind: "domain",
                                 value: item.key,
+                                stableKey: item.key,
                                 label: item.name,
                               })
                             }
                             onContextMenu={(e) =>
                               openContextMenu(
                                 e,
-                                { kind: "domain", value: item.key, label: item.name },
+                                {
+                                  kind: "domain",
+                                  value: item.key,
+                                  stableKey: item.key,
+                                  label: item.name,
+                                },
                                 true,
                                 item.name
                               )
@@ -2414,15 +2819,22 @@ export function OverviewPage() {
                             <div class="min-w-0 space-y-1">
                               <div class="flex items-center justify-between gap-2 text-xs">
                                 <span
+                                  title={domDisplay()}
                                   class={`font-medium font-mono text-[11.5px] truncate ${
                                     state() === "exclude" ? "line-through opacity-65" : ""
                                   }`}
                                 >
-                                  {item.name}
+                                  {domDisplay()}
                                 </span>
                                 <div class="flex items-center gap-2 shrink-0 tabular-nums">
                                   <span class="font-semibold text-right min-w-[62px]">
-                                    {formatBytes(item.totalBytes)}
+                                    {formatBytes(
+                                      domainSort() === "down"
+                                        ? item.downBytes
+                                        : domainSort() === "up"
+                                        ? item.upBytes
+                                        : item.totalBytes
+                                    )}
                                   </span>
                                   <Show
                                     when={compareActiveComparable()}
@@ -2538,7 +2950,7 @@ export function OverviewPage() {
                                   }
                                 >
                                   <Show
-                                    when={(domainChildren.latest ?? []).length > 0}
+                                    when={sortedDomainChildren().length > 0}
                                     fallback={
                                       <div
                                         class="text-[11px] py-0.5"
@@ -2548,22 +2960,29 @@ export function OverviewPage() {
                                       </div>
                                     }
                                   >
-                                    <For each={domainChildren.latest ?? []}>
+                                    <For each={sortedDomainChildren()}>
                                       {(sub, sIdx) => {
                                         const subState = () => chipState("domain", sub.key);
+                                        const subDisplay = () => maskDomain(sub.name);
                                         return (
                                           <div
                                             onClick={() =>
                                               toggleChip({
                                                 kind: "domain",
                                                 value: sub.key,
+                                                stableKey: sub.key,
                                                 label: sub.name,
                                               })
                                             }
                                             onContextMenu={(e) =>
                                               openContextMenu(
                                                 e,
-                                                { kind: "domain", value: sub.key, label: sub.name },
+                                                {
+                                                  kind: "domain",
+                                                  value: sub.key,
+                                                  stableKey: sub.key,
+                                                  label: sub.name,
+                                                },
                                                 true,
                                                 sub.name
                                               )
@@ -2591,6 +3010,7 @@ export function OverviewPage() {
                                             </Show>
                                             <div class="flex items-center justify-between gap-2">
                                               <span
+                                                title={subDisplay()}
                                                 class={`font-mono truncate ${
                                                   subState() === "exclude"
                                                     ? "line-through opacity-65"
@@ -2598,7 +3018,7 @@ export function OverviewPage() {
                                                 }`}
                                                 style={{ color: "var(--label-primary)" }}
                                               >
-                                                {sub.name}
+                                                {subDisplay()}
                                               </span>
                                               <div class="flex items-center gap-2 shrink-0 tabular-nums">
                                                 <span
@@ -2689,7 +3109,6 @@ export function OverviewPage() {
                             onClick={() =>
                               fetchDimensionPage("domain", {
                                 sort: domainSort(),
-                                search: domainSearch(),
                                 offset: domainDim().items.length,
                                 append: true,
                               })
@@ -2735,22 +3154,11 @@ export function OverviewPage() {
             </div>
 
             <div class="flex items-center gap-2">
-              <Show when={compareActiveComparable()}>
-                <SortToggle
-                  sort={ruleSort()}
-                  onChange={(next) => handleDimensionSortChange("rule", next)}
-                />
-              </Show>
-              <div class="relative w-36 sm:w-44">
-                <SearchIcon class="w-3 h-3 absolute left-2 top-1/2 -translate-y-1/2 pointer-events-none opacity-55" />
-                <input
-                  type="text"
-                  value={ruleSearch()}
-                  onInput={(e) => handleDimensionSearchInput("rule", e.currentTarget.value)}
-                  placeholder={t("overview.searchPlaceholder")}
-                  class="macos-input w-full pl-6.5 pr-2 py-1 text-[11px]"
-                />
-              </div>
+              <SortToggle
+                sort={ruleSort()}
+                canDelta={compareActiveComparable()}
+                onChange={(next) => handleDimensionSortChange("rule", next)}
+              />
             </div>
           </div>
 
@@ -2788,25 +3196,32 @@ export function OverviewPage() {
                   {(item, idx) => {
                     const state = () => chipState("rule", item.key);
                     const matchRule = () => isMatchRule(item);
-                    const pct = () =>
-                      item.totalBytes > 0 ? Math.min(100, Math.max(1.2, item.share * 100)) : 0;
+                    const pct = () => barPctForSort(item, ruleSort(), ruleMetricMax());
                     const color = () => barColorFor(idx());
+                    const ruleDisplay = () => maskRule(item.name);
 
                     return (
                       <div
-                        title={matchRule() ? t("overview.matchTooltip") : item.name}
+                        title={matchRule() ? t("overview.matchTooltip") : ruleDisplay()}
                         onClick={() =>
                           toggleChip({
                             kind: "rule",
                             id: item.id,
                             value: item.key,
+                            stableKey: item.key,
                             label: item.name,
                           })
                         }
                         onContextMenu={(e) =>
                           openContextMenu(
                             e,
-                            { kind: "rule", id: item.id, value: item.key, label: item.name },
+                            {
+                              kind: "rule",
+                              id: item.id,
+                              value: item.key,
+                              stableKey: item.key,
+                              label: item.name,
+                            },
                             false,
                             item.name
                           )
@@ -2828,7 +3243,7 @@ export function OverviewPage() {
                         <div class="grid grid-cols-12 gap-3 items-center text-xs">
                           <div class="col-span-5 flex items-center gap-1.5 min-w-0">
                             <span class="font-medium font-mono text-[11.5px] truncate">
-                              {item.name}
+                              {ruleDisplay()}
                             </span>
                             <Show when={matchRule()}>
                               <span
@@ -2845,25 +3260,28 @@ export function OverviewPage() {
 
                           <div class="col-span-3 min-w-0">
                             <Show when={item.targetGroup}>
-                              {(grp) => (
-                                <span
-                                  class="inline-flex items-center gap-1 max-w-full px-1.5 py-0.5 rounded text-[11px] font-medium truncate"
-                                  style={{
-                                    background:
-                                      grp().toUpperCase() === "DIRECT"
-                                        ? "var(--surface-control)"
-                                        : "var(--accent-soft)",
-                                    color:
-                                      grp().toUpperCase() === "DIRECT"
-                                        ? "var(--label-secondary)"
-                                        : "var(--accent)",
-                                  }}
-                                  title={grp()}
-                                >
-                                  <ArrowRightIcon class="w-2.5 h-2.5 shrink-0 opacity-75" />
-                                  <span class="truncate">{grp()}</span>
-                                </span>
-                              )}
+                              {(grp) => {
+                                const grpDisplay = () => maskTargetGroups(grp());
+                                return (
+                                  <span
+                                    class="inline-flex items-center gap-1 max-w-full px-1.5 py-0.5 rounded text-[11px] font-medium truncate"
+                                    style={{
+                                      background:
+                                        grp().toUpperCase() === "DIRECT"
+                                          ? "var(--surface-control)"
+                                          : "var(--accent-soft)",
+                                      color:
+                                        grp().toUpperCase() === "DIRECT"
+                                          ? "var(--label-secondary)"
+                                          : "var(--accent)",
+                                    }}
+                                    title={grpDisplay()}
+                                  >
+                                    <ArrowRightIcon class="w-2.5 h-2.5 shrink-0 opacity-75" />
+                                    <span class="truncate">{grpDisplay()}</span>
+                                  </span>
+                                );
+                              }}
                             </Show>
                           </div>
 
@@ -2877,7 +3295,15 @@ export function OverviewPage() {
                           </div>
 
                           <div class="col-span-2 flex items-center justify-end gap-2 tabular-nums">
-                            <span class="font-semibold">{formatBytes(item.totalBytes)}</span>
+                            <span class="font-semibold">
+                              {formatBytes(
+                                ruleSort() === "down"
+                                  ? item.downBytes
+                                  : ruleSort() === "up"
+                                  ? item.upBytes
+                                  : item.totalBytes
+                              )}
+                            </span>
                             <Show
                               when={compareActiveComparable()}
                               fallback={
@@ -2951,7 +3377,6 @@ export function OverviewPage() {
                           onClick={() =>
                             fetchDimensionPage("rule", {
                               sort: ruleSort(),
-                              search: ruleSearch(),
                               offset: ruleDim().items.length,
                               append: true,
                             })
@@ -2996,12 +3421,11 @@ export function OverviewPage() {
             </div>
 
             <div class="flex items-center gap-2">
-              <Show when={compareActiveComparable()}>
-                <SortToggle
-                  sort={proxySort()}
-                  onChange={(next) => handleDimensionSortChange("proxy", next)}
-                />
-              </Show>
+              <SortToggle
+                sort={proxySort()}
+                canDelta={compareActiveComparable()}
+                onChange={(next) => handleDimensionSortChange("proxy", next)}
+              />
               <div class="macos-segmented">
                 <button
                   type="button"
@@ -3041,23 +3465,34 @@ export function OverviewPage() {
                   style={{ background: "var(--rank-track)" }}
                 >
                   <For each={visibleProxies().filter((p) => p.totalBytes > 0)}>
-                    {(item, idx) => (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          const kind = proxyMode() === "exit" ? "exitNode" : "entryGroup";
-                          toggleChip({ kind, value: item.key, label: item.name });
-                        }}
-                        title={`${item.name}: ${formatBytes(item.totalBytes)} (${(
-                          item.share * 100
-                        ).toFixed(1)}%)`}
-                        class="h-full first:rounded-l-full last:rounded-r-full transition-all duration-300 cursor-pointer hover:opacity-85"
-                        style={{
-                          width: `${Math.max(1.2, item.share * 100)}%`,
-                          background: barColorFor(idx()),
-                        }}
-                      />
-                    )}
+                    {(item, idx) => {
+                      const pDisplay = () =>
+                        proxyMode() === "exit"
+                          ? maskProxyNode(item.name)
+                          : maskProxyGroup(item.name);
+                      return (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const kind = proxyMode() === "exit" ? "exitNode" : "entryGroup";
+                            toggleChip({
+                              kind,
+                              value: item.key,
+                              stableKey: item.key,
+                              label: item.name,
+                            });
+                          }}
+                          title={`${pDisplay()}: ${formatBytes(item.totalBytes)} (${(
+                            item.share * 100
+                          ).toFixed(1)}%)`}
+                          class="h-full first:rounded-l-full last:rounded-r-full transition-all duration-300 cursor-pointer hover:opacity-85"
+                          style={{
+                            width: `${Math.max(1.2, item.share * 100)}%`,
+                            background: barColorFor(idx()),
+                          }}
+                        />
+                      );
+                    }}
                   </For>
                 </div>
               </div>
@@ -3070,15 +3505,30 @@ export function OverviewPage() {
                         proxyMode() === "exit" ? "exitNode" : ("entryGroup" as const);
                       const state = () => chipState(kind(), item.key);
                       const color = () => barColorFor(idx());
+                      const pDisplay = () =>
+                        proxyMode() === "exit"
+                          ? maskProxyNode(item.name)
+                          : maskProxyGroup(item.name);
+                      const pct = () => barPctForSort(item, proxySort(), proxyMetricMax());
                       return (
                         <div
                           onClick={() =>
-                            toggleChip({ kind: kind(), value: item.key, label: item.name })
+                            toggleChip({
+                              kind: kind(),
+                              value: item.key,
+                              stableKey: item.key,
+                              label: item.name,
+                            })
                           }
                           onContextMenu={(e) =>
                             openContextMenu(
                               e,
-                              { kind: kind(), value: item.key, label: item.name },
+                              {
+                                kind: kind(),
+                                value: item.key,
+                                stableKey: item.key,
+                                label: item.name,
+                              },
                               proxyMode() === "exit",
                               item.name
                             )
@@ -3104,11 +3554,12 @@ export function OverviewPage() {
                                 style={{ background: color() }}
                               />
                               <span
+                                title={pDisplay()}
                                 class={`font-medium truncate ${
                                   state() === "exclude" ? "line-through opacity-65" : ""
                                 }`}
                               >
-                                {item.name}
+                                {pDisplay()}
                               </span>
                               <Show when={item.subLabel}>
                                 <span
@@ -3142,7 +3593,15 @@ export function OverviewPage() {
                             </Show>
                           </div>
                           <div class="flex items-center justify-between gap-2 text-[10.5px] tabular-nums">
-                            <span class="font-semibold">{formatBytes(item.totalBytes)}</span>
+                            <span class="font-semibold">
+                              {formatBytes(
+                                proxySort() === "down"
+                                  ? item.downBytes
+                                  : proxySort() === "up"
+                                  ? item.upBytes
+                                  : item.totalBytes
+                              )}
+                            </span>
                             <div class="flex items-center gap-1.5 font-medium">
                               <span style={{ color: "var(--list-down)" }}>
                                 ↓{formatCompactBytes(item.downBytes)}
@@ -3159,11 +3618,7 @@ export function OverviewPage() {
                             <div
                               class="h-full rounded-full transition-all duration-300"
                               style={{
-                                width: `${
-                                  item.totalBytes > 0
-                                    ? Math.min(100, Math.max(1.5, item.share * 100))
-                                    : 0
-                                }%`,
+                                width: `${pct()}%`,
                                 background: color(),
                               }}
                             />
@@ -3192,6 +3647,15 @@ export function OverviewPage() {
             class="macos-context-menu text-xs"
             onClick={(e) => e.stopPropagation()}
           >
+            <div
+              class="px-2.5 py-1 text-[10.5px] font-medium truncate border-b mb-1 max-w-[200px]"
+              style={{
+                color: "var(--label-tertiary)",
+                "border-color": "var(--separator)",
+              }}
+            >
+              {maskChipDisplay(menu().chip)}
+            </div>
             <button
               type="button"
               onClick={() => {
@@ -3226,7 +3690,7 @@ export function OverviewPage() {
             <button
               type="button"
               onClick={() => {
-                void navigator.clipboard?.writeText(menu().copyText);
+                void navigator.clipboard?.writeText(maskChipDisplay(menu().chip));
                 setCtxMenu(null);
               }}
               class="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-md text-left cursor-pointer hover:bg-blue-500 hover:text-white transition-colors"
@@ -3247,6 +3711,15 @@ export function OverviewPage() {
               <span>{t("ctx.inspectLive")}</span>
             </button>
           </div>
+        )}
+      </Show>
+
+      <Show when={exportPayload()}>
+        {(payload) => (
+          <ExportPreviewModal
+            onClose={() => setExportPreviewOpen(false)}
+            payload={payload()}
+          />
         )}
       </Show>
     </div>

@@ -14,15 +14,36 @@ pub enum TrafficScope {
     ProxyAndDirect,
 }
 
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct RankSorts {
+    pub app: Option<String>,
+    pub domain: Option<String>,
+    pub proxy: Option<String>,
+    pub rule: Option<String>,
+}
+
+// Only fixed SQL fragments are used for the user-selected ordering.
+fn rank_order(sort: Option<&str>) -> &'static str {
+    match sort {
+        Some("up") => "up_b DESC, (up_b + dn_b) DESC",
+        Some("down") => "dn_b DESC, (up_b + dn_b) DESC",
+        _ => "(up_b + dn_b) DESC",
+    }
+}
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TrafficFilter {
+    #[serde(default)]
+    pub sorts: RankSorts,
     pub start_ts: i64,
     pub end_ts: i64,
     #[serde(default)]
     pub only_proxy: bool,
     #[serde(default)]
     pub traffic_scope: Option<String>,
+    #[serde(default)]
+    pub protocol: Option<String>,
     #[serde(default)]
     pub include_apps: Vec<u32>,
     #[serde(default)]
@@ -46,12 +67,26 @@ pub struct TrafficFilter {
 }
 
 impl TrafficFilter {
+    pub fn protocol_code(&self) -> Option<u8> {
+        match self.protocol.as_deref().map(str::trim) {
+            Some(s) if s.eq_ignore_ascii_case("tcp") => Some(1),
+            Some(s) if s.eq_ignore_ascii_case("udp") => Some(2),
+            _ => None,
+        }
+    }
+
+    pub fn has_protocol_filter(&self) -> bool {
+        self.protocol_code().is_some()
+    }
+
     pub fn has_process_filter(&self) -> bool {
         !self.include_processes.is_empty() || !self.exclude_processes.is_empty()
     }
 
     pub fn has_non_app_dim_filter(&self) -> bool {
-        !self.include_domains.is_empty()
+        self.has_process_filter()
+            || self.has_protocol_filter()
+            || !self.include_domains.is_empty()
             || !self.exclude_domains.is_empty()
             || !self.include_exit_nodes.is_empty()
             || !self.exclude_exit_nodes.is_empty()
@@ -467,6 +502,11 @@ pub(crate) fn build_where(
         }
     }
 
+    if let Some(proto) = filter.protocol_code() {
+        clauses.push("f.protocol = ?".to_string());
+        params.push(SqlValue::Integer(i64::from(proto)));
+    }
+
     push_in_u32(
         &mut clauses,
         &mut params,
@@ -669,6 +709,9 @@ pub fn query_domain_children(
         retention_minute_days,
         retention_hour_days,
     );
+    if tier == QueryTier::Day && filter.has_process_filter() {
+        return Err("unsupported_filter_for_tier:process_day".to_string());
+    }
     let fact_source = build_fact_source(
         tier,
         filter.start_ts,
@@ -685,6 +728,7 @@ pub fn query_domain_children(
     );
     params_filtered.push(SqlValue::Text(root_domain.to_string()));
 
+    let domain_order = rank_order(filter.sorts.domain.as_deref());
     let sql = format!(
         "SELECT d.id, d.domain,
                 SUM(f.up_bytes) AS up_b, SUM(f.down_bytes) AS dn_b, SUM(f.conn_count) AS cc
@@ -694,7 +738,7 @@ pub fn query_domain_children(
          JOIN dim_domains dr ON d.root_id = dr.id
          WHERE {where_filtered} AND dr.domain = ?
          GROUP BY d.id
-         ORDER BY (up_b + dn_b) DESC
+         ORDER BY {domain_order}, d.domain ASC
          LIMIT 1000",
         fact_source.sql
     );
@@ -763,6 +807,9 @@ pub fn query_app_processes(
         retention_minute_days,
         retention_hour_days,
     );
+    if tier == QueryTier::Day {
+        return Err("unsupported_filter_for_tier:process_day".to_string());
+    }
 
     const PCOLS: &str =
         "bucket_ts, app_id, process_id, proxy_type, up_bytes, down_bytes, conn_count";
@@ -785,16 +832,12 @@ pub fn query_app_processes(
         TrafficScope::All => "",
     };
 
+    let process_order = rank_order(filter.sorts.app.as_deref());
     let mut raw: Vec<(u32, String, u64, u64, u64)> = Vec::new();
     if filter.has_non_app_dim_filter() {
         let fact_source = build_fact_source(tier, start_ts, end_ts, last_hourly_rollup_ts, 0, true);
-        let mut proc_filter = filter.clone();
-        proc_filter.include_apps.clear();
-        proc_filter.exclude_apps.clear();
-        proc_filter.include_processes.clear();
-        proc_filter.exclude_processes.clear();
         let (where_filtered, mut params_filtered) = build_where(
-            &proc_filter,
+            filter,
             fact_source.effective_start_ts,
             fact_source.effective_end_ts,
             true,
@@ -810,7 +853,7 @@ pub fn query_app_processes(
              JOIN dim_processes dp ON f.process_id = dp.id
              WHERE {where_filtered} AND f.app_id = ?
              GROUP BY dp.id
-             ORDER BY (up_b + dn_b) DESC
+             ORDER BY {process_order}, dp.process_name ASC
              LIMIT 500",
             fact_source.sql
         );
@@ -837,7 +880,7 @@ pub fn query_app_processes(
              JOIN dim_processes dp ON f.process_id = dp.id
              WHERE f.app_id = ?1 AND f.bucket_ts >= ?2 AND f.bucket_ts < ?3 {proxy_clause}
              GROUP BY dp.id
-             ORDER BY (up_b + dn_b) DESC
+             ORDER BY {process_order}, dp.process_name ASC
              LIMIT 500",
             proc_source.sql
         );
@@ -1109,51 +1152,93 @@ pub(crate) fn query_overview_snapshot_at(
     }
 
     // Pre-fetch distinct sub-process counts per app in this time & scope window
-    const PCOLS: &str = "bucket_ts, app_id, process_id, proxy_type";
-    let proc_source = build_app_proc_source(
-        tier,
-        filter.start_ts,
-        filter.end_ts,
-        last_hourly_rollup_ts,
-        None,
-        "pf",
-        PCOLS,
-    );
-    let proc_scope_clause = match scope {
-        TrafficScope::Proxy => "AND pf.proxy_type = 1",
-        TrafficScope::Direct => "AND pf.proxy_type = 0",
-        TrafficScope::ProxyAndDirect => "AND pf.proxy_type IN (0, 1)",
-        TrafficScope::All => "",
-    };
     let mut app_proc_meta: FxHashMap<u32, (u64, Option<String>)> = FxHashMap::default();
-    {
-        let proc_cnt_sql = format!(
-            "SELECT pf.app_id, COUNT(DISTINCT pf.process_id), MIN(dp.process_name)
-             FROM {}
-             JOIN dim_processes dp ON pf.process_id = dp.id
-             WHERE pf.bucket_ts >= ?1 AND pf.bucket_ts < ?2 {proc_scope_clause}
-             GROUP BY pf.app_id",
-            proc_source.sql
-        );
-        if let Ok(mut stmt) = tx.prepare(&proc_cnt_sql) {
-            if let Ok(rows) = stmt.query_map(
-                [proc_source.effective_start_ts, proc_source.effective_end_ts],
-                |r| {
+    if tier != QueryTier::Day {
+        if filter.has_non_app_dim_filter() {
+            let pfact = build_fact_source(
+                tier,
+                filter.start_ts,
+                filter.end_ts,
+                last_hourly_rollup_ts,
+                0,
+                true,
+            );
+            let (p_where, p_params) = build_where(
+                filter,
+                pfact.effective_start_ts,
+                pfact.effective_end_ts,
+                true,
+            );
+            let proc_cnt_sql = format!(
+                "SELECT f.app_id, COUNT(DISTINCT f.process_id), MIN(dp.process_name)
+                 FROM {}
+                 JOIN dim_proxies p ON f.proxy_id = p.id
+                 JOIN dim_domains d ON f.domain_id = d.id
+                 JOIN dim_domains dr ON d.root_id = dr.id
+                 JOIN dim_processes dp ON f.process_id = dp.id
+                 WHERE {p_where}
+                 GROUP BY f.app_id",
+                pfact.sql
+            );
+            if let Ok(mut stmt) = tx.prepare(&proc_cnt_sql) {
+                if let Ok(rows) = stmt.query_map(params_from_iter(p_params), |r| {
                     Ok((
                         r.get::<_, u32>(0)?,
                         r.get::<_, i64>(1)? as u64,
                         r.get::<_, Option<String>>(2)?,
                     ))
-                },
-            ) {
-                for row in rows.flatten() {
-                    app_proc_meta.insert(row.0, (row.1, row.2));
+                }) {
+                    for row in rows.flatten() {
+                        app_proc_meta.insert(row.0, (row.1, row.2));
+                    }
+                }
+            }
+        } else {
+            const PCOLS: &str = "bucket_ts, app_id, process_id, proxy_type";
+            let proc_source = build_app_proc_source(
+                tier,
+                filter.start_ts,
+                filter.end_ts,
+                last_hourly_rollup_ts,
+                None,
+                "pf",
+                PCOLS,
+            );
+            let proc_scope_clause = match scope {
+                TrafficScope::Proxy => "AND pf.proxy_type = 1",
+                TrafficScope::Direct => "AND pf.proxy_type = 0",
+                TrafficScope::ProxyAndDirect => "AND pf.proxy_type IN (0, 1)",
+                TrafficScope::All => "",
+            };
+            let proc_cnt_sql = format!(
+                "SELECT pf.app_id, COUNT(DISTINCT pf.process_id), MIN(dp.process_name)
+                 FROM {}
+                 JOIN dim_processes dp ON pf.process_id = dp.id
+                 WHERE pf.bucket_ts >= ?1 AND pf.bucket_ts < ?2 {proc_scope_clause}
+                 GROUP BY pf.app_id",
+                proc_source.sql
+            );
+            if let Ok(mut stmt) = tx.prepare(&proc_cnt_sql) {
+                if let Ok(rows) = stmt.query_map(
+                    [proc_source.effective_start_ts, proc_source.effective_end_ts],
+                    |r| {
+                        Ok((
+                            r.get::<_, u32>(0)?,
+                            r.get::<_, i64>(1)? as u64,
+                            r.get::<_, Option<String>>(2)?,
+                        ))
+                    },
+                ) {
+                    for row in rows.flatten() {
+                        app_proc_meta.insert(row.0, (row.1, row.2));
+                    }
                 }
             }
         }
     }
 
     // 3. Top Apps
+    let apps_order = rank_order(filter.sorts.app.as_deref());
     let apps_sql = format!(
         "SELECT a.id, a.app_key, a.display_name, a.icon_cache,
                 SUM(f.up_bytes) AS up_b, SUM(f.down_bytes) AS dn_b, SUM(f.conn_count) AS cc
@@ -1161,7 +1246,7 @@ pub(crate) fn query_overview_snapshot_at(
          JOIN dim_apps a ON f.app_id = a.id
          WHERE {where_filtered}
          GROUP BY a.id
-         ORDER BY (up_b + dn_b) DESC
+         ORDER BY {apps_order}, a.display_name ASC
          LIMIT 500"
     );
     let top_apps = {
@@ -1199,6 +1284,7 @@ pub(crate) fn query_overview_snapshot_at(
 
     // 4. Top Domains (root vs full subdomain switch via pure integer d.root_id vs d.id)
     let dom_target = if domain_mode == "full" { "d" } else { "dr" };
+    let domains_order = rank_order(filter.sorts.domain.as_deref());
     let domains_sql = format!(
         "SELECT {dom_target}.id, {dom_target}.domain,
                 SUM(f.up_bytes) AS up_b, SUM(f.down_bytes) AS dn_b, SUM(f.conn_count) AS cc,
@@ -1207,7 +1293,7 @@ pub(crate) fn query_overview_snapshot_at(
          {base_joins}
          WHERE {where_filtered}
          GROUP BY {dom_target}.id
-         ORDER BY (up_b + dn_b) DESC
+         ORDER BY {domains_order}, {dom_target}.domain ASC
          LIMIT 2000"
     );
     let top_domains = {
@@ -1252,13 +1338,14 @@ pub(crate) fn query_overview_snapshot_at(
     } else {
         "p.exit_node"
     };
+    let proxies_order = rank_order(filter.sorts.proxy.as_deref());
     let proxies_sql = format!(
         "SELECT MIN(p.id), {proxy_col}, MIN(p.proxy_type), MAX(p.proxy_type),
                 SUM(f.up_bytes) AS up_b, SUM(f.down_bytes) AS dn_b, SUM(f.conn_count) AS cc
          {base_joins}
          WHERE {where_filtered}
          GROUP BY {proxy_col}
-         ORDER BY (up_b + dn_b) DESC
+         ORDER BY {proxies_order}, {proxy_col} ASC
          LIMIT 500"
     );
     let top_proxies = {
@@ -1300,6 +1387,7 @@ pub(crate) fn query_overview_snapshot_at(
     };
 
     // 6. Top Rules (including target policy group(s) routed to by each rule)
+    let rules_order = rank_order(filter.sorts.rule.as_deref());
     let rules_sql = format!(
         "SELECT r.id, r.rule_full, r.rule_type,
                 SUM(f.up_bytes) AS up_b, SUM(f.down_bytes) AS dn_b, SUM(f.conn_count) AS cc,
@@ -1308,7 +1396,7 @@ pub(crate) fn query_overview_snapshot_at(
          JOIN dim_rules r ON f.rule_id = r.id
          WHERE {where_filtered}
          GROUP BY r.id
-         ORDER BY (up_b + dn_b) DESC
+         ORDER BY {rules_order}, r.rule_full ASC
          LIMIT 500"
     );
     let top_rules = {
@@ -1381,10 +1469,12 @@ mod tests {
 
     fn make_filter(start_ts: i64, end_ts: i64, scope: &str) -> TrafficFilter {
         TrafficFilter {
+            sorts: Default::default(),
             start_ts,
             end_ts,
             only_proxy: scope == "proxy",
             traffic_scope: Some(scope.to_string()),
+            protocol: None,
             include_apps: vec![],
             exclude_apps: vec![],
             include_processes: vec![],
@@ -1566,5 +1656,160 @@ mod tests {
         let ads = snap.top_proxies.iter().find(|p| p.name == "Ads").unwrap();
         assert_eq!(ads.sub_label.as_deref(), Some("REJECT"));
         assert!((ads.share - 0.2).abs() < 1e-6);
+    }
+
+    #[test]
+    fn sqlite_warmup_ranks_by_requested_metric_before_limiting() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        run_migrations(&conn).unwrap();
+        conn.execute_batch(
+            "INSERT INTO dim_apps(id,app_key,display_name) VALUES (1,'test','Test');
+             INSERT INTO dim_proxies VALUES (1,'Node','Node','Group',1);
+             INSERT INTO dim_domains VALUES (1,'example.com',1,0);
+             WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<501)
+             INSERT INTO dim_rules SELECT i, 'Rule '||i, 'DOMAIN', '' FROM n;
+             INSERT INTO stats_minute SELECT 3600,1,1,1,id,1,1,
+                 CASE WHEN id=501 THEN 0 ELSE 1000 END,
+                 CASE WHEN id=501 THEN 999 ELSE 0 END,1 FROM dim_rules;",
+        )
+        .unwrap();
+        let mut filter = make_filter(3600, 3660, "proxy");
+        filter.sorts.rule = Some("down".into());
+        let snap =
+            query_overview_snapshot_at(&mut conn, &filter, "root", "exit", 7, 90, 3660).unwrap();
+        assert_eq!(snap.top_rules.len(), 500);
+        assert_eq!(snap.top_rules[0].down_bytes, 999);
+    }
+
+    #[test]
+    fn protocol_filter_switches_app_processes_to_process_fact_table_and_blocks_day_tier() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        run_migrations(&conn).unwrap();
+        let mut cache = DictCache::load(&conn).unwrap();
+        let (app_id, proc_tcp, proc_udp, dom_id, proxy_id, rule_id, client_id) = {
+            let mut tx = LazyDictTx::new(&conn);
+            let app = cache
+                .get_or_insert_app(&mut tx, "Chrome", "Chrome", None, None, None)
+                .unwrap();
+            let p_tcp = cache
+                .get_or_insert_process(&mut tx, app.id, "Chrome-TCP")
+                .unwrap();
+            let p_udp = cache
+                .get_or_insert_process(&mut tx, app.id, "Chrome-UDP")
+                .unwrap();
+            let dom = cache
+                .get_or_insert_domain(&mut tx, "example.com", "example.com", false)
+                .unwrap();
+            let proxy = cache
+                .get_or_insert_proxy(&mut tx, "Proxy > HK-01", "HK-01", "Proxy", 1)
+                .unwrap();
+            let rule = cache
+                .get_or_insert_rule(&mut tx, "MATCH", "MATCH", "")
+                .unwrap();
+            let client = cache.get_or_insert_client(&mut tx, "127.0.0.1").unwrap();
+            tx.commit().unwrap();
+            (app.id, p_tcp, p_udp, dom, proxy, rule, client)
+        };
+
+        let now = chrono::Utc::now().timestamp();
+        let ts = now - (now % 60) - 120;
+        conn.execute(
+            "INSERT INTO stats_process_minute
+             (bucket_ts, app_id, process_id, domain_id, proxy_id, rule_id, client_id, protocol, up_bytes, down_bytes, conn_count)
+             VALUES (?1, ?2, ?3, ?5, ?6, ?7, ?8, 1, 100, 200, 1),
+                    (?1, ?2, ?4, ?5, ?6, ?7, ?8, 2, 400, 600, 2)",
+            params![ts, app_id, proc_tcp, proc_udp, dom_id, proxy_id, rule_id, client_id],
+        )
+        .unwrap();
+
+        let mut udp_filter = make_filter(ts, ts + 60, "proxy");
+        udp_filter.protocol = Some("udp".to_string());
+        assert!(udp_filter.has_non_app_dim_filter());
+
+        let procs = super::query_app_processes(&mut conn, &udp_filter, app_id, 7, 90).unwrap();
+        assert_eq!(procs.len(), 1);
+        assert_eq!(procs[0].name, "Chrome-UDP");
+        assert_eq!(procs[0].total_bytes, 1000);
+
+        // Day tier must explicitly return unsupported_filter_for_tier:process_day
+        let very_old = now - 150 * 86400;
+        let old_filter = make_filter(very_old, very_old + 86400, "proxy");
+        let err = super::query_app_processes(&mut conn, &old_filter, app_id, 7, 90).unwrap_err();
+        assert_eq!(err, "unsupported_filter_for_tier:process_day");
+    }
+
+    #[test]
+    fn query_domain_children_allows_day_tier_without_process_filter() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        run_migrations(&conn).unwrap();
+        let mut cache = DictCache::load(&conn).unwrap();
+        let (app_id, proc_id, root_dom_id, sub_dom_id, proxy_id, rule_id, client_id) = {
+            let mut tx = LazyDictTx::new(&conn);
+            let app = cache
+                .get_or_insert_app(&mut tx, "Chrome", "Chrome", None, None, None)
+                .unwrap();
+            let proc_id = cache
+                .get_or_insert_process(&mut tx, app.id, "Chrome")
+                .unwrap();
+            let root_dom = cache
+                .get_or_insert_domain(&mut tx, "example.com", "example.com", false)
+                .unwrap();
+            let sub_dom = cache
+                .get_or_insert_domain(&mut tx, "api.example.com", "example.com", false)
+                .unwrap();
+            let proxy = cache
+                .get_or_insert_proxy(&mut tx, "Proxy > HK-01", "HK-01", "Proxy", 1)
+                .unwrap();
+            let rule = cache
+                .get_or_insert_rule(&mut tx, "MATCH", "MATCH", "")
+                .unwrap();
+            let client = cache.get_or_insert_client(&mut tx, "127.0.0.1").unwrap();
+            tx.commit().unwrap();
+            (app.id, proc_id, root_dom, sub_dom, proxy, rule, client)
+        };
+
+        let now = chrono::Utc::now().timestamp();
+        let very_old = now - 150 * 86400;
+        let (day_start, _) = local_day_bounds(very_old);
+        let recent_min = now - (now % 60) - 120;
+        let rollup_day = day_start + 86400;
+
+        conn.execute(
+            "INSERT INTO meta_kv (key, value) VALUES ('last_daily_rollup_ts', ?1), ('last_hourly_rollup_ts', ?1)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            params![rollup_day.to_string()],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO stats_day
+             (bucket_ts, app_id, domain_id, proxy_id, rule_id, client_id, protocol, up_bytes, down_bytes, conn_count)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, 1, 100, 400, 2)",
+            params![day_start, app_id, root_dom_id, proxy_id, rule_id, client_id],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO stats_minute
+             (bucket_ts, app_id, domain_id, proxy_id, rule_id, client_id, protocol, up_bytes, down_bytes, conn_count)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, 1, 50, 150, 1)",
+            params![recent_min, app_id, sub_dom_id, proxy_id, rule_id, client_id],
+        )
+        .unwrap();
+
+        let day_filter = make_filter(day_start, now + 60, "proxy");
+        let children =
+            super::query_domain_children(&mut conn, &day_filter, "example.com", 7, 90).unwrap();
+        assert_eq!(children.len(), 2);
+        assert!(children
+            .iter()
+            .any(|c| c.name == "example.com" && c.total_bytes == 500));
+        assert!(children
+            .iter()
+            .any(|c| c.name == "api.example.com" && c.total_bytes == 200));
+
+        let mut proc_day_filter = day_filter;
+        proc_day_filter.include_processes.push(proc_id);
+        let err = super::query_domain_children(&mut conn, &proc_day_filter, "example.com", 7, 90)
+            .unwrap_err();
+        assert_eq!(err, "unsupported_filter_for_tier:process_day");
     }
 }

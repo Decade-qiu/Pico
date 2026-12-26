@@ -2586,6 +2586,7 @@ dependencies = [
  "tauri",
  "tauri-build",
  "tauri-plugin-autostart",
+ "tempfile",
  "tokio",
  "tokio-tungstenite",
  "url",

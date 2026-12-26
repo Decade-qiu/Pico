@@ -9,12 +9,14 @@ import {
   sidebarCollapsed,
   toggleSidebar,
 } from "../../stores/appStore";
+import { privacyMode, togglePrivacyMode } from "../../stores/privacyStore";
 import { formatBytes, formatCompactBytes, formatRate } from "../../utils/format";
 import {
   ConnectionsIcon,
   OverviewIcon,
   ProxiesIcon,
   SettingsIcon,
+  ShieldIcon,
   SidebarToggleIcon,
 } from "../common/Icons";
 
@@ -189,25 +191,59 @@ export function VibrancySidebar() {
         </Show>
       </div>
 
-      {/* Core Workspaces */}
+      {/* Core Workspaces Navigation */}
       <nav
-        class={`flex-1 px-2 py-0.5 ${
+        class={`flex-1 overflow-y-auto no-scrollbar px-2 py-0.5 ${
           collapsed() ? "space-y-1.5 flex flex-col items-center" : "space-y-0.5"
         }`}
       >
         <For each={PRIMARY_NAV}>{(item) => renderNavButton(item)}</For>
       </nav>
 
-      {/* Bottom Utility Zone: Settings + Live Telemetry Card */}
+      {/* Bottom Utility Zone: Privacy Mode + Settings + Live Telemetry Card */}
       <div
         class={`px-2 pb-2.5 pt-2 space-y-2 ${
           collapsed() ? "flex flex-col items-center" : ""
         }`}
       >
         <div
-          class={`border-t pt-2 ${collapsed() ? "w-[42px] flex justify-center" : "w-full"}`}
+          class={`border-t pt-2 space-y-1 ${collapsed() ? "w-[42px] flex flex-col items-center" : "w-full"}`}
           style={{ "border-color": "var(--separator)" }}
         >
+          {/* Privacy Mode Toggle */}
+          <button
+            type="button"
+            onClick={togglePrivacyMode}
+            title={`${t("privacy.toggleTooltip")} (⇧⌘P)`}
+            class={`flex items-center text-[12px] font-medium transition-colors cursor-pointer ${
+              collapsed()
+                ? "w-[42px] h-[36px] shrink-0 mx-auto justify-center rounded-[10px]"
+                : "w-full justify-between px-2.5 py-1.5 rounded-lg"
+            }`}
+            style={{
+              background: privacyMode() ? "var(--accent-soft)" : "transparent",
+              color: privacyMode() ? "var(--accent)" : "var(--label-secondary)",
+            }}
+          >
+            <div class={`flex items-center ${collapsed() ? "" : "gap-2 min-w-0"}`}>
+              <ShieldIcon class="w-4 h-4 shrink-0" />
+              <Show when={!collapsed()}>
+                <span class="truncate">{t("privacy.badge")}</span>
+              </Show>
+            </div>
+            <Show when={!collapsed()}>
+              <span
+                class="px-1.5 py-0.2 rounded text-[10px] font-semibold"
+                style={{
+                  background: privacyMode() ? "var(--accent)" : "var(--surface-control)",
+                  color: privacyMode() ? "#ffffff" : "var(--label-tertiary)",
+                }}
+              >
+                {privacyMode() ? t("privacy.on") : t("privacy.off")}
+              </span>
+            </Show>
+          </button>
+
           {renderNavButton({
             id: "settings",
             labelKey: "nav.settings",

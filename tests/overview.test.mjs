@@ -1,0 +1,95 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { coverageBarSpans, formatCoveragePercent, historyCoverageRuns } from "../src/utils/coverage.ts";
+import { csvCell } from "../src/utils/csv.ts";
+
+test("tiny coverage shares stay distinct from zero, full and the exact 0.1% boundary", () => {
+  assert.equal(formatCoveragePercent(42, 86400), "<0.1%");
+  assert.equal(formatCoveragePercent(86400 - 42, 86400), ">99.9%");
+  assert.equal(formatCoveragePercent(1, 1000), "0.1%");
+  assert.equal(formatCoveragePercent(999, 1000), "99.9%");
+  assert.equal(formatCoveragePercent(0, 86400), "0.0%");
+  assert.equal(formatCoveragePercent(86400, 86400), "100.0%");
+  assert.equal(formatCoveragePercent(0, 0), "0.0%");
+});
+
+test("eleven gaps totaling 42s keep their true 24h offsets inside partial buckets", () => {
+  const start = 120;
+  const offsets = [0, 400, 1210, 2100, 13200, 23200, 32400, 43200, 51800, 71900, 86398];
+  const segments = [];
+  let cursor = start;
+  for (const offset of offsets) {
+    const ts = start + offset;
+    if (cursor < ts) segments.push({ startTs: cursor, endTs: ts, state: "active" });
+    cursor = ts + (offset === 86398 ? 2 : 4);
+    segments.push({ startTs: ts, endTs: cursor, state: "disconnected" });
+  }
+  const starts = Array.from({ length: 97 }, (_, i) => i * 900);
+  const runs = historyCoverageRuns(
+    { totalSec: 86400, segments },
+    starts.map(ts => offsets.some(o => Math.floor((start + o) / 900) * 900 === ts) ? "partial" : "collected"),
+    starts, starts.map(ts => ts + 900), 900,
+    { effectiveStartTs: start, effectiveEndTs: start + 86400 }
+  );
+  const gaps = coverageBarSpans(runs).filter(s => s.state === "uncollected");
+  assert.deepEqual(gaps.map(s => Math.round(s.left * 864)), offsets);
+  assert.equal(Math.round(gaps.reduce((sum, gap) => sum + gap.width, 0) * 864), 42);
+});
+
+test("a rounded future bucket at the query cutoff does not shorten the coverage strip", () => {
+  const segments = [
+    { startTs: 120, endTs: 896, state: "active" },
+    { startTs: 896, endTs: 900, state: "paused" },
+  ];
+  const runs = historyCoverageRuns(
+    { segments }, ["partial", "future"], [0, 900], [900, 1800], 900,
+    { effectiveStartTs: 120, effectiveEndTs: 900 }
+  );
+  assert.deepEqual(runs, [
+    { state: "collected", count: 776 },
+    { state: "uncollected", count: 4 },
+  ]);
+});
+
+test("mixed buckets preserve the length and position of a sampling gap", () => {
+  const segments = [
+    { startTs: 0, endTs: 200, state: "active" },
+    { startTs: 200, endTs: 300, state: "estimated" },
+    { startTs: 300, endTs: 500, state: "paused" },
+    { startTs: 500, endTs: 600, state: "unknown" },
+    { startTs: 600, endTs: 900, state: "active" },
+  ];
+  assert.deepEqual(historyCoverageRuns({ segments }, ["partial"], [0], [900], 900), [
+    { state: "collected", count: 300 },
+    { state: "uncollected", count: 300 },
+    { state: "collected", count: 300 },
+  ]);
+});
+
+test("truncated details use only the uncovered bucket tail and preserve future time", () => {
+  const summary = {
+    totalSec: 120,
+    segments: [
+      { startTs: 0, endTs: 20, state: "partial" },
+      { startTs: 20, endTs: 24, state: "paused" },
+    ],
+    segmentsTruncated: true,
+  };
+  const runs = historyCoverageRuns(summary, ["partial", "unknown", "future"], [0, 60, 120], [60, 120, 180], 60);
+  assert.deepEqual(runs, [
+    { state: "collected", count: 20 },
+    { state: "uncollected", count: 4 },
+    { state: "collected", count: 36 },
+    { state: "uncollected", count: 60 },
+    { state: "future", count: 60 },
+  ]);
+});
+
+test("CSV protects spreadsheet formula prefixes and still quotes delimiters", () => {
+  for (const name of ["=1+1", "+1", "-1", "@node", " =1", "\tname"]) {
+    assert.equal(csvCell(name), "'" + name);
+  }
+  assert.equal(csvCell('=SUM(1,2)'), '"\'=SUM(1,2)"');
+  assert.equal(csvCell('a,"b"\nc'), '"a,""b""\nc"');
+  assert.equal(csvCell("example.org"), "example.org");
+});

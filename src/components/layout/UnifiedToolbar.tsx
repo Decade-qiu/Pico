@@ -14,7 +14,7 @@ export function UnifiedToolbar(props: UnifiedToolbarProps) {
   return (
     <header data-tauri-drag-region class="macos-toolbar">
       {/* Left: optional collapsed sidebar button + page title + inline status */}
-      <div data-tauri-drag-region class="flex items-center gap-2.5 min-w-0 shrink-0">
+      <div data-tauri-drag-region class="flex items-center gap-2.5 min-w-0">
         <Show when={sidebarCollapsed()}>
           <button
             type="button"

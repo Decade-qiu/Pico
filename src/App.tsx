@@ -1,7 +1,9 @@
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { batch, createEffect, Match, onCleanup, onMount, Switch } from "solid-js";
+import { CommandPalette } from "./components/common/CommandPalette";
 import { VibrancySidebar } from "./components/layout/VibrancySidebar";
+import { t } from "./i18n";
 import { subscribeRealtimeWave } from "./ipc/channels";
 import { ConnectionsPage } from "./pages/ConnectionsPage";
 import { OverviewPage } from "./pages/OverviewPage";
@@ -9,7 +11,10 @@ import { ProxiesPage } from "./pages/ProxiesPage";
 import { SettingsPage } from "./pages/SettingsPage";
 import {
   activePage,
+  closeCommandPalette,
+  commandPaletteOpen,
   loadInitialSettings,
+  openCommandPalette,
   setActivePage,
   setLatestTick,
   setWindowVisible,
@@ -18,6 +23,7 @@ import {
 } from "./stores/appStore";
 import { hydrateWaveHistory, pushWaveTick } from "./stores/connectionsStore";
 import { bumpRefresh, isFixedHistoryRange, livePaused } from "./stores/filterStore";
+import { privacyMode, togglePrivacyMode } from "./stores/privacyStore";
 
 const isTauri = () => typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 
@@ -74,6 +80,18 @@ export function App() {
     document.addEventListener("visibilitychange", onDocVisibility);
 
     const onKeyDown = (e: KeyboardEvent) => {
+      const mod = e.metaKey || e.ctrlKey;
+      if (mod && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        if (commandPaletteOpen()) closeCommandPalette();
+        else openCommandPalette();
+        return;
+      }
+      if (mod && e.shiftKey && e.key.toLowerCase() === "p") {
+        e.preventDefault();
+        togglePrivacyMode();
+        return;
+      }
       if (e.metaKey && e.key === ",") {
         e.preventDefault();
         setActivePage("settings");
@@ -100,6 +118,15 @@ export function App() {
       document.removeEventListener("visibilitychange", onDocVisibility);
       window.removeEventListener("keydown", onKeyDown);
     });
+  });
+
+  // Sync document & window title with Privacy Mode status
+  createEffect(() => {
+    const title = privacyMode() ? `Pico · ${t("privacy.badge")}` : "Pico";
+    document.title = title;
+    if (isTauri()) {
+      void getCurrentWindow().setTitle(title).catch(() => {});
+    }
   });
 
   // Only keep the Tauri realtime wave IPC channel alive while the window is visible;
@@ -167,6 +194,8 @@ export function App() {
           </Match>
         </Switch>
       </main>
+
+      <CommandPalette />
     </div>
   );
 }

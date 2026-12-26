@@ -1,8 +1,10 @@
 import { convertFileSrc } from "@tauri-apps/api/core";
 import { createEffect, createSignal, Match, Show, Switch } from "solid-js";
+import { maskAppName, privacyMode } from "../../stores/privacyStore";
 
 interface AppIconProps {
   name: string;
+  stableKey?: string;
   iconCache?: string;
   size?: number;
 }
@@ -89,14 +91,16 @@ export function AppIcon(props: AppIconProps) {
   });
 
   const px = () => props.size ?? 24;
-  const initial = () => (props.name?.trim()[0] ?? "?").toUpperCase();
-  const kind = () => classifyFallback(props.name ?? "");
+  const masked = () => privacyMode();
+  const displayName = () => (masked() ? maskAppName(props.name, props.stableKey) : props.name);
+  const initial = () => (displayName()?.trim()[0] ?? "?").toUpperCase();
+  const kind = () => (masked() ? "letter" : classifyFallback(props.name ?? ""));
   const iconUrl = () =>
-    props.iconCache ? convertFileSrc(props.iconCache, "pico-icon") : "";
+    !masked() && props.iconCache ? convertFileSrc(props.iconCache, "pico-icon") : "";
 
   return (
     <Show
-      when={props.iconCache && !failed()}
+      when={!masked() && props.iconCache && !failed()}
       fallback={
         <Switch>
           <Match when={kind() === "cli"}>
@@ -155,7 +159,7 @@ export function AppIcon(props: AppIconProps) {
             <div
               style={{ width: `${px()}px`, height: `${px()}px` }}
               class={`shrink-0 rounded-[6px] flex items-center justify-center text-[11px] font-semibold ${tintFor(
-                props.name ?? ""
+                displayName() ?? ""
               )}`}
             >
               {initial()}
@@ -166,7 +170,7 @@ export function AppIcon(props: AppIconProps) {
     >
       <img
         src={iconUrl()}
-        alt={props.name}
+        alt={displayName()}
         width={px()}
         height={px()}
         loading="lazy"

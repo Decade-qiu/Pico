@@ -26,6 +26,8 @@ pub struct HistoryDimensionFilter {
     #[serde(default)]
     pub traffic_scope: Option<String>,
     #[serde(default)]
+    pub protocol: Option<String>,
+    #[serde(default)]
     pub include_apps: Vec<u32>,
     #[serde(default)]
     pub exclude_apps: Vec<u32>,
@@ -50,10 +52,12 @@ pub struct HistoryDimensionFilter {
 impl HistoryDimensionFilter {
     pub fn to_traffic_filter(&self, start_ts: i64, end_ts: i64) -> TrafficFilter {
         TrafficFilter {
+            sorts: Default::default(),
             start_ts,
             end_ts,
             only_proxy: self.only_proxy,
             traffic_scope: self.traffic_scope.clone(),
+            protocol: self.protocol.clone(),
             include_apps: self.include_apps.clone(),
             exclude_apps: self.exclude_apps.clone(),
             include_processes: self.include_processes.clone(),
@@ -327,6 +331,7 @@ fn to_query_tier(tier: DataTier) -> QueryTier {
 }
 
 fn validate_tier_filters(
+    conn: &Connection,
     filter: &HistoryDimensionFilter,
     tier: DataTier,
     domain_mode: &str,
@@ -334,8 +339,23 @@ fn validate_tier_filters(
     if filter.has_process_filter() && tier == DataTier::Day {
         return Err("unsupported_filter_for_tier:process_day".to_string());
     }
-    if domain_mode == "full" && tier > DataTier::Minute {
-        return Err("unsupported_filter_for_tier:subdomain_archived".to_string());
+    if tier > DataTier::Minute {
+        // Hourly rollups retain only root IDs, even when the UI groups by root.
+        if domain_mode == "full" {
+            return Err("unsupported_filter_for_tier:subdomain_archived".into());
+        }
+        for domain in filter.include_domains.iter().chain(&filter.exclude_domains) {
+            let is_subdomain: bool = conn
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM dim_domains WHERE domain = ?1 AND id != root_id)",
+                    [domain],
+                    |row| row.get(0),
+                )
+                .map_err(|e| e.to_string())?;
+            if is_subdomain {
+                return Err("unsupported_filter_for_tier:subdomain_archived".into());
+            }
+        }
     }
     Ok(())
 }
@@ -592,43 +612,84 @@ fn query_dimension_agg_all(
         DimensionKind::App => {
             let mut app_proc_meta: FxHashMap<u32, (u64, Option<String>)> = FxHashMap::default();
             if include_child_counts && tier != DataTier::Day {
-                const PCOLS: &str = "bucket_ts, app_id, process_id, proxy_type";
-                let proc_source = build_app_proc_source(
-                    q_tier,
-                    filter.start_ts,
-                    filter.end_ts,
-                    last_hourly,
-                    None,
-                    "pf",
-                    PCOLS,
-                );
-                let proc_scope_clause = match filter.effective_scope() {
-                    TrafficScope::Proxy => "AND pf.proxy_type = 1",
-                    TrafficScope::Direct => "AND pf.proxy_type = 0",
-                    TrafficScope::ProxyAndDirect => "AND pf.proxy_type IN (0, 1)",
-                    TrafficScope::All => "",
-                };
-                let proc_cnt_sql = format!(
-                    "SELECT pf.app_id, COUNT(DISTINCT pf.process_id), MIN(dp.process_name)
-                     FROM {}
-                     JOIN dim_processes dp ON pf.process_id = dp.id
-                     WHERE pf.bucket_ts >= ?1 AND pf.bucket_ts < ?2 {proc_scope_clause}
-                     GROUP BY pf.app_id",
-                    proc_source.sql
-                );
-                if let Ok(mut stmt) = conn.prepare(&proc_cnt_sql) {
-                    if let Ok(rows) = stmt.query_map(
-                        [proc_source.effective_start_ts, proc_source.effective_end_ts],
-                        |r| {
+                if filter.has_non_app_dim_filter() {
+                    let pfact = build_fact_source(
+                        q_tier,
+                        filter.start_ts,
+                        filter.end_ts,
+                        last_hourly,
+                        0,
+                        true,
+                    );
+                    let (p_where, p_params) = build_where(
+                        filter,
+                        pfact.effective_start_ts,
+                        pfact.effective_end_ts,
+                        true,
+                    );
+                    let proc_cnt_sql = format!(
+                        "SELECT f.app_id, COUNT(DISTINCT f.process_id), MIN(dp.process_name)
+                         FROM {}
+                         JOIN dim_proxies p ON f.proxy_id = p.id
+                         JOIN dim_domains d ON f.domain_id = d.id
+                         JOIN dim_domains dr ON d.root_id = dr.id
+                         JOIN dim_processes dp ON f.process_id = dp.id
+                         WHERE {p_where}
+                         GROUP BY f.app_id",
+                        pfact.sql
+                    );
+                    if let Ok(mut stmt) = conn.prepare(&proc_cnt_sql) {
+                        if let Ok(rows) = stmt.query_map(params_from_iter(p_params), |r| {
                             Ok((
                                 r.get::<_, u32>(0)?,
                                 r.get::<_, i64>(1)? as u64,
                                 r.get::<_, Option<String>>(2)?,
                             ))
-                        },
-                    ) {
-                        for row in rows.flatten() {
-                            app_proc_meta.insert(row.0, (row.1, row.2));
+                        }) {
+                            for row in rows.flatten() {
+                                app_proc_meta.insert(row.0, (row.1, row.2));
+                            }
+                        }
+                    }
+                } else {
+                    const PCOLS: &str = "bucket_ts, app_id, process_id, proxy_type";
+                    let proc_source = build_app_proc_source(
+                        q_tier,
+                        filter.start_ts,
+                        filter.end_ts,
+                        last_hourly,
+                        None,
+                        "pf",
+                        PCOLS,
+                    );
+                    let proc_scope_clause = match filter.effective_scope() {
+                        TrafficScope::Proxy => "AND pf.proxy_type = 1",
+                        TrafficScope::Direct => "AND pf.proxy_type = 0",
+                        TrafficScope::ProxyAndDirect => "AND pf.proxy_type IN (0, 1)",
+                        TrafficScope::All => "",
+                    };
+                    let proc_cnt_sql = format!(
+                        "SELECT pf.app_id, COUNT(DISTINCT pf.process_id), MIN(dp.process_name)
+                         FROM {}
+                         JOIN dim_processes dp ON pf.process_id = dp.id
+                         WHERE pf.bucket_ts >= ?1 AND pf.bucket_ts < ?2 {proc_scope_clause}
+                         GROUP BY pf.app_id",
+                        proc_source.sql
+                    );
+                    if let Ok(mut stmt) = conn.prepare(&proc_cnt_sql) {
+                        if let Ok(rows) = stmt.query_map(
+                            [proc_source.effective_start_ts, proc_source.effective_end_ts],
+                            |r| {
+                                Ok((
+                                    r.get::<_, u32>(0)?,
+                                    r.get::<_, i64>(1)? as u64,
+                                    r.get::<_, Option<String>>(2)?,
+                                ))
+                            },
+                        ) {
+                            for row in rows.flatten() {
+                                app_proc_meta.insert(row.0, (row.1, row.2));
+                            }
                         }
                     }
                 }
@@ -843,44 +904,27 @@ fn build_metric_delta(
     };
 
     let delta = current as i64 - ref_val as i64;
-    if !both_credible {
-        return MetricDeltaDto {
-            current,
-            compare: Some(ref_val),
-            delta: Some(delta),
-            delta_pct: None,
-            status: "limited".to_string(),
-            reason: Some("coverage_incomplete".to_string()),
-        };
-    }
-
-    if current == 0 && ref_val == 0 {
-        MetricDeltaDto {
-            current,
-            compare: Some(0),
-            delta: Some(0),
-            delta_pct: None,
-            status: "unchanged".to_string(),
-            reason: None,
-        }
-    } else if ref_val == 0 {
-        MetricDeltaDto {
-            current,
-            compare: Some(0),
-            delta: Some(delta),
-            delta_pct: None,
-            status: "new".to_string(),
-            reason: None,
-        }
+    // Coverage affects confidence, but a nonzero reference still defines a percentage.
+    let status = if !both_credible {
+        "limited"
+    } else if ref_val > 0 {
+        "comparable"
+    } else if current == 0 {
+        "unchanged"
     } else {
-        MetricDeltaDto {
-            current,
-            compare: Some(ref_val),
-            delta: Some(delta),
-            delta_pct: Some(((delta as f64) / (ref_val as f64)) * 100.0),
-            status: "comparable".to_string(),
-            reason: None,
-        }
+        "new"
+    };
+    MetricDeltaDto {
+        current,
+        compare: Some(ref_val),
+        delta: Some(delta),
+        delta_pct: if ref_val > 0 {
+            Some(delta as f64 / ref_val as f64 * 100.0)
+        } else {
+            None
+        },
+        status: status.to_string(),
+        reason: (!both_credible).then(|| "coverage_incomplete".to_string()),
     }
 }
 
@@ -929,21 +973,17 @@ fn build_share_delta(
         };
     }
     let compare_pct = (ref_proxy as f64 / ref_sum as f64) * 100.0;
-    if !both_credible {
-        return ProxyShareDeltaDto {
-            current_pct,
-            compare_pct: Some(compare_pct),
-            delta_pp: None,
-            status: "limited".to_string(),
-            reason: Some("coverage_incomplete".to_string()),
-        };
-    }
     ProxyShareDeltaDto {
         current_pct,
         compare_pct: Some(compare_pct),
         delta_pp: Some(current_pct - compare_pct),
-        status: "comparable".to_string(),
-        reason: None,
+        status: if both_credible {
+            "comparable"
+        } else {
+            "limited"
+        }
+        .to_string(),
+        reason: (!both_credible).then(|| "coverage_incomplete".to_string()),
     }
 }
 
@@ -1085,6 +1125,22 @@ fn build_ranked_dimension_page(
 
     // Sort BEFORE truncation
     match sort {
+        "down" => {
+            all_items.sort_unstable_by(|a, b| {
+                b.down_bytes
+                    .cmp(&a.down_bytes)
+                    .then_with(|| b.total_bytes.cmp(&a.total_bytes))
+                    .then_with(|| a.name.cmp(&b.name))
+            });
+        }
+        "up" => {
+            all_items.sort_unstable_by(|a, b| {
+                b.up_bytes
+                    .cmp(&a.up_bytes)
+                    .then_with(|| b.total_bytes.cmp(&a.total_bytes))
+                    .then_with(|| a.name.cmp(&b.name))
+            });
+        }
         "delta_desc" if compare_enabled && comparable => {
             all_items.sort_unstable_by(|a, b| {
                 b.delta_bytes
@@ -1186,10 +1242,10 @@ pub fn query_history_overview_with_plan(
     retention_hour_days: u32,
     stale_flush_timeout: bool,
 ) -> Result<HistoryOverviewSnapshot, String> {
-    validate_tier_filters(&req.filter, plan.native_data_tier, &req.domain_mode)?;
+    validate_tier_filters(conn, &req.filter, plan.native_data_tier, &req.domain_mode)?;
     let cmp_tier_err = plan.compare.as_ref().and_then(|cmp| {
         if cmp.comparable {
-            validate_tier_filters(&req.filter, cmp.common_tier, &req.domain_mode).err()
+            validate_tier_filters(conn, &req.filter, cmp.common_tier, &req.domain_mode).err()
         } else {
             None
         }
@@ -1732,10 +1788,10 @@ pub fn query_history_dimension_page_with_plan(
     retention_hour_days: u32,
 ) -> Result<RankedDimensionPage, String> {
     let dim = DimensionKind::parse(&req.dimension)?;
-    validate_tier_filters(&req.filter, plan.native_data_tier, &req.domain_mode)?;
+    validate_tier_filters(conn, &req.filter, plan.native_data_tier, &req.domain_mode)?;
     let cmp_tier_err = plan.compare.as_ref().and_then(|cmp| {
         if cmp.comparable {
-            validate_tier_filters(&req.filter, cmp.common_tier, &req.domain_mode).err()
+            validate_tier_filters(conn, &req.filter, cmp.common_tier, &req.domain_mode).err()
         } else {
             None
         }
@@ -2011,9 +2067,15 @@ pub fn history_dimension_page_from_ring(
 ) -> Result<RankedDimensionPage, String> {
     let dim = DimensionKind::parse(&req.dimension)?;
     let inclusive_end = (plan.display_end_ts - 1).max(plan.display_start_ts);
-    let filter = req
+    let mut filter = req
         .filter
         .to_traffic_filter(plan.display_start_ts, inclusive_end);
+    match dim {
+        DimensionKind::App => filter.sorts.app = Some(req.sort.clone()),
+        DimensionKind::Domain => filter.sorts.domain = Some(req.sort.clone()),
+        DimensionKind::Proxy => filter.sorts.proxy = Some(req.sort.clone()),
+        DimensionKind::Rule => filter.sorts.rule = Some(req.sort.clone()),
+    }
     let snap = ring.query_overview(&filter, &req.domain_mode, &req.proxy_mode, app_icons);
     let active_total_bytes = match filter.effective_scope() {
         TrafficScope::Proxy => snap.proxy_up + snap.proxy_down,
@@ -2045,9 +2107,13 @@ pub fn history_overview_from_ring(
     req: &HistoryOverviewRequest,
 ) -> HistoryOverviewSnapshot {
     let inclusive_end = (plan.display_end_ts - 1).max(plan.display_start_ts);
-    let filter = req
+    let mut filter = req
         .filter
         .to_traffic_filter(plan.display_start_ts, inclusive_end);
+    filter.sorts.app.clone_from(&req.app_sort);
+    filter.sorts.domain.clone_from(&req.domain_sort);
+    filter.sorts.proxy.clone_from(&req.proxy_sort);
+    filter.sorts.rule.clone_from(&req.rule_sort);
     let snap = ring.query_overview(&filter, &req.domain_mode, &req.proxy_mode, app_icons);
     let step = snap.bucket_sec.max(1);
     let n = snap.series.0.len();
@@ -2187,7 +2253,7 @@ pub fn inspect_bucket_from_sqlite(
         retention_minute_days,
         retention_hour_days,
     );
-    validate_tier_filters(&req.filter, tier, &req.domain_mode)?;
+    validate_tier_filters(conn, &req.filter, tier, &req.domain_mode)?;
 
     let tx = conn
         .transaction_with_behavior(TransactionBehavior::Deferred)
@@ -2336,6 +2402,42 @@ mod tests {
     use crate::db::migrations::run_migrations;
     use crate::db::time_range::{resolve_time_plan_with_tz, FixedTz};
     use rusqlite::params;
+
+    #[test]
+    fn limited_coverage_retains_numeric_deltas_and_quality_flags() {
+        let metric = build_metric_delta(75, Some(100), true, false, None);
+        assert_eq!(metric.status, "limited");
+        assert_eq!(metric.reason.as_deref(), Some("coverage_incomplete"));
+        assert_eq!(metric.delta, Some(-25));
+        assert_eq!(metric.delta_pct, Some(-25.0));
+
+        let share = build_share_delta(3, 1, 1, 1, true, false, None);
+        assert_eq!(share.status, "limited");
+        assert_eq!(share.reason.as_deref(), Some("coverage_incomplete"));
+        assert_eq!(share.delta_pp, Some(25.0));
+        let flat = build_share_delta(1, 1, 2, 2, true, false, None);
+        assert_eq!(flat.delta_pp, Some(0.0));
+    }
+
+    #[test]
+    fn zero_or_unavailable_references_do_not_produce_percentages() {
+        for credible in [true, false] {
+            let metric = build_metric_delta(5, Some(0), true, credible, None);
+            assert_eq!(metric.delta, Some(5));
+            assert_eq!(metric.delta_pct, None);
+            assert_eq!(metric.status, if credible { "new" } else { "limited" });
+            let share = build_share_delta(3, 1, 0, 0, true, credible, None);
+            assert_eq!(share.compare_pct, None);
+            assert_eq!(share.delta_pp, None);
+        }
+        assert_eq!(
+            build_metric_delta(5, None, true, false, None).delta_pct,
+            None
+        );
+        let suspended = build_share_delta(3, 1, 1, 1, false, false, Some("suspended"));
+        assert_eq!(suspended.status, "uncomparable");
+        assert_eq!(suspended.delta_pp, None);
+    }
 
     #[test]
     fn union_delta_ranking_zero_baseline_drop_and_other_conservation() {
@@ -2999,6 +3101,91 @@ mod tests {
     }
 
     #[test]
+    fn archived_domains_and_process_filters_keep_their_precision() {
+        use crate::db::query::query_app_processes;
+        let mut conn = Connection::open_in_memory().unwrap();
+        run_migrations(&conn).unwrap();
+        let now = chrono::Utc::now().timestamp();
+        let ts = now - now % 3600 - 3600;
+        conn.execute_batch(&format!(
+            "INSERT INTO dim_apps (id, app_key, display_name) VALUES (1,'org.test','Browser');
+             INSERT INTO dim_processes VALUES (1,1,'worker'),(2,1,'helper');
+             INSERT INTO dim_domains VALUES (1,'example.com',1,0),(2,'api.example.com',1,0);
+             INSERT INTO dim_proxies VALUES (1,'Group > Node','Node','Group',1);
+             INSERT INTO dim_rules VALUES (1,'MATCH','MATCH','');
+             INSERT INTO stats_minute VALUES ({ts},1,2,1,1,1,1,100,0,2);
+             INSERT INTO stats_process_minute VALUES ({ts},1,1,2,1,1,1,1,60,0,1),({ts},1,2,2,1,1,1,1,40,0,1);"
+        )).unwrap();
+        crate::db::rollup::run_periodic_rollup_and_gc(&mut conn, now, 7, 90, &Default::default())
+            .unwrap();
+        let mut req: HistoryOverviewRequest = serde_json::from_value(serde_json::json!({
+            "intent": {"kind":"rolling", "preset":"24h"},
+            "filter": {"includeDomains":["api.example.com"], "trafficScope":"proxy"}
+        }))
+        .unwrap();
+        let query = |conn: &mut Connection, req: &HistoryOverviewRequest| {
+            let plan =
+                resolve_time_plan_with_tz(&FixedTz(0), &req.intent, None, &req.compare, now, 7, 90)
+                    .unwrap();
+            query_history_overview_with_plan(conn, &plan, req, &Default::default(), 0, 7, 90, false)
+        };
+        assert_eq!(
+            query(&mut conn, &req).unwrap().totals.active_total_bytes,
+            100
+        );
+        req.compare = CompareConfig {
+            mode: "custom".into(),
+            custom_start_ts: Some(now - 15 * 86400),
+            ..Default::default()
+        };
+        let snap = query(&mut conn, &req).unwrap();
+        assert_eq!(snap.totals.active_total_bytes, 100);
+        let err = "unsupported_filter_for_tier:subdomain_archived";
+        assert_eq!(
+            snap.compare.unwrap().meta.suspend_reason.as_deref(),
+            Some(err)
+        );
+        req.compare = Default::default();
+        req.intent = RangeIntent::Rolling {
+            preset: "30d".into(),
+        };
+        assert_eq!(query(&mut conn, &req).unwrap_err(), err);
+        req.filter.exclude_domains = std::mem::take(&mut req.filter.include_domains);
+        assert_eq!(query(&mut conn, &req).unwrap_err(), err);
+        req.filter.exclude_domains.clear();
+        req.filter.include_domains = vec!["example.com".into()];
+        assert_eq!(
+            query(&mut conn, &req).unwrap().totals.active_total_bytes,
+            100
+        );
+
+        req.filter.include_domains.clear();
+        req.filter.include_processes = vec![1];
+        for protocol in [Some("tcp".into()), None] {
+            req.filter.protocol = protocol;
+            let snap = query(&mut conn, &req).unwrap();
+            assert_eq!(snap.apps.items[0].child_count, 1);
+            let children = query_app_processes(
+                &mut conn,
+                &req.filter.to_traffic_filter(ts, ts + 60),
+                1,
+                7,
+                90,
+            )
+            .unwrap();
+            assert_eq!(children.len(), 1);
+            assert_eq!(children[0].total_bytes, 60);
+            assert_eq!(snap.totals.active_total_bytes, children[0].total_bytes);
+        }
+        req.filter.include_processes.clear();
+        req.filter.exclude_processes = vec![1];
+        assert_eq!(
+            query(&mut conn, &req).unwrap().totals.active_total_bytes,
+            40
+        );
+    }
+
+    #[test]
     fn compare_tier_filter_failure_is_isolated_from_current_period() {
         let mut conn = Connection::open_in_memory().unwrap();
         run_migrations(&conn).unwrap();
@@ -3148,6 +3335,7 @@ mod tests {
                 rule_id: 1,
                 rule_full: "MATCH".to_string(),
                 rule_type: "MATCH".to_string(),
+                protocol: 1,
             })
         };
         for s in 0..30i64 {
@@ -3223,7 +3411,175 @@ mod tests {
         .unwrap();
         assert_eq!(page.total_count, 1);
         assert_eq!(page.items[0].name, "github.com");
+        let point = inspect_bucket_from_ring(
+            &ring,
+            &Default::default(),
+            &BucketInspectRequest {
+                start_ts: t0,
+                end_ts: t0 + 1,
+                parent_start_ts: None,
+                parent_end_ts: None,
+                filter: HistoryDimensionFilter::default(),
+                domain_mode: "root".into(),
+                proxy_mode: "exit".into(),
+                prefer_live_ring: true,
+                anchor_ts: None,
+            },
+        );
+        assert_eq!((point.total_bytes, point.conn_count), (160, 3));
         // Exact 20 seconds [t0+5..=t0+24] * 50 bytes/s = 1000 bytes!
         assert_eq!(page.items[0].total_bytes, 1000);
+
+        // Sort by upload descending in ring path: alpha (10/s) > github (5/s) > zeta (2/s)
+        let up_page = history_dimension_page_from_ring(
+            &ring,
+            &FxHashMap::default(),
+            &plan,
+            &HistoryDimensionPageRequest {
+                intent: RangeIntent::Rolling {
+                    preset: "5m".to_string(),
+                },
+                zoom: Some(ExplicitRange {
+                    start_ts: t0 + 5,
+                    end_ts: t0 + 25,
+                }),
+                compare: CompareConfig::default(),
+                anchor_ts: Some(t0 + 29),
+                filter: HistoryDimensionFilter {
+                    traffic_scope: Some("proxy".to_string()),
+                    ..Default::default()
+                },
+                dimension: "domain".to_string(),
+                domain_mode: "root".to_string(),
+                proxy_mode: "exit".to_string(),
+                sort: "up".to_string(),
+                search: None,
+                offset: 0,
+                limit: 100,
+            },
+        )
+        .unwrap();
+        assert_eq!(up_page.items[0].name, "alpha.com");
+        assert_eq!(up_page.items[1].name, "github.com");
+        assert_eq!(up_page.items[2].name, "zeta.org");
+    }
+
+    #[test]
+    fn history_dimension_page_sorts_by_upload_download_and_filters_protocol() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        run_migrations(&conn).unwrap();
+        let mut cache = DictCache::load(&conn).unwrap();
+
+        let (app_up, app_down, dom_id, proxy_id, rule_id, client_id) = {
+            let mut tx = LazyDictTx::new(&conn);
+            let a1 = cache
+                .get_or_insert_app(&mut tx, "Uploader", "Uploader", None, None, None)
+                .unwrap();
+            let a2 = cache
+                .get_or_insert_app(&mut tx, "Downloader", "Downloader", None, None, None)
+                .unwrap();
+            let dom = cache
+                .get_or_insert_domain(&mut tx, "example.com", "example.com", false)
+                .unwrap();
+            let proxy = cache
+                .get_or_insert_proxy(&mut tx, "Proxy > HK-01", "HK-01", "Proxy", 1)
+                .unwrap();
+            let rule = cache
+                .get_or_insert_rule(&mut tx, "MATCH", "MATCH", "")
+                .unwrap();
+            let client = cache.get_or_insert_client(&mut tx, "127.0.0.1").unwrap();
+            tx.commit().unwrap();
+            (a1.id, a2.id, dom, proxy, rule, client)
+        };
+
+        let t0 = 1_750_003_200i64;
+        let t1 = t0 + 3600;
+        // Uploader: TCP up=900, down=100 (total=1000)
+        // Downloader: UDP up=50, down=1500 (total=1550)
+        conn.execute(
+            "INSERT INTO stats_minute
+             (bucket_ts, app_id, domain_id, proxy_id, rule_id, client_id, protocol, up_bytes, down_bytes, conn_count)
+             VALUES (?1, ?2, ?4, ?5, ?6, ?7, 1, 900, 100, 2),
+                    (?1, ?3, ?4, ?5, ?6, ?7, 2, 50, 1500, 3)",
+            params![t0, app_up, app_down, dom_id, proxy_id, rule_id, client_id],
+        )
+        .unwrap();
+
+        let tz = FixedTz(0);
+        let plan = resolve_time_plan_with_tz(
+            &tz,
+            &RangeIntent::Explicit {
+                start_ts: t0,
+                end_ts: t1,
+            },
+            None,
+            &CompareConfig::default(),
+            t1 + 60,
+            7,
+            90,
+        )
+        .unwrap();
+
+        let base_req = |sort: &str, proto: Option<&str>| HistoryDimensionPageRequest {
+            intent: RangeIntent::Explicit {
+                start_ts: t0,
+                end_ts: t1,
+            },
+            zoom: None,
+            compare: CompareConfig::default(),
+            anchor_ts: Some(t1 + 60),
+            filter: HistoryDimensionFilter {
+                traffic_scope: Some("proxy".to_string()),
+                protocol: proto.map(str::to_string),
+                ..Default::default()
+            },
+            dimension: "app".to_string(),
+            domain_mode: "root".to_string(),
+            proxy_mode: "exit".to_string(),
+            sort: sort.to_string(),
+            search: None,
+            offset: 0,
+            limit: 100,
+        };
+
+        let live_cov = LiveCoverageSnapshot::default();
+        let by_up = query_history_dimension_page_with_plan(
+            &mut conn,
+            &plan,
+            &base_req("up", None),
+            &live_cov,
+            0,
+            7,
+            90,
+        )
+        .unwrap();
+        assert_eq!(by_up.items[0].name, "Uploader");
+        assert_eq!(by_up.items[1].name, "Downloader");
+
+        let by_down = query_history_dimension_page_with_plan(
+            &mut conn,
+            &plan,
+            &base_req("down", None),
+            &live_cov,
+            0,
+            7,
+            90,
+        )
+        .unwrap();
+        assert_eq!(by_down.items[0].name, "Downloader");
+        assert_eq!(by_down.items[1].name, "Uploader");
+
+        let tcp_only = query_history_dimension_page_with_plan(
+            &mut conn,
+            &plan,
+            &base_req("total", Some("tcp")),
+            &live_cov,
+            0,
+            7,
+            90,
+        )
+        .unwrap();
+        assert_eq!(tcp_only.total_count, 1);
+        assert_eq!(tcp_only.items[0].name, "Uploader");
     }
 }

@@ -461,23 +461,6 @@ export function PlusIcon(props: IconProps) {
   );
 }
 
-export function PeakIcon(props: IconProps) {
-  return (
-    <svg
-      viewBox="0 0 16 16"
-      class={props.class ?? "w-3.5 h-3.5 shrink-0"}
-      fill="none"
-      stroke="currentColor"
-      stroke-width="1.5"
-      stroke-linecap="round"
-      stroke-linejoin="round"
-    >
-      <path d="M2 12.2l3.4-4.2 2.2 2.2 3.4-6.4 3 8.4" />
-      <circle cx="11" cy="3.8" r="1.2" fill="currentColor" stroke="none" />
-    </svg>
-  );
-}
-
 export function WarningIcon(props: IconProps) {
   return (
     <svg
@@ -509,6 +492,110 @@ export function CompareIcon(props: IconProps) {
     >
       <path d="M2.2 11.5l3.2-3.5 2.8 2 5.6-5.8" />
       <path d="M2.2 7.2l3.2-2.2 2.8 1.6 5.6-3.4" stroke-dasharray="2.2 2.2" opacity="0.7" />
+    </svg>
+  );
+}
+
+export function StarIcon(props: IconProps & { filled?: boolean }) {
+  return (
+    <svg
+      viewBox="0 0 16 16"
+      class={props.class ?? "w-3.5 h-3.5 shrink-0"}
+      fill={props.filled ? "currentColor" : "none"}
+      stroke="currentColor"
+      stroke-width="1.45"
+      stroke-linecap="round"
+      stroke-linejoin="round"
+    >
+      <path d="M8 2.1l1.8 3.6 4 .6-2.9 2.8.7 4L8 11.2 4.4 13.1l.7-4-2.9-2.8 4-.6L8 2.1Z" />
+    </svg>
+  );
+}
+
+export function ShieldIcon(props: IconProps) {
+  return (
+    <svg
+      viewBox="0 0 16 16"
+      class={props.class ?? "w-3.5 h-3.5 shrink-0"}
+      fill="none"
+      stroke="currentColor"
+      stroke-width="1.5"
+      stroke-linecap="round"
+      stroke-linejoin="round"
+    >
+      <path d="M8 1.9L13.2 4v3.8c0 3.2-2.1 5.3-5.2 6.3-3.1-1-5.2-3.1-5.2-6.3V4L8 1.9Z" />
+      <path d="M5.6 8.1l1.6 1.6 3.2-3.4" />
+    </svg>
+  );
+}
+
+export function CommandIcon(props: IconProps) {
+  return (
+    <svg
+      viewBox="0 0 16 16"
+      class={props.class ?? "w-3.5 h-3.5 shrink-0"}
+      fill="none"
+      stroke="currentColor"
+      stroke-width="1.45"
+      stroke-linecap="round"
+      stroke-linejoin="round"
+    >
+      <path d="M5.5 5.5v5M10.5 5.5v5M5.5 5.5h5M5.5 10.5h5" />
+      <path d="M5.5 5.5H4a1.5 1.5 0 1 1 1.5-1.5v1.5Z" />
+      <path d="M10.5 5.5H12a1.5 1.5 0 1 0-1.5-1.5v1.5Z" />
+      <path d="M5.5 10.5H4a1.5 1.5 0 1 0 1.5 1.5v-1.5Z" />
+      <path d="M10.5 10.5H12a1.5 1.5 0 1 1-1.5 1.5v-1.5Z" />
+    </svg>
+  );
+}
+
+export function ExportIcon(props: IconProps) {
+  return (
+    <svg
+      viewBox="0 0 16 16"
+      class={props.class ?? "w-3.5 h-3.5 shrink-0"}
+      fill="none"
+      stroke="currentColor"
+      stroke-width="1.5"
+      stroke-linecap="round"
+      stroke-linejoin="round"
+    >
+      <path d="M8 2.4v7.2M5.2 5.2L8 2.4l2.8 2.8" />
+      <path d="M2.8 9.8v2.4a1.3 1.3 0 0 0 1.3 1.3h7.8a1.3 1.3 0 0 0 1.3-1.3V9.8" />
+    </svg>
+  );
+}
+
+export function ClockIcon(props: IconProps) {
+  return (
+    <svg
+      viewBox="0 0 16 16"
+      class={props.class ?? "w-3.5 h-3.5 shrink-0"}
+      fill="none"
+      stroke="currentColor"
+      stroke-width="1.5"
+      stroke-linecap="round"
+      stroke-linejoin="round"
+    >
+      <circle cx="8" cy="8" r="5.6" />
+      <path d="M8 4.8v3.4l2.4 1.4" />
+    </svg>
+  );
+}
+
+export function TagIcon(props: IconProps) {
+  return (
+    <svg
+      viewBox="0 0 16 16"
+      class={props.class ?? "w-3.5 h-3.5 shrink-0"}
+      fill="none"
+      stroke="currentColor"
+      stroke-width="1.5"
+      stroke-linecap="round"
+      stroke-linejoin="round"
+    >
+      <path d="M2.5 8.1V3.5a1 1 0 0 1 1-1h4.6l5.4 5.4a1.2 1.2 0 0 1 0 1.7l-3.9 3.9a1.2 1.2 0 0 1-1.7 0L2.5 8.1Z" />
+      <circle cx="5.6" cy="5.6" r="0.8" fill="currentColor" stroke="none" />
     </svg>
   );
 }
