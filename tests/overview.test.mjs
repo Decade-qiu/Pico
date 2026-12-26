@@ -1,6 +1,11 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { coverageBarSpans, formatCoveragePercent, historyCoverageRuns } from "../src/utils/coverage.ts";
+import {
+  coverageBarSpans,
+  formatCoveragePercent,
+  historyCoverageRuns,
+  mergeUncollectedSegments,
+} from "../src/utils/coverage.ts";
 import { csvCell } from "../src/utils/csv.ts";
 
 test("tiny coverage shares stay distinct from zero, full and the exact 0.1% boundary", () => {
@@ -82,6 +87,25 @@ test("truncated details use only the uncovered bucket tail and preserve future t
     { state: "collected", count: 36 },
     { state: "uncollected", count: 60 },
     { state: "future", count: 60 },
+  ]);
+});
+
+test("mergeUncollectedSegments merges contiguous gaps and prioritizes specific reasons", () => {
+  const merged = mergeUncollectedSegments([
+    { startTs: 0, endTs: 100, state: "active" },
+    { startTs: 100, endTs: 105, state: "disconnected", reason: "ws_closed" },
+    { startTs: 105, endTs: 112, state: "unknown" },
+    { startTs: 112, endTs: 120, state: "disconnected", reason: "ws_closed" },
+    { startTs: 120, endTs: 200, state: "estimated" },
+    { startTs: 200, endTs: 208, state: "unknown" },
+    { startTs: 210, endTs: 215, state: "paused" },
+    { startTs: 215, endTs: 220, state: "disconnected", reason: "sampling_gap" },
+    { startTs: 250, endTs: 250, state: "unknown" },
+  ]);
+  assert.deepEqual(merged, [
+    { startTs: 100, endTs: 120, reasons: ["ws_closed"] },
+    { startTs: 200, endTs: 208, reasons: ["unknown"] },
+    { startTs: 210, endTs: 220, reasons: ["paused", "sampling_gap"] },
   ]);
 });
 

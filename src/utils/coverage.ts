@@ -1,6 +1,18 @@
-import type { BucketCoverageState, CoverageState, CoverageSummaryDto, ResolvedRangeMeta } from "../ipc/types";
+import type {
+  BucketCoverageState,
+  CoverageDetailSegment,
+  CoverageState,
+  CoverageSummaryDto,
+  ResolvedRangeMeta,
+} from "../ipc/types";
 
 export type BinaryBarState = "collected" | "uncollected" | "future";
+
+export interface MergedUncollectedSegment {
+  startTs: number;
+  endTs: number;
+  reasons: string[];
+}
 
 export function formatCoveragePercent(seconds: number, total: number): string {
   if (total <= 0 || seconds === 0) return "0.0%";
@@ -11,6 +23,37 @@ export function formatCoveragePercent(seconds: number, total: number): string {
 
 export function isCollectedSegment(state: CoverageState): boolean {
   return state === "active" || state === "estimated" || state === "partial";
+}
+
+// Merge contiguous non-collected segments into unified uncollected spans while preserving unique reasons.
+export function mergeUncollectedSegments(
+  segments: CoverageDetailSegment[]
+): MergedUncollectedSegment[] {
+  const merged: MergedUncollectedSegment[] = [];
+  for (const seg of segments) {
+    if (isCollectedSegment(seg.state) || seg.endTs <= seg.startTs) continue;
+    const reasonKey = seg.reason?.trim() || seg.state;
+    const last = merged[merged.length - 1];
+    if (last && seg.startTs <= last.endTs) {
+      last.endTs = Math.max(last.endTs, seg.endTs);
+      if (reasonKey && !last.reasons.includes(reasonKey)) {
+        last.reasons.push(reasonKey);
+      }
+    } else {
+      merged.push({
+        startTs: seg.startTs,
+        endTs: seg.endTs,
+        reasons: reasonKey ? [reasonKey] : [],
+      });
+    }
+  }
+  for (const seg of merged) {
+    if (seg.reasons.length > 1) {
+      const specific = seg.reasons.filter((r) => r !== "unknown");
+      if (specific.length > 0) seg.reasons = specific;
+    }
+  }
+  return merged;
 }
 
 // Compute positions before applying pixel minimums so short gaps never shift later ones.

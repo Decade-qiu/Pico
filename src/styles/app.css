@@ -373,3 +373,32 @@ body,
   /* Keep subpixel gaps yellow even where the marker extends over a green span. */
   background: linear-gradient(var(--cov-uncollected), var(--cov-uncollected)), var(--surface-card);
 }
+
+/* Smooth macOS inline disclosure transition for CoverageDetailsPanel */
+.coverage-disclosure {
+  display: grid;
+  grid-template-rows: 0fr;
+  opacity: 0;
+  margin-bottom: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transition:
+    grid-template-rows 200ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 160ms ease,
+    margin-bottom 200ms cubic-bezier(0.22, 1, 0.36, 1),
+    visibility 200ms;
+}
+
+.coverage-disclosure[data-open="true"] {
+  grid-template-rows: 1fr;
+  opacity: 1;
+  margin-bottom: 16px;
+  visibility: visible;
+  pointer-events: auto;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .coverage-disclosure {
+    transition: none;
+  }
+}

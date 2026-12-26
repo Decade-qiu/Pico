@@ -69,7 +69,8 @@ interface TimeSeriesChartProps {
   onSelectRange?: (startTs: number, endTs: number) => void;
   onResetZoom?: () => void;
   onFocusActive?: () => void;
-  onViewGaps?: (rect?: DOMRect) => void;
+  coverageOpen?: boolean;
+  onViewGaps?: () => void;
 }
 
 interface HoverDetails {
@@ -787,26 +788,59 @@ export function TimeSeriesChart(props: TimeSeriesChartProps) {
             "padding-right": `${Y_AXIS_WIDTH + PLOT_RIGHT_PADDING}px`,
           }}
         >
-          <div
-            class="coverage-strip relative w-full h-[5px] rounded-full overflow-hidden"
-            style={{ background: "var(--rank-track)" }}
-            title={t("cov.title")}
+          <Show
+            when={props.onViewGaps}
+            fallback={
+              <div
+                class="coverage-strip relative w-full h-[5px] rounded-full overflow-hidden"
+                style={{ background: "var(--rank-track)" }}
+                title={t("cov.title")}
+              >
+                <For each={coverageSpans()}>
+                  {(span) => (
+                    <div
+                      class={`absolute inset-y-0 cov-seg-${span.state}`}
+                      style={{
+                        left: span.state === "uncollected"
+                          ? `min(${span.left}%, 100% - 2px)`
+                          : `${span.left}%`,
+                        width: `${span.width}%`,
+                      }}
+                      title={t(stateLabelKey(span.state))}
+                    />
+                  )}
+                </For>
+              </div>
+            }
           >
-            <For each={coverageSpans()}>
-              {(span) => (
-                <div
-                  class={`absolute inset-y-0 cov-seg-${span.state}`}
-                  style={{
-                    left: span.state === "uncollected"
-                      ? `min(${span.left}%, 100% - 2px)`
-                      : `${span.left}%`,
-                    width: `${span.width}%`,
-                  }}
-                  title={t(stateLabelKey(span.state))}
-                />
-              )}
-            </For>
-          </div>
+            <button
+              type="button"
+              onClick={() => props.onViewGaps?.()}
+              aria-expanded={Boolean(props.coverageOpen)}
+              title={t("cov.title")}
+              class="block w-full py-1 -my-1 cursor-pointer group focus:outline-none"
+            >
+              <div
+                class="coverage-strip relative w-full h-[5px] rounded-full overflow-hidden transition-opacity group-hover:opacity-85"
+                style={{ background: "var(--rank-track)" }}
+              >
+                <For each={coverageSpans()}>
+                  {(span) => (
+                    <div
+                      class={`absolute inset-y-0 cov-seg-${span.state}`}
+                      style={{
+                        left: span.state === "uncollected"
+                          ? `min(${span.left}%, 100% - 2px)`
+                          : `${span.left}%`,
+                        width: `${span.width}%`,
+                      }}
+                      title={t(stateLabelKey(span.state))}
+                    />
+                  )}
+                </For>
+              </div>
+            </button>
+          </Show>
         </div>
       </Show>
 
@@ -818,12 +852,12 @@ export function TimeSeriesChart(props: TimeSeriesChartProps) {
             <Show when={props.onViewGaps}>
               <button
                 type="button"
-                data-cov-trigger="true"
-                onClick={(e) => props.onViewGaps?.(e.currentTarget.getBoundingClientRect())}
+                aria-expanded={Boolean(props.coverageOpen)}
+                onClick={() => props.onViewGaps?.()}
                 class="text-[11px] font-medium cursor-pointer hover:underline shrink-0"
                 style={{ color: "var(--accent)" }}
               >
-                {t("cov.viewGaps")}
+                {props.coverageOpen ? t("cov.hideGaps") : t("cov.viewGaps")}
               </button>
             </Show>
           </div>

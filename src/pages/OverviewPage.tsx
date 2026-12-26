@@ -30,7 +30,7 @@ import {
 import { TimeRangePicker } from "../components/common/TimeRangePicker";
 import { UnifiedToolbar } from "../components/layout/UnifiedToolbar";
 import { BucketInspectionBar } from "../components/overview/BucketInspectionBar";
-import { CoverageDetailsPopover } from "../components/overview/CoverageDetailsPopover";
+import { CoverageDetailsPanel } from "../components/overview/CoverageDetailsPanel";
 import { ExportPreviewModal, type ExportPreviewPayload } from "../components/overview/ExportPreviewModal";
 import { locale, t, type I18nKey } from "../i18n";
 import {
@@ -119,6 +119,7 @@ import {
   maskRule,
   maskTargetGroups,
 } from "../stores/privacyStore";
+import { formatCoveragePercent } from "../utils/coverage";
 import {
   formatBytes,
   formatCompactBytes,
@@ -462,6 +463,7 @@ function SortToggle(props: {
 
 export function OverviewPage() {
   let rootRef: HTMLDivElement | undefined;
+  let mainScrollRef: HTMLDivElement | undefined;
   let filterPopoverRef: HTMLDivElement | undefined;
 
   const [contentWidth, setContentWidth] = createSignal(900);
@@ -469,7 +471,6 @@ export function OverviewPage() {
   const [timePopoverOpen, setTimePopoverOpen] = createSignal(false);
   const [filterPopoverOpen, setFilterPopoverOpen] = createSignal(false);
   const [coverageOpen, setCoverageOpen] = createSignal(false);
-  const [coverageAnchorRect, setCoverageAnchorRect] = createSignal<DOMRect | null>(null);
   const [moreChipsOpen, setMoreChipsOpen] = createSignal(false);
 
   // Per-dimension sort & paginated lists (history mode)
@@ -545,19 +546,17 @@ export function OverviewPage() {
       const editingInput = tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT";
       if (editingInput) return;
 
-      if (
-        ctxMenu() ||
-        timePopoverOpen() ||
-        filterPopoverOpen() ||
-        coverageOpen() ||
-        moreChipsOpen()
-      ) {
+      if (ctxMenu() || timePopoverOpen() || filterPopoverOpen() || moreChipsOpen()) {
         e.preventDefault();
         setCtxMenu(null);
         setTimePopoverOpen(false);
         setFilterPopoverOpen(false);
-        setCoverageOpen(false);
         setMoreChipsOpen(false);
+        return;
+      }
+      if (coverageOpen()) {
+        e.preventDefault();
+        setCoverageOpen(false);
         return;
       }
       if (lockedStartTs() !== null) {
@@ -1337,6 +1336,18 @@ export function OverviewPage() {
   });
   onCleanup(() => setExportPreviewOpen(false));
 
+  const isCoveragePanelVisible = createMemo(
+    () => coverageOpen() && !isLiveRingMode() && Boolean(historySnap())
+  );
+
+  const toggleCoveragePanel = () => {
+    const next = !coverageOpen();
+    setCoverageOpen(next);
+    if (next && mainScrollRef && mainScrollRef.scrollTop > 0) {
+      mainScrollRef.scrollTo({ top: 0, behavior: "smooth" });
+    }
+  };
+
   const coverageTriggerText = createMemo(() => {
     const cov = historySnap()?.coverage;
     if (!cov) return null;
@@ -1344,7 +1355,17 @@ export function OverviewPage() {
     const collected = cov.activeSec + cov.estimatedSec + cov.partialSec;
     const uncollected = cov.missingSec + cov.unknownSec;
     if (cov.totalSec > 0 && uncollected > 0) {
-      return `${t("cov.collectedPrefix")} ${formatCoverageDuration(collected, locale())} / ${formatCoverageDuration(cov.totalSec, locale())}`;
+      const collectedStr = formatCoverageDuration(collected, locale());
+      const totalStr = formatCoverageDuration(cov.totalSec, locale());
+      if (collectedStr === totalStr) {
+        const pct = formatCoveragePercent(collected, cov.totalSec);
+        const uncollectedLabel = t("cov.uncollectedShort").replace(
+          "{dur}",
+          formatCoverageDuration(uncollected, locale())
+        );
+        return `${t("cov.collectedPrefix")} ${pct} · ${uncollectedLabel}`;
+      }
+      return `${t("cov.collectedPrefix")} ${collectedStr} / ${totalStr}`;
     }
     return t("cov.details");
   });
@@ -1937,22 +1958,22 @@ export function OverviewPage() {
               return (
                 <button
                   type="button"
-                  data-cov-trigger="true"
-                  onClick={(e) => {
-                    setCoverageAnchorRect(e.currentTarget.getBoundingClientRect());
-                    setCoverageOpen(!coverageOpen());
+                  aria-expanded={coverageOpen()}
+                  onClick={toggleCoveragePanel}
+                  class="inline-flex items-center gap-1.5 px-2 py-0.5 -mr-1 rounded-md text-[11px] font-medium cursor-pointer shrink-0 tabular-nums transition-colors hover:bg-black/[0.045] dark:hover:bg-white/[0.06]"
+                  style={{
+                    background: coverageOpen() ? "var(--surface-control)" : undefined,
+                    color: coverageOpen() ? "var(--label-primary)" : "var(--label-secondary)",
                   }}
-                  class="inline-flex items-center gap-1.5 text-[11px] font-medium cursor-pointer hover:opacity-85 shrink-0 tabular-nums"
-                  style={{ color: "var(--label-secondary)" }}
                 >
                   <span
                     class="w-1.5 h-1.5 rounded-full shrink-0"
                     style={{ background: dotColor() }}
                   />
                   <span>{label()}</span>
-                  <ChevronRightIcon
-                    class={`w-2.5 h-2.5 transition-transform duration-150 ${
-                      coverageOpen() ? "rotate-90" : ""
+                  <ChevronDownIcon
+                    class={`w-3 h-3 opacity-75 transition-transform duration-200 ${
+                      coverageOpen() ? "rotate-180" : ""
                     }`}
                   />
                 </button>
@@ -1962,21 +1983,28 @@ export function OverviewPage() {
         </div>
       </Show>
 
-      {/* Anchored Coverage Details Popover */}
-      <Show when={coverageOpen() && !isLiveRingMode() && historySnap()}>
-        {(snap) => (
-          <CoverageDetailsPopover
-            current={snap().coverage}
-            compare={snap().compare?.coverage}
-            compareLabel={compareLabelText(snap().compare?.meta.compareLabelKind)}
-            anchorRect={coverageAnchorRect()}
-            onClose={() => setCoverageOpen(false)}
-          />
-        )}
-      </Show>
-
       {/* Main Scrollable Content */}
-      <div class="flex-1 overflow-y-auto px-5 py-4 space-y-4">
+      <div ref={mainScrollRef} class="flex-1 overflow-y-auto px-5 py-4">
+        {/* Inline Expandable Coverage Details Panel */}
+        <div
+          class="coverage-disclosure"
+          data-open={isCoveragePanelVisible()}
+          aria-hidden={!isCoveragePanelVisible()}
+        >
+          <div class="overflow-hidden">
+            <Show when={!isLiveRingMode() && historySnap()}>
+              {(snap) => (
+                <CoverageDetailsPanel
+                  current={snap().coverage}
+                  compare={snap().compare?.coverage}
+                  compareLabel={compareLabelText(snap().compare?.meta.compareLabelKind)}
+                />
+              )}
+            </Show>
+          </div>
+        </div>
+
+        <div class="space-y-4">
 
         {/* Warning / Error Banners */}
         <Show when={latestTick().findProcessOff}>
@@ -2258,10 +2286,8 @@ export function OverviewPage() {
             onSelectRange={selectZoomRange}
             onResetZoom={resetZoom}
             onFocusActive={handleFocusActive}
-            onViewGaps={(rect) => {
-              setCoverageAnchorRect(rect ?? null);
-              setCoverageOpen(true);
-            }}
+            coverageOpen={coverageOpen()}
+            onViewGaps={!isLiveRingMode() && historySnap() ? toggleCoveragePanel : undefined}
           />
 
           <Show when={lockedBucketPreview()}>
@@ -3632,6 +3658,7 @@ export function OverviewPage() {
             </Show>
           </div>
         </section>
+        </div>
       </div>
 
       {/* macOS Right-Click Context Menu */}
