@@ -55,7 +55,7 @@ flowchart LR
 ### 2.2 Hot/Cold Hybrid Query Engine (`collector/second_ring.rs` + `db/query.rs`)
 To deliver both **high-resolution live views (`1m` at 1s, `5m` at 5s buckets)** and **fast 30-day analytics**:
 - **Ultra-hot path (live `<= 300s` covered by RAM, e.g. `1m` / `5m` presets)**:
-  - Each 1s frame pushes non-zero deltas referencing a shared `Arc<SecondMeta>` into `SecondRingBuffer` (360-frame cap, keeping a 60s cushion for `5m`).
+  - Each 1s frame pushes non-zero deltas referencing a shared `Arc<SecondMeta>` into `SecondRingBuffer` (360-frame cap, keeping a 60s cushion for `5m`, and also powering instant 60s live-wave backfill on subscribe).
   - `covers_range(start_ts, end_ts, now_ts)` checks whether a preset or zoom fits in the recent buffer. Spans up to 120s use 1s points. Longer buffered spans use 5s sums, starting at the requested lower bound.
   - While the buffer fills, both `1m` and `5m` use the available filtered samples at their usual resolution. The frontend uses `coverage` to leave earlier slots blank. SQLite continues to supply totals, rankings, and drill-downs. Zooms outside the buffer use SQLite for the chart too.
   - In-memory queries execute with zero SQLite locking while supporting the exact same 3-way traffic scope and full cross-filtering (apps, processes, domains, proxies, rules).

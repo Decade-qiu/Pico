@@ -76,6 +76,12 @@ export interface RealtimeWaveTick {
   findProcessOff: boolean;
 }
 
+export interface WaveSubInit {
+  subId: number;
+  initial: RealtimeWaveTick;
+  history: [number[], number[], number[]];
+}
+
 export interface LiveConnItem {
   id: string;
   appName: string;

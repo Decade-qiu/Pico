@@ -1,6 +1,6 @@
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { createEffect, Match, onCleanup, onMount, Switch } from "solid-js";
+import { batch, createEffect, Match, onCleanup, onMount, Switch } from "solid-js";
 import { VibrancySidebar } from "./components/layout/VibrancySidebar";
 import { subscribeRealtimeWave } from "./ipc/channels";
 import { ConnectionsPage } from "./pages/ConnectionsPage";
@@ -16,7 +16,7 @@ import {
   toggleSidebar,
   windowVisible,
 } from "./stores/appStore";
-import { pushWaveTick } from "./stores/connectionsStore";
+import { hydrateWaveHistory, pushWaveTick } from "./stores/connectionsStore";
 import { bumpRefresh, clearAllChips } from "./stores/filterStore";
 
 const isTauri = () => typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
@@ -114,13 +114,29 @@ export function App() {
 
     let unsub: (() => void) | undefined;
     let disposed = false;
+    let receivedLiveTick = false;
 
-    void subscribeRealtimeWave((tick) => {
-      if (!disposed) {
-        setLatestTick(tick);
-        pushWaveTick(tick.ts, tick.downRate, tick.upRate);
+    void subscribeRealtimeWave(
+      (tick) => {
+        if (!disposed) {
+          receivedLiveTick = true;
+          batch(() => {
+            setLatestTick(tick);
+            pushWaveTick(tick.ts, tick.downRate, tick.upRate);
+          });
+        }
+      },
+      (init) => {
+        if (!disposed) {
+          batch(() => {
+            if (!receivedLiveTick) {
+              setLatestTick(init.initial);
+            }
+            hydrateWaveHistory(init.history);
+          });
+        }
       }
-    }).then((fn) => {
+    ).then((fn) => {
       if (disposed) fn();
       else unsub = fn;
     });

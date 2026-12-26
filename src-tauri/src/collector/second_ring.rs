@@ -176,6 +176,38 @@ impl SecondRingBuffer {
         Some(series)
     }
 
+    /// Returns a contiguous `window_sec`-point columnar series `(ts, down_bytes, up_bytes)`
+    /// ending at `end_ts` (zero-filled for seconds without deltas) for instant live-wave backfill.
+    pub fn recent_rate_series(
+        &self,
+        end_ts: i64,
+        window_sec: i64,
+    ) -> (Vec<i64>, Vec<u64>, Vec<u64>) {
+        let len = window_sec.clamp(1, MAX_RING_FRAMES as i64);
+        let cap = len as usize;
+        let start_ts = end_ts.saturating_sub(len - 1);
+        let mut ts_col = Vec::with_capacity(cap);
+        for offset in 0..len {
+            ts_col.push(start_ts.saturating_add(offset));
+        }
+        let mut down_col = vec![0u64; cap];
+        let mut up_col = vec![0u64; cap];
+        for frame in &self.frames {
+            if frame.ts < start_ts || frame.ts > end_ts {
+                continue;
+            }
+            let idx = (frame.ts - start_ts) as usize;
+            if idx >= cap {
+                continue;
+            }
+            for d in &frame.deltas {
+                down_col[idx] += d.down_bytes;
+                up_col[idx] += d.up_bytes;
+            }
+        }
+        (ts_col, down_col, up_col)
+    }
+
     fn matches_filters(meta: &SecondMeta, filter: &TrafficFilter, respect_scope: bool) -> bool {
         if respect_scope {
             match filter.effective_scope() {
@@ -922,5 +954,39 @@ mod tests {
         let hidden = ring.partial_live_series(&filter, now).unwrap();
         assert_eq!(hidden.first_active(), None);
         assert_eq!(hidden.down, vec![0; 60]);
+    }
+
+    #[test]
+    fn recent_rate_series_returns_contiguous_60s_backfill() {
+        let mut ring = SecondRingBuffer::default();
+        let now = 1_700_005_000i64;
+        let meta = make_meta("Proxy", "HK-01", 1, 1);
+        ring.push_frame(
+            now - 10,
+            vec![SecondDelta {
+                meta: Arc::clone(&meta),
+                up_bytes: 120,
+                down_bytes: 340,
+                conn_count: 1,
+            }],
+        );
+        ring.push_frame(
+            now,
+            vec![SecondDelta {
+                meta,
+                up_bytes: 50,
+                down_bytes: 90,
+                conn_count: 0,
+            }],
+        );
+        let (ts, dn, up) = ring.recent_rate_series(now, 60);
+        assert_eq!(ts.len(), 60);
+        assert_eq!(ts[0], now - 59);
+        assert_eq!(ts[59], now);
+        assert_eq!(dn[49], 340);
+        assert_eq!(up[49], 120);
+        assert_eq!(dn[59], 90);
+        assert_eq!(up[59], 50);
+        assert_eq!(dn[0], 0);
     }
 }

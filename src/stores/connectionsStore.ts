@@ -31,12 +31,30 @@ const [connSearch, setConnSearch] = createSignal<string>("");
 const [connSortBy, _setConnSortBy] = createSignal<ConnSortBy>(initSort);
 const [connPaused, setConnPaused] = createSignal<boolean>(false);
 
+const WAVE_WINDOW_SEC = 60;
+
 const initNow = Math.floor(Date.now() / 1000);
 const [waveHistory, setWaveHistory] = createSignal<[number[], number[], number[]]>([
-  Array.from({ length: 60 }, (_, i) => initNow - 59 + i),
-  Array(60).fill(0),
-  Array(60).fill(0),
+  Array.from({ length: WAVE_WINDOW_SEC }, (_, i) => initNow - (WAVE_WINDOW_SEC - 1) + i),
+  Array(WAVE_WINDOW_SEC).fill(0),
+  Array(WAVE_WINDOW_SEC).fill(0),
 ]);
+
+// Distinguishes real backend wave data from initial `initNow` placeholder zeros.
+let hasLiveWaveTick = false;
+
+function buildFreshWaveWindow(
+  ts: number,
+  downRate: number,
+  upRate: number
+): [number[], number[], number[]] {
+  const nextTs = Array.from({ length: WAVE_WINDOW_SEC }, (_, i) => ts - (WAVE_WINDOW_SEC - 1) + i);
+  const nextDown = Array<number>(WAVE_WINDOW_SEC).fill(0);
+  const nextUp = Array<number>(WAVE_WINDOW_SEC).fill(0);
+  nextDown[WAVE_WINDOW_SEC - 1] = downRate;
+  nextUp[WAVE_WINDOW_SEC - 1] = upRate;
+  return [nextTs, nextDown, nextUp];
+}
 
 export function setConnTab(next: ConnTab) {
   _setConnTab(next);
@@ -54,12 +72,73 @@ export function setConnSortBy(next: ConnSortBy) {
 }
 
 export function pushWaveTick(ts: number, downRate: number, upRate: number) {
+  if (!Number.isFinite(ts) || ts <= 0) return;
+  const hadLiveTick = hasLiveWaveTick;
+  hasLiveWaveTick = true;
+
   setWaveHistory((prev) => {
-    if (prev[0][prev[0].length - 1] === ts) return prev;
-    const nextTs = [...prev[0].slice(1), ts];
-    const nextDown = [...prev[1].slice(1), downRate];
-    const nextUp = [...prev[2].slice(1), upRate];
-    return [nextTs, nextDown, nextUp];
+    if (!hadLiveTick || prev[0].length === 0) {
+      return buildFreshWaveWindow(ts, downRate, upRate);
+    }
+
+    const lastTs = prev[0][prev[0].length - 1];
+    if (ts === lastTs) return prev;
+
+    const gap = ts - lastTs;
+    // Ignore minor out-of-order / NTP rollback ticks instead of wiping the 60s window
+    if (gap < 0 && gap > -WAVE_WINDOW_SEC) {
+      return prev;
+    }
+
+    if (gap <= -WAVE_WINDOW_SEC || gap >= WAVE_WINDOW_SEC) {
+      return buildFreshWaveWindow(ts, downRate, upRate);
+    }
+
+    if (gap === 1) {
+      return [
+        [...prev[0].slice(1), ts],
+        [...prev[1].slice(1), downRate],
+        [...prev[2].slice(1), upRate],
+      ];
+    }
+
+    // Fill missed seconds with 0 so X-axis stays a strict 60s window
+    const padCount = gap - 1;
+    const padTs = Array.from({ length: padCount }, (_, i) => lastTs + 1 + i);
+    const padZeros = Array<number>(padCount).fill(0);
+    return [
+      [...prev[0].slice(gap), ...padTs, ts],
+      [...prev[1].slice(gap), ...padZeros, downRate],
+      [...prev[2].slice(gap), ...padZeros, upRate],
+    ];
+  });
+}
+
+export function hydrateWaveHistory(history: [number[], number[], number[]]) {
+  if (!history?.[0]?.length) return;
+  const hadLiveTick = hasLiveWaveTick;
+  hasLiveWaveTick = true;
+
+  setWaveHistory((prev) => {
+    const histLast = history[0][history[0].length - 1];
+    const prevLast = prev[0][prev[0].length - 1];
+    // Preserve any newer real live ticks that arrived on the channel before invoke() resolved
+    if (hadLiveTick && prevLast > histLast && prevLast - histLast < WAVE_WINDOW_SEC) {
+      const nextTs = [...history[0]];
+      const nextDown = [...history[1]];
+      const nextUp = [...history[2]];
+      for (let i = 0; i < prev[0].length; i++) {
+        const ts = prev[0][i];
+        if (ts > histLast) {
+          nextTs.push(ts);
+          nextDown.push(prev[1][i]);
+          nextUp.push(prev[2][i]);
+        }
+      }
+      const start = Math.max(0, nextTs.length - WAVE_WINDOW_SEC);
+      return [nextTs.slice(start), nextDown.slice(start), nextUp.slice(start)];
+    }
+    return history;
   });
 }
 
