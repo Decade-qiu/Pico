@@ -119,16 +119,23 @@ export function formatLocalTimeInput(d: Date): string {
   return `${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
 }
 
-export function formatShortDateTime(ts: number, locale: Locale, includeSeconds = false): string {
+export function formatShortDateTime(
+  ts: number,
+  locale: Locale,
+  includeSeconds = false,
+  includeYear = false
+): string {
   const d = new Date(ts * 1000);
   const time = includeSeconds
     ? `${pad2(d.getHours())}:${pad2(d.getMinutes())}:${pad2(d.getSeconds())}`
     : `${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
   if (locale === "zh") {
-    return `${d.getMonth() + 1}月${d.getDate()}日 ${time}`;
+    const yearPrefix = includeYear ? `${d.getFullYear()}年` : "";
+    return `${yearPrefix}${d.getMonth() + 1}月${d.getDate()}日 ${time}`;
   }
   const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-  return `${months[d.getMonth()]} ${d.getDate()} ${time}`;
+  const yearSuffix = includeYear ? `, ${d.getFullYear()}` : "";
+  return `${months[d.getMonth()]} ${d.getDate()}${yearSuffix} ${time}`;
 }
 
 export function formatRangeDisplay(
@@ -139,6 +146,8 @@ export function formatRangeDisplay(
 ): string {
   const ds = new Date(startTs * 1000);
   const de = new Date(endTs * 1000);
+  const nowYear = new Date().getFullYear();
+  const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
   const sameDay =
     ds.getFullYear() === de.getFullYear() &&
     ds.getMonth() === de.getMonth() &&
@@ -149,12 +158,20 @@ export function formatRangeDisplay(
       ? `${pad2(d.getHours())}:${pad2(d.getMinutes())}:${pad2(d.getSeconds())}`
       : `${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
 
+  const fmtDay = (d: Date, withYear: boolean) => {
+    if (locale === "zh") {
+      return withYear
+        ? `${d.getFullYear()}年${d.getMonth() + 1}月${d.getDate()}日`
+        : `${d.getMonth() + 1}月${d.getDate()}日`;
+    }
+    return withYear
+      ? `${months[d.getMonth()]} ${d.getDate()}, ${d.getFullYear()}`
+      : `${months[d.getMonth()]} ${d.getDate()}`;
+  };
+
   if (sameDay) {
-    const dayStr =
-      locale === "zh"
-        ? `${ds.getMonth() + 1}月${ds.getDate()}日`
-        : `${["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"][ds.getMonth()]} ${ds.getDate()}`;
-    return `${dayStr} ${fmtTime(ds)}–${fmtTime(de)}`;
+    const showYear = ds.getFullYear() !== nowYear;
+    return `${fmtDay(ds, showYear)} ${fmtTime(ds)}–${fmtTime(de)}`;
   }
 
   // Exact midnight-to-midnight calendar span
@@ -170,20 +187,23 @@ export function formatRangeDisplay(
       ds.getMonth() === endInclusive.getMonth() &&
       ds.getDate() === endInclusive.getDate();
     if (sameInclusiveDay) {
+      const showYear = ds.getFullYear() !== nowYear;
       return locale === "zh"
-        ? `${ds.getMonth() + 1}月${ds.getDate()}日 全天`
-        : `${["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"][ds.getMonth()]} ${ds.getDate()} (Full day)`;
+        ? `${fmtDay(ds, showYear)} 全天`
+        : `${fmtDay(ds, showYear)} (Full day)`;
     }
-    if (locale === "zh") {
-      return `${ds.getMonth() + 1}月${ds.getDate()}日 – ${endInclusive.getMonth() + 1}月${endInclusive.getDate()}日`;
-    }
-    const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-    return `${months[ds.getMonth()]} ${ds.getDate()} – ${months[endInclusive.getMonth()]} ${endInclusive.getDate()}`;
+    const crossYear = ds.getFullYear() !== endInclusive.getFullYear();
+    const showStartYear = crossYear || ds.getFullYear() !== nowYear;
+    const showEndYear = crossYear || (locale === "en" && endInclusive.getFullYear() !== nowYear);
+    return `${fmtDay(ds, showStartYear)} – ${fmtDay(endInclusive, showEndYear)}`;
   }
 
-  return `${formatShortDateTime(startTs, locale, includeSeconds)} – ${formatShortDateTime(
+  const crossYear = ds.getFullYear() !== de.getFullYear();
+  const showYear = crossYear || ds.getFullYear() !== nowYear || de.getFullYear() !== nowYear;
+  return `${formatShortDateTime(startTs, locale, includeSeconds, showYear)} – ${formatShortDateTime(
     endTs,
     locale,
-    includeSeconds
+    includeSeconds,
+    showYear
   )}`;
 }

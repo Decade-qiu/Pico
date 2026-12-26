@@ -7,6 +7,10 @@ import {
   mergeUncollectedSegments,
 } from "../src/utils/coverage.ts";
 import { csvCell } from "../src/utils/csv.ts";
+import {
+  estimateCustomDataTier,
+  formatCustomButtonLabel,
+} from "../src/utils/timeRange.ts";
 
 test("tiny coverage shares stay distinct from zero, full and the exact 0.1% boundary", () => {
   assert.equal(formatCoveragePercent(42, 86400), "<0.1%");
@@ -116,4 +120,52 @@ test("CSV protects spreadsheet formula prefixes and still quotes delimiters", ()
   assert.equal(csvCell('=SUM(1,2)'), '"\'=SUM(1,2)"');
   assert.equal(csvCell('a,"b"\nc'), '"a,""b""\nc"');
   assert.equal(csvCell("example.org"), "example.org");
+});
+
+test("estimateCustomDataTier mirrors minute, hour, and day retention cutoffs", () => {
+  const nowMs = new Date(2026, 11, 26, 18, 0, 0).getTime();
+
+  assert.equal(
+    estimateCustomDataTier("2026-12-25", undefined, "2026-12-26", undefined, 7, 90, nowMs),
+    "minute"
+  );
+  // Start > 7d ago with default 7d minute retention -> hour tier
+  assert.equal(
+    estimateCustomDataTier("2026-12-10", "09:00", "2026-12-10", "12:00", 7, 90, nowMs),
+    "hour"
+  );
+  // Extended 30d minute retention keeps short recent-month windows in minute tier
+  assert.equal(
+    estimateCustomDataTier("2026-12-10", "09:00", "2026-12-10", "12:00", 30, 90, nowMs),
+    "minute"
+  );
+  // Span > 7d still steps down to hour tier even with 30d minute retention
+  assert.equal(
+    estimateCustomDataTier("2026-12-10", undefined, "2026-12-26", undefined, 30, 90, nowMs),
+    "hour"
+  );
+  // Start > 90d ago -> day tier
+  assert.equal(
+    estimateCustomDataTier("2026-08-01", undefined, "2026-08-05", undefined, 7, 90, nowMs),
+    "day"
+  );
+  // Future or inverted ranges return null
+  assert.equal(
+    estimateCustomDataTier("2026-12-27", undefined, "2026-12-28", undefined, 7, 90, nowMs),
+    null
+  );
+  assert.equal(
+    estimateCustomDataTier("2026-12-25", "15:00", "2026-12-25", "14:00", 7, 90, nowMs),
+    null
+  );
+});
+
+test("formatCustomButtonLabel formats same-day, multi-day, timed, and cross-year spans", () => {
+  assert.equal(formatCustomButtonLabel("2026-12-25", "2026-12-25", undefined, undefined, 2026), "12/25");
+  assert.equal(
+    formatCustomButtonLabel("2026-12-25", "2026-12-25", "09:00", "18:30", 2026),
+    "12/25 09:00–18:30"
+  );
+  assert.equal(formatCustomButtonLabel("2026-12-20", "2026-12-25", undefined, undefined, 2026), "12/20–12/25");
+  assert.equal(formatCustomButtonLabel("2025-12-20", "2026-01-05", undefined, undefined, 2026), "25/12/20–26/1/5");
 });

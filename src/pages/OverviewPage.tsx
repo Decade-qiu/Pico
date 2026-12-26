@@ -10,6 +10,7 @@ import {
   Show,
   untrack,
 } from "solid-js";
+import { Portal } from "solid-js/web";
 import { TimeSeriesChart } from "../components/charts/TimeSeriesChart";
 import { AppIcon } from "../components/common/AppIcon";
 import {
@@ -464,12 +465,26 @@ function SortToggle(props: {
 export function OverviewPage() {
   let rootRef: HTMLDivElement | undefined;
   let mainScrollRef: HTMLDivElement | undefined;
+  let filterTriggerRef: HTMLDivElement | undefined;
   let filterPopoverRef: HTMLDivElement | undefined;
 
   const [contentWidth, setContentWidth] = createSignal(900);
   const [isAutoTicking, setIsAutoTicking] = createSignal(false);
   const [timePopoverOpen, setTimePopoverOpen] = createSignal(false);
   const [filterPopoverOpen, setFilterPopoverOpen] = createSignal(false);
+  const [filterPopoverPos, setFilterPopoverPos] = createSignal({ top: 58, left: 0 });
+
+  const updateFilterPopoverPos = () => {
+    const rect = filterTriggerRef?.getBoundingClientRect();
+    if (!rect) return;
+    const width = 252;
+    const margin = 12;
+    const left = Math.max(
+      margin,
+      Math.min(rect.right - width, window.innerWidth - width - margin)
+    );
+    setFilterPopoverPos({ top: rect.bottom + 6, left });
+  };
   const [coverageOpen, setCoverageOpen] = createSignal(false);
   const [moreChipsOpen, setMoreChipsOpen] = createSignal(false);
 
@@ -511,7 +526,7 @@ export function OverviewPage() {
   const dimReqSeq: Record<DimensionKind, number> = { app: 0, domain: 0, proxy: 0, rule: 0 };
 
   const compactTime = createMemo(
-    () => contentWidth() < (locale() === "en" ? 780 : 820)
+    () => contentWidth() < (locale() === "en" ? 820 : 860)
   );
   const compactControls = createMemo(
     () => contentWidth() < (locale() === "en" ? 620 : 640)
@@ -524,7 +539,12 @@ export function OverviewPage() {
       setMoreChipsOpen(false);
     };
     const onDocMouseDown = (e: MouseEvent) => {
-      if (filterPopoverOpen() && filterPopoverRef && !filterPopoverRef.contains(e.target as Node)) {
+      const target = e.target as Node;
+      if (
+        filterPopoverOpen() &&
+        !filterTriggerRef?.contains(target) &&
+        !filterPopoverRef?.contains(target)
+      ) {
         setFilterPopoverOpen(false);
       }
     };
@@ -587,6 +607,14 @@ export function OverviewPage() {
       window.removeEventListener("keydown", onKeyDown);
       ro.disconnect();
     });
+  });
+
+  createEffect(() => {
+    if (!filterPopoverOpen()) return;
+    updateFilterPopoverPos();
+    const onResize = () => updateFilterPopoverPos();
+    window.addEventListener("resize", onResize);
+    onCleanup(() => window.removeEventListener("resize", onResize));
   });
 
   // Reset locked point & coverage popover when changing range
@@ -1442,7 +1470,7 @@ export function OverviewPage() {
         }
         right={
           <>
-            {/* 1. Time Window Selector (6 rolling presets or compact dropdown) */}
+            {/* 1. Time Window Selector (5 rolling presets + custom/calendar popover) */}
             <TimeRangePicker
               compact={compactTime()}
               open={timePopoverOpen()}
@@ -1494,7 +1522,7 @@ export function OverviewPage() {
             </Show>
 
             {/* 3. Unified Traffic Scope & Protocol Filter Popover */}
-            <div ref={filterPopoverRef} class="relative inline-flex items-center">
+            <div ref={filterTriggerRef} class="relative inline-flex items-center">
               <Show
                 when={!compactControls()}
                 fallback={
@@ -1502,6 +1530,7 @@ export function OverviewPage() {
                     type="button"
                     onClick={() => {
                       const next = !filterPopoverOpen();
+                      if (next) updateFilterPopoverPos();
                       setFilterPopoverOpen(next);
                       if (next) setTimePopoverOpen(false);
                     }}
@@ -1527,6 +1556,7 @@ export function OverviewPage() {
                   type="button"
                   onClick={() => {
                     const next = !filterPopoverOpen();
+                    if (next) updateFilterPopoverPos();
                     setFilterPopoverOpen(next);
                     if (next) setTimePopoverOpen(false);
                   }}
@@ -1558,95 +1588,97 @@ export function OverviewPage() {
               </Show>
 
               <Show when={filterPopoverOpen()}>
-                <div
-                  class="macos-context-menu absolute right-0 top-full mt-1.5 z-50 !w-[252px] !p-3 space-y-3 text-xs"
-                  onClick={(e) => e.stopPropagation()}
-                >
-                  <div class="flex items-center justify-between gap-2">
-                    <span
-                      class="text-[11px] font-semibold"
-                      style={{ color: "var(--label-primary)" }}
-                    >
-                      {t("filter.popoverTitle")}
-                    </span>
-                    <Show when={hasCustomFilter()}>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setTrafficScope("proxy");
-                          setProtocolFilter("all");
-                        }}
-                        class="text-[10.5px] font-medium cursor-pointer hover:underline"
-                        style={{ color: "var(--accent)" }}
-                      >
-                        {t("filter.resetDefault")}
-                      </button>
-                    </Show>
-                  </div>
-
-                  {/* Scope Selector */}
-                  <div class="space-y-1.5">
-                    <div
-                      class="text-[10.5px] font-medium"
-                      style={{ color: "var(--label-secondary)" }}
-                    >
-                      {t("filter.scopeLabel")}
-                    </div>
-                    <div class="macos-segmented w-full grid grid-cols-3">
-                      <For
-                        each={[
-                          { id: "all" as TrafficScope, key: "scope.all" as I18nKey },
-                          { id: "proxy" as TrafficScope, key: "scope.proxy" as I18nKey },
-                          { id: "direct" as TrafficScope, key: "scope.direct" as I18nKey },
-                        ]}
-                      >
-                        {(opt) => (
+                <Portal>
+                  <div
+                    ref={filterPopoverRef}
+                    class="macos-context-menu !w-[252px] !p-3 space-y-3 text-xs"
+                    style={{
+                      position: "fixed",
+                      top: `${filterPopoverPos().top}px`,
+                      left: `${filterPopoverPos().left}px`,
+                      "z-index": 40,
+                    }}
+                    onClick={(e) => e.stopPropagation()}
+                  >
+                    {/* Scope Selector */}
+                    <div class="space-y-1.5">
+                      <div class="flex items-center justify-between gap-2">
+                        <span
+                          class="text-[10.5px] font-medium"
+                          style={{ color: "var(--label-secondary)" }}
+                        >
+                          {t("filter.scopeLabel")}
+                        </span>
+                        <Show when={hasCustomFilter()}>
                           <button
                             type="button"
-                            data-active={
-                              trafficScope() === opt.id ||
-                              (opt.id === "all" && trafficScope() === "proxy_and_direct")
-                            }
-                            onClick={() => setTrafficScope(opt.id)}
-                            class="macos-segmented-btn text-center"
+                            onClick={() => {
+                              setTrafficScope("proxy");
+                              setProtocolFilter("all");
+                            }}
+                            class="text-[10.5px] font-medium cursor-pointer hover:underline"
+                            style={{ color: "var(--accent)" }}
                           >
-                            {t(opt.key)}
+                            {t("filter.resetDefault")}
                           </button>
-                        )}
-                      </For>
+                        </Show>
+                      </div>
+                      <div class="macos-segmented w-full grid grid-cols-3">
+                        <For
+                          each={[
+                            { id: "all" as TrafficScope, key: "scope.all" as I18nKey },
+                            { id: "proxy" as TrafficScope, key: "scope.proxy" as I18nKey },
+                            { id: "direct" as TrafficScope, key: "scope.direct" as I18nKey },
+                          ]}
+                        >
+                          {(opt) => (
+                            <button
+                              type="button"
+                              data-active={
+                                trafficScope() === opt.id ||
+                                (opt.id === "all" && trafficScope() === "proxy_and_direct")
+                              }
+                              onClick={() => setTrafficScope(opt.id)}
+                              class="macos-segmented-btn text-center"
+                            >
+                              {t(opt.key)}
+                            </button>
+                          )}
+                        </For>
+                      </div>
                     </div>
-                  </div>
 
-                  {/* Protocol Selector */}
-                  <div class="space-y-1.5">
-                    <div
-                      class="text-[10.5px] font-medium"
-                      style={{ color: "var(--label-secondary)" }}
-                    >
-                      {t("filter.protocolLabel")}
-                    </div>
-                    <div class="macos-segmented w-full grid grid-cols-3">
-                      <For
-                        each={[
-                          { id: "all" as ProtocolFilter, label: t("protocol.allShort") },
-                          { id: "tcp" as ProtocolFilter, label: "TCP" },
-                          { id: "udp" as ProtocolFilter, label: "UDP" },
-                        ]}
+                    {/* Protocol Selector */}
+                    <div class="space-y-1.5">
+                      <div
+                        class="text-[10.5px] font-medium"
+                        style={{ color: "var(--label-secondary)" }}
                       >
-                        {(opt) => (
-                          <button
-                            type="button"
-                            data-active={protocolFilter() === opt.id}
-                            onClick={() => setProtocolFilter(opt.id)}
-                            class="macos-segmented-btn text-center"
-                          >
-                            {opt.label}
-                          </button>
-                        )}
-                      </For>
+                        {t("filter.protocolLabel")}
+                      </div>
+                      <div class="macos-segmented w-full grid grid-cols-3">
+                        <For
+                          each={[
+                            { id: "all" as ProtocolFilter, label: t("protocol.allShort") },
+                            { id: "tcp" as ProtocolFilter, label: "TCP" },
+                            { id: "udp" as ProtocolFilter, label: "UDP" },
+                          ]}
+                        >
+                          {(opt) => (
+                            <button
+                              type="button"
+                              data-active={protocolFilter() === opt.id}
+                              onClick={() => setProtocolFilter(opt.id)}
+                              class="macos-segmented-btn text-center"
+                            >
+                              {opt.label}
+                            </button>
+                          )}
+                        </For>
+                      </div>
                     </div>
                   </div>
-                </div>
+                </Portal>
               </Show>
             </div>
 

@@ -100,6 +100,12 @@ function formatXAxisTicks(vals: number[], spanSec: number): string[] {
     if (spanSec <= 93600) {
       return `${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
     }
+    if (spanSec > 180 * 86400) {
+      return `${String(d.getFullYear()).slice(-2)}/${d.getMonth() + 1}/${d.getDate()}`;
+    }
+    if (spanSec > 14 * 86400) {
+      return `${d.getMonth() + 1}/${d.getDate()}`;
+    }
     return `${d.getMonth() + 1}/${d.getDate()} ${pad2(d.getHours())}:00`;
   });
 }

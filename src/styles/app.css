@@ -135,6 +135,8 @@ body,
 
 /* Unified macOS 52px Toolbar aligned with window traffic lights */
 .macos-toolbar {
+  position: relative;
+  z-index: 30;
   height: 52px;
   flex-shrink: 0;
   display: flex;
