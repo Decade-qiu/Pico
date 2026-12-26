@@ -6,14 +6,14 @@ import type {
   CalendarPreset,
   LocalTimeValidation,
   RollingPreset,
+  RangeIntent,
 } from "../../ipc/types";
 import { appSettings } from "../../stores/appStore";
 import {
   applyCustomRange,
   compareCustomStart,
   compareMode,
-  rangeIntent,
-  rollingPreset,
+  rangeIntent as overviewIntent,
   selectCalendarPreset,
   selectPreset,
   zoomRange,
@@ -45,11 +45,27 @@ const CALENDAR_PRESETS: { id: CalendarPreset; labelKey: I18nKey }[] = [
 
 interface TimeRangePickerProps {
   compact?: boolean;
+  intent?: RangeIntent;
+  onSelect?: (intent: RangeIntent) => void;
   open: boolean;
   onOpenChange: (open: boolean) => void;
 }
 
 export function TimeRangePicker(props: TimeRangePickerProps) {
+  const rangeIntent = () => props.intent ?? overviewIntent();
+  const zoomed = () => !props.intent && zoomRange() !== null;
+  const isRolling = (preset: RollingPreset) => {
+    const range = rangeIntent();
+    return !zoomed() && range.kind === "rolling" && range.preset === preset;
+  };
+  function select(intent: RangeIntent) {
+    if (props.onSelect) props.onSelect(intent);
+    else if (intent.kind === "rolling") selectPreset(intent.preset);
+    else if (intent.kind === "calendar") selectCalendarPreset(intent.preset);
+    else applyCustomRange(intent, compareMode(), compareMode() === "custom" ? compareCustomStart() : null);
+    props.onOpenChange(false);
+  }
+
   let wrapperRef: HTMLDivElement | undefined;
   let triggerRef: HTMLButtonElement | undefined;
   let popoverRef: HTMLDivElement | undefined;
@@ -79,7 +95,7 @@ export function TimeRangePicker(props: TimeRangePickerProps) {
   });
 
   const activeCalendarPreset = createMemo<CalendarPreset | null>(() => {
-    if (zoomRange() !== null) return null;
+    if (zoomed()) return null;
     const r = rangeIntent();
     return r.kind === "calendar" ? r.preset : null;
   });
@@ -298,21 +314,15 @@ export function TimeRangePicker(props: TimeRangePickerProps) {
       setValidation(res);
       if (!res.ok) return;
 
-      const curCompare = compareMode();
-      applyCustomRange(
-        {
-          kind: "custom_local",
-          start_date: sDate,
-          start_time: sTime,
-          start_utc_offset_sec: sOffset,
-          end_date: eDate,
-          end_time: eTime,
-          end_utc_offset_sec: eOffset,
-        },
-        curCompare,
-        curCompare === "custom" ? compareCustomStart() : null
-      );
-      props.onOpenChange(false);
+      select({
+        kind: "custom_local",
+        start_date: sDate,
+        start_time: sTime,
+        start_utc_offset_sec: sOffset,
+        end_date: eDate,
+        end_time: eTime,
+        end_utc_offset_sec: eOffset,
+      });
     } catch {
       if (!props.open) return;
       setValidation({
@@ -349,15 +359,12 @@ export function TimeRangePicker(props: TimeRangePickerProps) {
         <div class="macos-segmented">
           <For each={ROLLING_PRESETS}>
             {(item) => {
-              const active = () => zoomRange() === null && rollingPreset() === item.id;
+              const active = () => isRolling(item.id);
               return (
                 <button
                   type="button"
                   data-active={active()}
-                  onClick={() => {
-                    selectPreset(item.id);
-                    props.onOpenChange(false);
-                  }}
+                  onClick={() => select({ kind: "rolling", preset: item.id })}
                   class="macos-segmented-btn"
                 >
                   {t(item.labelKey)}
@@ -395,7 +402,7 @@ export function TimeRangePicker(props: TimeRangePickerProps) {
         >
           <ClockIcon class="w-3.5 h-3.5 opacity-80" />
         </Show>
-        <span class="tabular-nums">{triggerLabel()}</span>
+        <span class="tabular-nums truncate" classList={{ "max-w-28": props.compact }} title={triggerLabel()}>{triggerLabel()}</span>
         <ChevronDownIcon
           class={`w-3 h-3 opacity-75 transition-transform duration-150 ${
             props.open ? "rotate-180" : ""
@@ -432,14 +439,11 @@ export function TimeRangePicker(props: TimeRangePickerProps) {
               <div class="grid grid-cols-5 gap-1">
                 <For each={ROLLING_PRESETS}>
                   {(item) => {
-                    const active = () => zoomRange() === null && rollingPreset() === item.id;
+                    const active = () => isRolling(item.id);
                     return (
                       <button
                         type="button"
-                        onClick={() => {
-                          selectPreset(item.id);
-                          props.onOpenChange(false);
-                        }}
+                        onClick={() => select({ kind: "rolling", preset: item.id })}
                         class="py-1 rounded-md text-[11px] font-medium cursor-pointer transition-colors text-center"
                         style={{
                           background: active() ? "var(--accent)" : "var(--surface-control)",
@@ -471,10 +475,7 @@ export function TimeRangePicker(props: TimeRangePickerProps) {
                   return (
                     <button
                       type="button"
-                      onClick={() => {
-                        selectCalendarPreset(item.id);
-                        props.onOpenChange(false);
-                      }}
+                      onClick={() => select({ kind: "calendar", preset: item.id })}
                       class="py-1.5 px-2 rounded-lg text-[11.5px] font-medium cursor-pointer transition-colors text-center"
                       style={{
                         background: active() ? "var(--accent)" : "var(--surface-control)",

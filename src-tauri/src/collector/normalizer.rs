@@ -54,47 +54,51 @@ pub fn extract_target_and_root(meta: &ConnectionMeta) -> (String, String, bool) 
     (lower, root, false)
 }
 
+pub const UNKNOWN_RULE: &str = "__UNKNOWN__";
+pub const UNKNOWN_PROXY: &str = "__UNKNOWN__";
+pub const PROXY_TYPE_DIRECT: u8 = 0;
+pub const PROXY_TYPE_PROXY: u8 = 1;
+pub const PROXY_TYPE_REJECT: u8 = 2;
+pub const PROXY_TYPE_UNKNOWN: u8 = 3;
+
 /// Parse Mihomo reverse `chains` array:
 /// `chains[0]` = actual exit_node, `chains[last]` = top-level entry_group.
-/// proxy_type: 0 = DIRECT/PASS/COMPATIBLE, 1 = PROXY (non-Direct billable), 2 = REJECT*.
+/// proxy_type: 0 = DIRECT/PASS/COMPATIBLE, 1 = PROXY (non-Direct billable), 2 = REJECT*, 3 = UNKNOWN (missing chains).
 pub fn classify_proxy_chains(chains: &[String]) -> (String, String, String, u8) {
-    if chains.is_empty() {
+    let non_empty: Vec<&str> = chains
+        .iter()
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .collect();
+
+    if non_empty.is_empty() {
         return (
-            "DIRECT".to_string(),
-            "DIRECT".to_string(),
-            "DIRECT".to_string(),
-            0,
+            UNKNOWN_PROXY.to_string(),
+            UNKNOWN_PROXY.to_string(),
+            UNKNOWN_PROXY.to_string(),
+            PROXY_TYPE_UNKNOWN,
         );
     }
 
-    let exit_node = chains[0].trim();
-    let exit_node = if exit_node.is_empty() {
-        "DIRECT"
-    } else {
-        exit_node
-    };
-    let entry_group = chains
-        .last()
-        .map(|s| s.trim())
-        .filter(|s| !s.is_empty())
-        .unwrap_or(exit_node);
+    let exit_node = non_empty[0];
+    let entry_group = *non_empty.last().unwrap_or(&exit_node);
 
     let proxy_type = if exit_node.eq_ignore_ascii_case("DIRECT")
         || exit_node.eq_ignore_ascii_case("PASS")
         || exit_node.eq_ignore_ascii_case("COMPATIBLE")
     {
-        0
+        PROXY_TYPE_DIRECT
     } else if exit_node.eq_ignore_ascii_case("REJECT")
         || exit_node.eq_ignore_ascii_case("REJECT-DROP")
         || exit_node.eq_ignore_ascii_case("REJECT-TINYGIF")
         || exit_node.eq_ignore_ascii_case("REJECT-NO-DROP")
     {
-        2
+        PROXY_TYPE_REJECT
     } else {
-        1
+        PROXY_TYPE_PROXY
     };
 
-    let mut forward: Vec<&str> = chains.iter().rev().map(|s| s.trim()).collect();
+    let mut forward: Vec<&str> = non_empty.into_iter().rev().collect();
     forward.dedup();
     let chain_full = forward.join(" > ");
 
@@ -107,11 +111,14 @@ pub fn classify_proxy_chains(chains: &[String]) -> (String, String, String, u8) 
 }
 
 pub fn normalize_rule(rule_type: &str, rule_payload: &str) -> (String, String, String) {
-    let rtype = if rule_type.trim().is_empty() {
-        "MATCH"
-    } else {
-        rule_type.trim()
-    };
+    let rtype = rule_type.trim();
+    if rtype.is_empty() {
+        return (
+            UNKNOWN_RULE.to_string(),
+            UNKNOWN_RULE.to_string(),
+            String::new(),
+        );
+    }
     let payload = rule_payload.trim();
     let full = if payload.is_empty() {
         rtype.to_string()
@@ -133,7 +140,10 @@ pub fn encode_protocol(network: &str) -> u8 {
 
 #[cfg(test)]
 mod tests {
-    use super::{classify_proxy_chains, extract_target_and_root};
+    use super::{
+        classify_proxy_chains, extract_target_and_root, normalize_rule, PROXY_TYPE_UNKNOWN,
+        UNKNOWN_PROXY, UNKNOWN_RULE,
+    };
     use crate::mihomo::models::ConnectionMeta;
 
     fn meta_with_host(host: &str) -> ConnectionMeta {
@@ -197,6 +207,66 @@ mod tests {
         assert_eq!(
             classify_proxy_chains(&["HK-01".into(), "Proxy".into()]).3,
             1
+        );
+    }
+
+    #[test]
+    fn separates_unknown_rule_and_unknown_chains_from_match_and_direct() {
+        assert_eq!(
+            normalize_rule("", ""),
+            (
+                UNKNOWN_RULE.to_string(),
+                UNKNOWN_RULE.to_string(),
+                String::new()
+            )
+        );
+        assert_eq!(
+            normalize_rule("   ", "ignored"),
+            (
+                UNKNOWN_RULE.to_string(),
+                UNKNOWN_RULE.to_string(),
+                String::new()
+            )
+        );
+        assert_eq!(
+            normalize_rule("MATCH", ""),
+            ("MATCH".to_string(), "MATCH".to_string(), String::new())
+        );
+        assert_eq!(
+            normalize_rule("DOMAIN-SUFFIX", "example.com"),
+            (
+                "DOMAIN-SUFFIX,example.com".to_string(),
+                "DOMAIN-SUFFIX".to_string(),
+                "example.com".to_string()
+            )
+        );
+
+        assert_eq!(
+            classify_proxy_chains(&[]),
+            (
+                UNKNOWN_PROXY.to_string(),
+                UNKNOWN_PROXY.to_string(),
+                UNKNOWN_PROXY.to_string(),
+                PROXY_TYPE_UNKNOWN
+            )
+        );
+        assert_eq!(
+            classify_proxy_chains(&[" ".into(), "".into()]),
+            (
+                UNKNOWN_PROXY.to_string(),
+                UNKNOWN_PROXY.to_string(),
+                UNKNOWN_PROXY.to_string(),
+                PROXY_TYPE_UNKNOWN
+            )
+        );
+        assert_eq!(
+            classify_proxy_chains(&["HK-01".into(), "Auto".into(), "Proxy".into()]),
+            (
+                "HK-01".to_string(),
+                "Proxy".to_string(),
+                "Proxy > Auto > HK-01".to_string(),
+                1
+            )
         );
     }
 }

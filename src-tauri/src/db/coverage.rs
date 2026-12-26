@@ -7,6 +7,7 @@ use std::collections::{BTreeMap, VecDeque};
 pub const MAX_PENDING_COVERAGE_SEGMENTS: usize = 256;
 pub const COVERAGE_DETAIL_RETENTION_DAYS: i64 = 90;
 pub const MAX_DETAIL_SEGMENTS_RETURNED: usize = 64;
+const MAX_GAPS_RETURNED: usize = 64;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -603,6 +604,67 @@ pub struct CoverageDetailSegment {
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct CoverageGap {
+    start_ts: i64,
+    end_ts: i64,
+    reasons: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CoverageGapDetails {
+    total_count: usize,
+    items: Vec<CoverageGap>,
+}
+
+// Chart segments include collected time. Count and bound the gap list separately
+// when those segments are truncated, including a gap that crosses the cutoff.
+fn gap_details(resolved: &[CoverageSegmentRecord]) -> CoverageGapDetails {
+    let mut items = Vec::<CoverageGap>::new();
+    let mut total_count = 0;
+    let mut last_end = None;
+    for seg in resolved {
+        if seg.end_ts <= seg.start_ts
+            || matches!(
+                seg.state,
+                CoverageState::Active | CoverageState::Partial | CoverageState::Estimated
+            )
+        {
+            continue;
+        }
+        if last_end != Some(seg.start_ts) {
+            total_count += 1;
+            if total_count <= MAX_GAPS_RETURNED {
+                items.push(CoverageGap {
+                    start_ts: seg.start_ts,
+                    end_ts: seg.end_ts,
+                    reasons: Vec::new(),
+                });
+            }
+        }
+        last_end = Some(seg.end_ts);
+        if total_count > MAX_GAPS_RETURNED {
+            continue;
+        }
+        let gap = &mut items[total_count - 1];
+        gap.end_ts = seg.end_ts;
+        let reason = match seg.reason.trim() {
+            "" | "unknown" => match seg.state {
+                CoverageState::Paused => "paused",
+                CoverageState::Disconnected => "disconnected",
+                _ => continue,
+            },
+            reason => reason,
+        };
+        if !gap.reasons.iter().any(|s| s == reason) {
+            gap.reasons.push(reason.to_owned());
+        }
+    }
+    CoverageGapDetails { total_count, items }
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct CoverageSummaryDto {
     pub total_sec: u64,
     pub active_sec: u64,
@@ -619,6 +681,8 @@ pub struct CoverageSummaryDto {
     pub quality: String,
     pub segments: Vec<CoverageDetailSegment>,
     pub segments_truncated: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub gap_details: Option<CoverageGapDetails>,
 }
 
 #[derive(Debug, Clone)]
@@ -1103,6 +1167,7 @@ pub fn evaluate_coverage(
     .to_string();
 
     let segments_truncated = resolved.len() > MAX_DETAIL_SEGMENTS_RETURNED;
+    let gap_details = segments_truncated.then(|| gap_details(&resolved));
     let detail_segments: Vec<CoverageDetailSegment> = resolved
         .into_iter()
         .take(MAX_DETAIL_SEGMENTS_RETURNED)
@@ -1129,6 +1194,7 @@ pub fn evaluate_coverage(
             quality,
             segments: detail_segments,
             segments_truncated,
+            gap_details,
         },
         bucket_states,
         bucket_reasons,
@@ -1140,6 +1206,60 @@ mod tests {
     use super::*;
     use crate::db::migrations::run_migrations;
     use rusqlite::TransactionBehavior;
+
+    #[test]
+    fn truncated_chart_counts_only_complete_merged_gaps() {
+        let mut segments = Vec::new();
+        for i in 0..70 {
+            for (offset, state, reason) in [
+                (0, CoverageState::Active, ""),
+                (1, CoverageState::Unknown, "unknown"),
+                (2, CoverageState::Disconnected, "ws_closed"),
+            ] {
+                segments.push(CoverageSegmentRecord {
+                    start_ts: i * 3 + offset,
+                    end_ts: i * 3 + offset + 1,
+                    state,
+                    reason: reason.into(),
+                });
+            }
+        }
+        let conn = Connection::open_in_memory().unwrap();
+        run_migrations(&conn).unwrap();
+        let live = LiveCoverageSnapshot {
+            pending: segments,
+            open: None,
+        };
+        let summary = |end| {
+            evaluate_coverage(
+                &conn,
+                &live,
+                0,
+                0,
+                end,
+                210,
+                &[(0, end)],
+                &[0],
+                DataTier::Minute,
+                7,
+                90,
+            )
+            .unwrap()
+            .summary
+        };
+        let small = summary(96);
+        assert!(small.segments_truncated);
+        assert_eq!(small.segments.len(), 64);
+        let details = small.gap_details.unwrap();
+        assert_eq!(details.total_count, 32);
+        assert_eq!(details.items.len(), 32);
+        let all = summary(210).gap_details.unwrap();
+        assert_eq!(all.total_count, 70);
+        assert_eq!(all.items.len(), 64);
+        let last = all.items.last().unwrap();
+        assert_eq!((last.start_ts, last.end_ts), (190, 192));
+        assert_eq!(last.reasons, ["ws_closed"]);
+    }
 
     #[test]
     fn recorder_tracks_active_pause_disconnect_gap_and_overflow_cap() {

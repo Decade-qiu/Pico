@@ -1,4 +1,4 @@
-import { batch, createMemo, createSignal } from "solid-js";
+import { batch, createMemo, createRoot, createSignal } from "solid-js";
 import type {
   CalendarPreset,
   CompareConfig,
@@ -40,6 +40,7 @@ export interface OverviewReturnContext {
   previousState: {
     rangeIntent: RangeIntent;
     zoomRange: ExplicitRange | null;
+    frozenAnchorTs: number | null;
     compareMode: CompareMode;
     compareCustomStart: CompareCustomStart | null;
     showCompareOverlay: boolean;
@@ -70,19 +71,28 @@ const [frozenAnchorTs, setFrozenAnchorTs] = createSignal<number | null>(null);
 const [chips, setChips] = createSignal<FilterChip[]>([]);
 const [overviewOrigin, setOverviewOrigin] = createSignal<OverviewReturnContext | null>(null);
 const [refreshTick, setRefreshTick] = createSignal<number>(0);
+const [manualRefreshTick, setManualRefreshTick] = createSignal<number>(0);
 
-export const rollingPreset = createMemo<RollingPreset | null>(() => {
+// Shared across pages. Release the old subscriptions when Vite replaces this store.
+function filterMemo<T>(read: () => T) {
+  return createRoot((dispose) => {
+    import.meta.hot?.dispose(dispose);
+    return createMemo(read);
+  });
+}
+
+export const rollingPreset = filterMemo<RollingPreset | null>(() => {
   const r = rangeIntent();
   return r.kind === "rolling" ? r.preset : null;
 });
 
 /** True only for unzoomed 1m / 5m rolling presets served via protected SecondRingBuffer live path. */
-export const isLiveRingMode = createMemo<boolean>(() => {
+export const isLiveRingMode = filterMemo<boolean>(() => {
   const r = rangeIntent();
   return r.kind === "rolling" && (r.preset === "1m" || r.preset === "5m") && zoomRange() === null;
 });
 
-export const isFixedHistoryRange = createMemo<boolean>(() => {
+export const isFixedHistoryRange = filterMemo<boolean>(() => {
   if (zoomRange() !== null) return true;
   const r = rangeIntent();
   if (r.kind === "calendar") {
@@ -93,7 +103,7 @@ export const isFixedHistoryRange = createMemo<boolean>(() => {
   return false;
 });
 
-export const isOpenCalendarRange = createMemo<boolean>(() => {
+export const isOpenCalendarRange = filterMemo<boolean>(() => {
   if (zoomRange() !== null) return false;
   const r = rangeIntent();
   return (
@@ -102,9 +112,9 @@ export const isOpenCalendarRange = createMemo<boolean>(() => {
   );
 });
 
-export const canCompare = createMemo<boolean>(() => !isLiveRingMode());
+export const canCompare = filterMemo<boolean>(() => !isLiveRingMode());
 
-export const compareConfig = createMemo<CompareConfig>(() => {
+export const compareConfig = filterMemo<CompareConfig>(() => {
   if (!canCompare()) {
     return { mode: "off" };
   }
@@ -223,6 +233,7 @@ export function manualRefresh() {
   batch(() => {
     setFrozenAnchorTs(null);
     setRefreshTick((n) => n + 1);
+    setManualRefreshTick((n) => n + 1);
   });
 }
 
@@ -268,6 +279,27 @@ export function clearAllChips() {
   });
 }
 
+export function applyOverviewContext(opts: {
+  intent: RangeIntent;
+  trafficScope: TrafficScope;
+  protocolFilter?: ProtocolFilter;
+  chips?: FilterChip[];
+  compareMode?: CompareMode;
+}) {
+  batch(() => {
+    setOverviewOrigin(null);
+    setZoomRange(null);
+    setFrozenAnchorTs(null);
+    setRangeIntent(opts.intent);
+    setTrafficScope(opts.trafficScope);
+    if (opts.protocolFilter) setProtocolFilter(opts.protocolFilter);
+    if (opts.chips) setChips(opts.chips);
+    setCompareMode(opts.compareMode ?? "off");
+    setShowCompareOverlay(false);
+    setRefreshTick((n) => n + 1);
+  });
+}
+
 /**
  * Shared entry helper for Phase 2B Usage Billing drill-in:
  * preserves prior Overview state so "Back to Billing" restores everything cleanly.
@@ -285,6 +317,7 @@ export function enterOverviewWithContext(opts: {
   const prevState = {
     rangeIntent: rangeIntent(),
     zoomRange: zoomRange(),
+    frozenAnchorTs: frozenAnchorTs(),
     compareMode: compareMode(),
     compareCustomStart: compareCustomStart(),
     showCompareOverlay: showCompareOverlay(),
@@ -318,6 +351,7 @@ export function returnFromOverviewOrigin() {
     const prev = origin.previousState;
     setRangeIntent(prev.rangeIntent);
     setZoomRange(prev.zoomRange);
+    setFrozenAnchorTs(prev.frozenAnchorTs);
     setCompareMode(prev.compareMode);
     setCompareCustomStart(prev.compareCustomStart);
     setShowCompareOverlay(prev.showCompareOverlay);
@@ -330,10 +364,11 @@ export function returnFromOverviewOrigin() {
   origin.onReturn?.();
 }
 
-export const activeDimensionFilter = createMemo<HistoryDimensionFilter>(() => {
-  const currentChips = chips();
-  const scope = trafficScope();
-  const proto = protocolFilter();
+export function dimensionFilter(
+  scope: TrafficScope,
+  proto: ProtocolFilter,
+  currentChips: FilterChip[] = []
+): HistoryDimensionFilter {
   return {
     onlyProxy: scope === "proxy",
     trafficScope: scope,
@@ -371,10 +406,14 @@ export const activeDimensionFilter = createMemo<HistoryDimensionFilter>(() => {
       .filter((c) => c.kind === "rule" && (c.mode ?? "include") === "include" && c.id !== undefined)
       .map((c) => c.id!),
   };
-});
+}
+
+export const activeDimensionFilter = filterMemo(() =>
+  dimensionFilter(trafficScope(), protocolFilter(), chips())
+);
 
 /** Live 1m / 5m TrafficFilter (preserves exact 60-point SecondRingBuffer semantics). */
-export const activeLiveTrafficFilter = createMemo<TrafficFilter>(() => {
+export const activeLiveTrafficFilter = filterMemo<TrafficFilter>(() => {
   void refreshTick();
   const r = rangeIntent();
   const now = Math.floor(Date.now() / 1000);
@@ -402,6 +441,7 @@ export {
   overviewOrigin,
   protocolFilter,
   proxyMode,
+  manualRefreshTick,
   rangeIntent,
   refreshTick,
   setChartScale,

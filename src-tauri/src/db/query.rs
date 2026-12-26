@@ -933,6 +933,9 @@ pub fn query_app_processes(
         .collect())
 }
 
+// Live rankings return one extra item so the UI can distinguish 100 from 100+.
+pub(crate) const LIVE_RANK_LIMIT: usize = 101;
+
 pub fn query_overview_snapshot(
     conn: &mut Connection,
     filter: &TrafficFilter,
@@ -1247,7 +1250,7 @@ pub(crate) fn query_overview_snapshot_at(
          WHERE {where_filtered}
          GROUP BY a.id
          ORDER BY {apps_order}, a.display_name ASC
-         LIMIT 500"
+         LIMIT {LIVE_RANK_LIMIT}"
     );
     let top_apps = {
         let mut stmt = tx.prepare(&apps_sql).map_err(|e| e.to_string())?;
@@ -1294,7 +1297,7 @@ pub(crate) fn query_overview_snapshot_at(
          WHERE {where_filtered}
          GROUP BY {dom_target}.id
          ORDER BY {domains_order}, {dom_target}.domain ASC
-         LIMIT 2000"
+         LIMIT {LIVE_RANK_LIMIT}"
     );
     let top_domains = {
         let mut stmt = tx.prepare(&domains_sql).map_err(|e| e.to_string())?;
@@ -1346,7 +1349,7 @@ pub(crate) fn query_overview_snapshot_at(
          WHERE {where_filtered}
          GROUP BY {proxy_col}
          ORDER BY {proxies_order}, {proxy_col} ASC
-         LIMIT 500"
+         LIMIT {LIVE_RANK_LIMIT}"
     );
     let top_proxies = {
         let mut stmt = tx.prepare(&proxies_sql).map_err(|e| e.to_string())?;
@@ -1362,6 +1365,7 @@ pub(crate) fn query_overview_snapshot_at(
                     match min_ptype {
                         0 => Some("DIRECT".to_string()),
                         2 => Some("REJECT".to_string()),
+                        3 => Some("UNKNOWN".to_string()),
                         _ => None,
                     }
                 } else {
@@ -1397,7 +1401,7 @@ pub(crate) fn query_overview_snapshot_at(
          WHERE {where_filtered}
          GROUP BY r.id
          ORDER BY {rules_order}, r.rule_full ASC
-         LIMIT 500"
+         LIMIT {LIVE_RANK_LIMIT}"
     );
     let top_rules = {
         let mut stmt = tx.prepare(&rules_sql).map_err(|e| e.to_string())?;
@@ -1677,7 +1681,7 @@ mod tests {
         filter.sorts.rule = Some("down".into());
         let snap =
             query_overview_snapshot_at(&mut conn, &filter, "root", "exit", 7, 90, 3660).unwrap();
-        assert_eq!(snap.top_rules.len(), 500);
+        assert_eq!(snap.top_rules.len(), super::LIVE_RANK_LIMIT);
         assert_eq!(snap.top_rules[0].down_bytes, 999);
     }
 

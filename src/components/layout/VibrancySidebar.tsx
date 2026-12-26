@@ -15,6 +15,7 @@ import {
   ConnectionsIcon,
   OverviewIcon,
   ProxiesIcon,
+  RouteIcon,
   SettingsIcon,
   ShieldIcon,
   SidebarToggleIcon,
@@ -33,6 +34,13 @@ const PRIMARY_NAV: NavDef[] = [
     labelKey: "nav.overview",
     icon: (collapsed) => (
       <OverviewIcon class={collapsed ? "w-5 h-5 shrink-0" : "w-4 h-4 shrink-0"} />
+    ),
+  },
+  {
+    id: "audit",
+    labelKey: "nav.audit",
+    icon: (collapsed) => (
+      <RouteIcon class={collapsed ? "w-5 h-5 shrink-0" : "w-4 h-4 shrink-0"} />
     ),
   },
   {

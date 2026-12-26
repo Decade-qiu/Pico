@@ -686,6 +686,7 @@ pub fn quick_search_entities(
             let sub = match ptype {
                 0 => Some("DIRECT".to_string()),
                 2 => Some("REJECT".to_string()),
+                3 => Some("UNKNOWN".to_string()),
                 _ => None,
             };
             Ok(QuickSearchItemDto {

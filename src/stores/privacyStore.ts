@@ -1,4 +1,4 @@
-import { createMemo } from "solid-js";
+import { createMemo, createRoot } from "solid-js";
 import { locale } from "../i18n";
 import { appSettings, updateAppSettingsPatch } from "./appStore";
 
@@ -57,7 +57,10 @@ const MULTI_PART_TLDS = new Set([
   "co.kr",
 ]);
 
-export const privacyMode = createMemo<boolean>(() => Boolean(appSettings().privacyMode));
+export const privacyMode = createRoot((dispose) => {
+  import.meta.hot?.dispose(dispose);
+  return createMemo(() => Boolean(appSettings().privacyMode));
+});
 
 export async function setPrivacyMode(enabled: boolean): Promise<void> {
   try {
@@ -151,6 +154,20 @@ export function maskDomain(domain: string, force?: boolean): string {
   if (!active || !domain) return domain;
   const trimmed = domain.trim();
   if (!trimmed || trimmed.toLowerCase() === "unknown") return trimmed;
+  if (trimmed === "198.18.0.0/15") return trimmed;
+  const slashIdx = trimmed.indexOf("/");
+  if (slashIdx > 0) {
+    const base = trimmed.slice(0, slashIdx);
+    const prefixLen = trimmed.slice(slashIdx + 1);
+    if (isIpAddress(base)) {
+      const ord = getOrdinal("ip", trimmed);
+      if (base.includes(":")) {
+        return `2001:db8:${ord.toString(16)}::/${prefixLen}`;
+      }
+      const third = 100 + (ord % 150);
+      return `198.51.${third}.0/${prefixLen}`;
+    }
+  }
   if (isIpAddress(trimmed)) {
     const ord = getOrdinal("ip", trimmed);
     if (trimmed.includes(":")) {
@@ -169,8 +186,12 @@ export function maskDomain(domain: string, force?: boolean): string {
 }
 
 export function maskProxyNode(name: string, force?: boolean): string {
+  if (!name) return name;
+  if (name.trim() === "__UNKNOWN__") {
+    return locale() === "zh" ? "未知出口" : "Unknown Exit";
+  }
   const active = force ?? privacyMode();
-  if (!active || !name) return name;
+  if (!active) return name;
   const upper = name.trim().toUpperCase();
   if (BUILTIN_PROXY_KEYWORDS.has(upper)) return name;
   const ord = getOrdinal("node", name);
@@ -178,8 +199,12 @@ export function maskProxyNode(name: string, force?: boolean): string {
 }
 
 export function maskProxyGroup(name: string, force?: boolean): string {
+  if (!name) return name;
+  if (name.trim() === "__UNKNOWN__") {
+    return locale() === "zh" ? "未知出口" : "Unknown Exit";
+  }
   const active = force ?? privacyMode();
-  if (!active || !name) return name;
+  if (!active) return name;
   const upper = name.trim().toUpperCase();
   if (BUILTIN_PROXY_KEYWORDS.has(upper)) return name;
   const ord = getOrdinal("group", name);
@@ -187,8 +212,12 @@ export function maskProxyGroup(name: string, force?: boolean): string {
 }
 
 export function maskProxyChain(chain: string, force?: boolean): string {
+  if (!chain) return chain;
+  if (chain.trim() === "__UNKNOWN__") {
+    return locale() === "zh" ? "未知出口" : "Unknown Exit";
+  }
   const active = force ?? privacyMode();
-  if (!active || !chain) return chain;
+  if (!active) return chain;
   const parts = chain.split(" > ");
   return parts
     .map((seg, idx) =>
@@ -209,9 +238,13 @@ export function maskTargetGroups(groups: string, force?: boolean): string {
 }
 
 export function maskRule(ruleFull: string, force?: boolean): string {
-  const active = force ?? privacyMode();
-  if (!active || !ruleFull) return ruleFull;
+  if (!ruleFull) return ruleFull;
   const trimmed = ruleFull.trim();
+  if (trimmed === "__UNKNOWN__") {
+    return locale() === "zh" ? "未知规则" : "Unknown Rule";
+  }
+  const active = force ?? privacyMode();
+  if (!active) return ruleFull;
   const upper = trimmed.toUpperCase();
   if (upper === "MATCH" || upper === "FINAL") return trimmed;
   const commaIdx = trimmed.indexOf(",");

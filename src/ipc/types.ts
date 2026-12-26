@@ -3,7 +3,7 @@ export type ProxyMode = "exit" | "group";
 export type DimensionKind = "app" | "domain" | "proxy" | "rule";
 export type TrafficScope = "all" | "proxy" | "direct" | "proxy_and_direct";
 export type ProtocolFilter = "all" | "tcp" | "udp";
-export type NavPage = "overview" | "connections" | "proxies" | "settings";
+export type NavPage = "overview" | "audit" | "connections" | "proxies" | "settings";
 export type SettingsTab = "connection" | "general" | "storage";
 export type ProxySortMode = "default" | "delay_asc" | "name_asc";
 export type RollingPreset = "1m" | "5m" | "1h" | "24h" | "7d" | "30d";
@@ -227,6 +227,10 @@ export interface CoverageSummaryDto {
   quality: "complete" | "partial" | "estimated" | "uncollected" | "unknown" | "waiting" | string;
   segments: CoverageDetailSegment[];
   segmentsTruncated: boolean;
+  gapDetails?: {
+    totalCount: number;
+    items: { startTs: number; endTs: number; reasons: string[] }[];
+  };
 }
 
 export interface DeltaRankItem extends RankItem {
@@ -598,4 +602,286 @@ export interface ProxiesSnapshotDto {
   nodes: Record<string, ProxyNodeDto>;
   subscriptions: SubscriptionCardDto[];
   clientAppDetected?: string;
+}
+
+// Phase 2C: Entity Profile & Routing Audit
+
+export type ProfileEntityType = "app" | "domain";
+export type RoutingAuditTab = "split_route" | "match_fallback" | "ip_and_unknown";
+export type IpClass = "public" | "private" | "fake_ip";
+
+export interface EntityProfileRequest {
+  entityType: ProfileEntityType;
+  appId?: number | null;
+  appKey?: string | null;
+  appName?: string | null;
+  domain?: string | null;
+  intent: RangeIntent;
+  zoom?: ExplicitRange | null;
+  anchorTs?: number | null;
+  filter: HistoryDimensionFilter;
+}
+
+export interface ProfileTotalsDto {
+  proxyUp: number;
+  proxyDown: number;
+  directUp: number;
+  directDown: number;
+  rejectUp: number;
+  rejectDown: number;
+  unknownUp: number;
+  unknownDown: number;
+  tcpBytes: number;
+  udpBytes: number;
+  totalBytes: number;
+  totalConns: number;
+}
+
+export interface DriftSlotSegmentDto {
+  exitNode: string;
+  proxyType: number;
+  bytes: number;
+  share: number;
+}
+
+export interface DriftSlotDto {
+  startTs: number;
+  endTs: number;
+  totalBytes: number;
+  upBytes: number;
+  downBytes: number;
+  coverageState: BucketCoverageState;
+  dominantExit?: string | null;
+  dominantProxyType?: number | null;
+  mixed: boolean;
+  segments: DriftSlotSegmentDto[];
+}
+
+export interface DriftLegendItemDto {
+  exitNode: string;
+  proxyType: number;
+  totalBytes: number;
+  share: number;
+}
+
+export interface ObservedRouteDto {
+  ruleFull: string;
+  ruleType: string;
+  chainFull: string;
+  entryGroup: string;
+  exitNode: string;
+  proxyType: number;
+  upBytes: number;
+  downBytes: number;
+  totalBytes: number;
+  tcpBytes: number;
+  udpBytes: number;
+  connCount: number;
+  share: number;
+}
+
+export interface RelatedEntityDto {
+  id?: number | null;
+  key: string;
+  name: string;
+  iconCache?: string | null;
+  isIp: boolean;
+  ipClass?: IpClass | string | null;
+  upBytes: number;
+  downBytes: number;
+  totalBytes: number;
+  proxyBytes: number;
+  directBytes: number;
+  connCount: number;
+  topRule?: string | null;
+  topExit?: string | null;
+}
+
+export interface ProfileSubItemDto {
+  id?: number | null;
+  name: string;
+  upBytes: number;
+  downBytes: number;
+  totalBytes: number;
+  proxyBytes: number;
+  directBytes: number;
+  connCount: number;
+}
+
+export interface EntityProfileResponse {
+  entityType: ProfileEntityType | string;
+  appId?: number | null;
+  appKey?: string | null;
+  displayName: string;
+  iconCache?: string | null;
+  domain?: string | null;
+  isIp: boolean;
+  ipClass?: IpClass | string | null;
+  range: ResolvedRangeMeta;
+  dataTier: string;
+  semanticsV2Ts?: number | null;
+  crossesSemanticsCutoff: boolean;
+  totals: ProfileTotalsDto;
+  driftSlots: DriftSlotDto[];
+  driftLegend: DriftLegendItemDto[];
+  routes: ObservedRouteDto[];
+  relatedEntities: RelatedEntityDto[];
+  subItems: ProfileSubItemDto[];
+  subItemsArchived: boolean;
+}
+
+export interface RoutingAuditRequest {
+  auditTab: RoutingAuditTab;
+  intent: RangeIntent;
+  zoom?: ExplicitRange | null;
+  anchorTs?: number | null;
+  filter: HistoryDimensionFilter;
+  hidePrivateIps: boolean;
+  groupByNetwork: boolean;
+  search: string;
+  minBytes: number;
+  minMixPercent: number;
+  offset: number;
+  limit: number;
+}
+
+export type AuditSide = "proxy" | "direct";
+
+export type AuditDetail =
+  | { kind: "ip_members"; prefix: string }
+  | { kind: "unknown_app" }
+  | { kind: "unknown_routing" }
+  | { kind: "split_paths"; domain: string; side: AuditSide }
+  | { kind: "split_domains"; domain: string; side: AuditSide };
+
+export interface AuditDetailResponse {
+  totalCount: number;
+  members: IpMemberDto[];
+  targets: UnknownTargetBriefDto[];
+  paths: AuditPathBriefDto[];
+}
+
+export interface AuditPathBriefDto {
+  ruleFull: string;
+  chainFull: string;
+  exitNode: string;
+  totalBytes: number;
+  tcpBytes: number;
+  udpBytes: number;
+}
+
+export interface SplitRouteAuditItemDto {
+  domain: string;
+  totalBytes: number;
+  proxyBytes: number;
+  directBytes: number;
+  minorBytes: number;
+  minorShare: number;
+  concurrentSplit: boolean;
+  proxyTcpBytes: number;
+  proxyUdpBytes: number;
+  directTcpBytes: number;
+  directUdpBytes: number;
+  topAppId?: number | null;
+  topAppName: string;
+  topAppKey: string;
+  topAppIcon?: string | null;
+  entryGroups: string[];
+}
+
+export interface MatchFallbackAuditItemDto {
+  domain: string;
+  isIp: boolean;
+  ipClass?: IpClass | string | null;
+  matchBytes: number;
+  domainTotalBytes: number;
+  matchShare: number;
+  proxyBytes: number;
+  directBytes: number;
+  tcpBytes: number;
+  udpBytes: number;
+  connCount: number;
+  dominantProxyType: number;
+  topAppId?: number | null;
+  topAppName: string;
+  topAppKey: string;
+  topAppIcon?: string | null;
+  topAppShare: number;
+  topChain: string;
+  topExit: string;
+  topEntryGroup: string;
+}
+
+export interface IpMemberDto {
+  ip: string;
+  totalBytes: number;
+  proxyBytes: number;
+  directBytes: number;
+  tcpBytes: number;
+  udpBytes: number;
+  topExit: string;
+}
+
+export interface IpGroupAuditItemDto {
+  prefix: string;
+  ipClass: IpClass | string;
+  isIpv6: boolean;
+  totalBytes: number;
+  proxyBytes: number;
+  directBytes: number;
+  tcpBytes: number;
+  udpBytes: number;
+  connCount: number;
+  ipCount: number;
+  topExit: string;
+  topChain: string;
+  topAppId?: number | null;
+  topAppName: string;
+  topAppKey: string;
+  topAppIcon?: string | null;
+}
+
+export interface UnknownTargetBriefDto {
+  domain: string;
+  totalBytes: number;
+  connCount: number;
+  topExit: string;
+}
+
+export interface UnknownAppSummaryDto {
+  totalBytes: number;
+  totalShare: number;
+  proxyBytes: number;
+  directBytes: number;
+  connCount: number;
+  targetCount: number;
+}
+
+export interface UnknownRoutingSummaryDto {
+  unknownRuleBytes: number;
+  unknownRuleConns: number;
+  unknownExitBytes: number;
+  unknownExitConns: number;
+  targetCount: number;
+}
+
+export interface IpAndUnknownAuditDto {
+  hiddenPrivateIpCount: number;
+  hiddenPrivateIpBytes: number;
+  ipGroups: IpGroupAuditItemDto[];
+  unknownApp?: UnknownAppSummaryDto | null;
+  unknownRouting?: UnknownRoutingSummaryDto | null;
+}
+
+export interface RoutingAuditResponse {
+  auditTab: RoutingAuditTab | string;
+  range: ResolvedRangeMeta;
+  semanticsV2Ts?: number | null;
+  crossesSemanticsCutoff: boolean;
+  scopeIgnoredForAudit: boolean;
+  totalCount: number;
+  hasMore: boolean;
+  splitItems: SplitRouteAuditItemDto[];
+  matchItems: MatchFallbackAuditItemDto[];
+  ipUnknown?: IpAndUnknownAuditDto | null;
 }

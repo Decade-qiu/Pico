@@ -6,11 +6,25 @@ import {
   historyCoverageRuns,
   mergeUncollectedSegments,
 } from "../src/utils/coverage.ts";
+import { formatTrafficShare } from "../src/utils/format.ts";
 import { csvCell } from "../src/utils/csv.ts";
 import {
   estimateCustomDataTier,
   formatCustomButtonLabel,
 } from "../src/utils/timeRange.ts";
+import {
+  buildClashRuleLines,
+  detectChainDivergences,
+} from "../src/utils/clashRule.ts";
+
+test("traffic shares preserve small nonzero exits and distinguish them from 100%", () => {
+  assert.equal(formatTrafficShare(0, 0), "0%");
+  assert.equal(formatTrafficShare(0, 100), "0%");
+  assert.equal(formatTrafficShare(1, 5000), "<0.1%");
+  assert.equal(formatTrafficShare(4999, 5000), ">99.9%");
+  assert.equal(formatTrafficShare(985, 1000), "98.5%");
+  assert.equal(formatTrafficShare(1000, 1000), "100%");
+});
 
 test("tiny coverage shares stay distinct from zero, full and the exact 0.1% boundary", () => {
   assert.equal(formatCoveragePercent(42, 86400), "<0.1%");
@@ -168,4 +182,46 @@ test("formatCustomButtonLabel formats same-day, multi-day, timed, and cross-year
   );
   assert.equal(formatCustomButtonLabel("2026-12-20", "2026-12-25", undefined, undefined, 2026), "12/20–12/25");
   assert.equal(formatCustomButtonLabel("2025-12-20", "2026-01-05", undefined, undefined, 2026), "25/12/20–26/1/5");
+});
+
+test("buildClashRuleLines formats domains, IPv4, IPv6 IP-CIDR6, and real process names", () => {
+  assert.equal(
+    buildClashRuleLines({ kind: "domain_suffix", value: "example.net" }, "DIRECT", "yaml"),
+    "- DOMAIN-SUFFIX,example.net,DIRECT"
+  );
+  assert.equal(
+    buildClashRuleLines({ kind: "domain", value: "cdn.example.net" }, "PROXY", "plain"),
+    "DOMAIN,cdn.example.net,PROXY"
+  );
+  assert.equal(
+    buildClashRuleLines({ kind: "ip_single", value: "1.1.1.1" }, "DIRECT", "yaml"),
+    "- IP-CIDR,1.1.1.1/32,DIRECT,no-resolve"
+  );
+  assert.equal(
+    buildClashRuleLines({ kind: "ip_single", value: "2606:4700::1111" }, "DIRECT", "yaml"),
+    "- IP-CIDR6,2606:4700::1111/128,DIRECT,no-resolve"
+  );
+  assert.equal(
+    buildClashRuleLines({ kind: "ip_cidr", value: "2606:4700:4700::/48" }, "Proxy", "plain"),
+    "IP-CIDR6,2606:4700:4700::/48,Proxy,no-resolve"
+  );
+  assert.equal(
+    buildClashRuleLines(
+      { kind: "process_list", values: ["Google Chrome Helper", "curl", "curl", ""] },
+      "DIRECT",
+      "yaml"
+    ),
+    "- PROCESS-NAME,Google Chrome Helper,DIRECT\n- PROCESS-NAME,curl,DIRECT"
+  );
+});
+
+test("detectChainDivergences flags nested groups whose live selection changed", () => {
+  const groups = [
+    { name: "Proxy", nodeType: "Selector", now: "Auto", all: ["Auto"], udp: true },
+    { name: "Auto", nodeType: "URLTest", now: "JP-02", all: ["HK-01", "JP-02"], udp: true },
+  ];
+  assert.deepEqual(detectChainDivergences("Proxy > Auto > HK-01", groups), [
+    { group: "Auto", observedNext: "HK-01", currentNow: "JP-02" },
+  ]);
+  assert.deepEqual(detectChainDivergences("Proxy > Auto > JP-02", groups), []);
 });

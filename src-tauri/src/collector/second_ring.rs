@@ -1,4 +1,6 @@
-use crate::db::query::{OverviewSnapshot, RankItem, SamplingSegment, TrafficFilter, TrafficScope};
+use crate::db::query::{
+    OverviewSnapshot, RankItem, SamplingSegment, TrafficFilter, TrafficScope, LIVE_RANK_LIMIT,
+};
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::VecDeque;
 use std::sync::Arc;
@@ -18,9 +20,11 @@ pub struct SecondMeta {
     pub domain_id: u32,
     pub domain: String,
     pub root_domain: String,
+    pub is_ip: bool,
     pub proxy_id: u32,
     pub exit_node: String,
     pub entry_group: String,
+    pub chain_full: String,
     pub proxy_type: u8,
     pub rule_id: u32,
     pub rule_full: String,
@@ -118,14 +122,18 @@ fn rank_and_limit(items: &mut Vec<RankItem>, sort: Option<&str>, limit: usize) {
         Some("up") => r.up_bytes,
         _ => r.total_bytes,
     };
-    items.sort_unstable_by(|a, b| {
+    let order = |a: &RankItem, b: &RankItem| {
         metric(b)
             .cmp(&metric(a))
             .then_with(|| b.total_bytes.cmp(&a.total_bytes))
             .then_with(|| a.name.cmp(&b.name))
             .then_with(|| a.id.cmp(&b.id))
-    });
-    items.truncate(limit);
+    };
+    if items.len() > limit {
+        items.select_nth_unstable_by(limit, order);
+        items.truncate(limit);
+    }
+    items.sort_unstable_by(order);
 }
 
 pub struct SecondRingBuffer {
@@ -225,7 +233,15 @@ impl SecondRingBuffer {
         (ts_col, down_col, up_col)
     }
 
-    fn matches_filters(meta: &SecondMeta, filter: &TrafficFilter, respect_scope: bool) -> bool {
+    pub(crate) fn frames(&self) -> &VecDeque<SecondFrame> {
+        &self.frames
+    }
+
+    pub(crate) fn matches_filters(
+        meta: &SecondMeta,
+        filter: &TrafficFilter,
+        respect_scope: bool,
+    ) -> bool {
         if respect_scope {
             match filter.effective_scope() {
                 TrafficScope::Proxy => {
@@ -322,6 +338,17 @@ impl SecondRingBuffer {
         domain_mode: &str,
         proxy_mode: &str,
         app_icons: &FxHashMap<u32, String>,
+    ) -> OverviewSnapshot {
+        self.query_ranked_overview(filter, domain_mode, proxy_mode, app_icons, LIVE_RANK_LIMIT)
+    }
+
+    pub(crate) fn query_ranked_overview(
+        &self,
+        filter: &TrafficFilter,
+        domain_mode: &str,
+        proxy_mode: &str,
+        app_icons: &FxHashMap<u32, String>,
+        rank_limit: usize,
     ) -> OverviewSnapshot {
         let scope = filter.effective_scope();
         let start_ts = filter.start_ts;
@@ -478,7 +505,7 @@ impl SecondRingBuffer {
                 }
             })
             .collect();
-        rank_and_limit(&mut top_apps, filter.sorts.app.as_deref(), 500);
+        rank_and_limit(&mut top_apps, filter.sorts.app.as_deref(), rank_limit);
 
         let mut top_domains: Vec<RankItem> = dom_agg
             .into_iter()
@@ -509,7 +536,7 @@ impl SecondRingBuffer {
                 }
             })
             .collect();
-        rank_and_limit(&mut top_domains, filter.sorts.domain.as_deref(), 2000);
+        rank_and_limit(&mut top_domains, filter.sorts.domain.as_deref(), rank_limit);
 
         let mut top_proxies: Vec<RankItem> = proxy_agg
             .into_iter()
@@ -519,6 +546,7 @@ impl SecondRingBuffer {
                     match min_ptype {
                         0 => Some("DIRECT".to_string()),
                         2 => Some("REJECT".to_string()),
+                        3 => Some("UNKNOWN".to_string()),
                         _ => None,
                     }
                 } else {
@@ -540,7 +568,7 @@ impl SecondRingBuffer {
                 }
             })
             .collect();
-        rank_and_limit(&mut top_proxies, filter.sorts.proxy.as_deref(), 500);
+        rank_and_limit(&mut top_proxies, filter.sorts.proxy.as_deref(), rank_limit);
 
         let mut top_rules: Vec<RankItem> = rule_agg
             .into_iter()
@@ -569,7 +597,7 @@ impl SecondRingBuffer {
                 }
             })
             .collect();
-        rank_and_limit(&mut top_rules, filter.sorts.rule.as_deref(), 500);
+        rank_and_limit(&mut top_rules, filter.sorts.rule.as_deref(), rank_limit);
 
         OverviewSnapshot {
             proxy_up,
@@ -709,9 +737,15 @@ mod tests {
             domain_id: 1,
             domain: "api.example.com".to_string(),
             root_domain: "example.com".to_string(),
+            is_ip: false,
             proxy_id,
             exit_node: exit_node.to_string(),
             entry_group: entry_group.to_string(),
+            chain_full: if entry_group == exit_node {
+                exit_node.to_string()
+            } else {
+                format!("{entry_group} > {exit_node}")
+            },
             proxy_type,
             rule_id: 1,
             rule_full: "MATCH".to_string(),
@@ -1017,6 +1051,82 @@ mod tests {
     }
 
     #[test]
+    fn audit_pages_preserve_ties_and_search_before_fifty_row_pagination() {
+        use crate::db::routing::{routing_audit_from_ring, RoutingAuditRequest};
+        use crate::db::time_range::{resolve_time_plan, CompareConfig, RangeIntent};
+
+        let now = 1_750_000_000;
+        let intent = RangeIntent::Rolling {
+            preset: "1m".into(),
+        };
+        let plan =
+            resolve_time_plan(&intent, None, &CompareConfig::default(), Some(now), 7, 90).unwrap();
+        for tab in ["ip_and_unknown", "match_fallback", "split_route"] {
+            let mut ring = SecondRingBuffer::default();
+            let mut deltas = Vec::new();
+            for id in (1..=53).rev() {
+                for proxy_type in [0, 1] {
+                    let mut meta =
+                        make_meta("Group", "Node", proxy_type, u32::from(proxy_type) + 1);
+                    let m = Arc::make_mut(&mut meta);
+                    m.domain_id = id;
+                    m.is_ip = tab == "ip_and_unknown";
+                    m.root_domain = if m.is_ip {
+                        format!("192.0.{id}.1")
+                    } else {
+                        format!("site{id:02}.example")
+                    };
+                    m.domain.clone_from(&m.root_domain);
+                    deltas.push(SecondDelta {
+                        meta,
+                        up_bytes: 0,
+                        down_bytes: 65536,
+                        conn_count: 1,
+                    });
+                }
+            }
+            ring.push_frame(now - 1, deltas);
+            let page = |offset, term: &str| {
+                routing_audit_from_ring(
+                    &ring,
+                    &FxHashMap::default(),
+                    &plan,
+                    &RoutingAuditRequest {
+                        audit_tab: tab.into(),
+                        intent: intent.clone(),
+                        zoom: None,
+                        anchor_ts: Some(now),
+                        filter: Default::default(),
+                        hide_private_ips: true,
+                        offset,
+                        group_by_network: false,
+                        search: term.into(),
+                        min_bytes: 0,
+                        min_mix_percent: 0,
+                        limit: 50,
+                    },
+                )
+                .unwrap()
+            };
+            let mut seen = Vec::new();
+            for offset in [0, 50] {
+                let response = page(offset, "nOdE");
+                assert_eq!(response.total_count, 53);
+                assert_eq!(response.has_more, offset == 0);
+                if let Some(ip) = response.ip_unknown {
+                    seen.extend(ip.ip_groups.into_iter().map(|item| item.prefix));
+                }
+                seen.extend(response.match_items.into_iter().map(|item| item.domain));
+                seen.extend(response.split_items.into_iter().map(|item| item.domain));
+                assert_eq!(seen.len(), if offset == 0 { 50 } else { 53 });
+            }
+            assert_eq!(page(0, "53").total_count, 1);
+            assert_eq!(page(0, "no-such-entity").total_count, 0);
+            assert!(seen.windows(2).all(|pair| pair[0] < pair[1]), "{tab}");
+        }
+    }
+
+    #[test]
     fn upload_ranking_before_limit_includes_the_only_uploader() {
         let mut ring = SecondRingBuffer::default();
         let deltas = (1..=2001)
@@ -1037,7 +1147,7 @@ mod tests {
         let mut filter = base_filter(100, 100, "proxy");
         filter.sorts.domain = Some("up".into());
         let snap = ring.query_overview(&filter, "root", "exit", &Default::default());
-        assert_eq!(snap.top_domains.len(), 2000);
+        assert_eq!(snap.top_domains.len(), super::LIVE_RANK_LIMIT);
         assert_eq!(snap.top_domains[0].up_bytes, 999);
     }
 
@@ -1054,9 +1164,11 @@ mod tests {
             domain_id: 1,
             domain: "tcp.example.com".to_string(),
             root_domain: "example.com".to_string(),
+            is_ip: false,
             proxy_id: 1,
             exit_node: "HK-01".to_string(),
             entry_group: "Proxy".to_string(),
+            chain_full: "Proxy > HK-01".to_string(),
             proxy_type: 1,
             rule_id: 1,
             rule_full: "MATCH".to_string(),
@@ -1072,9 +1184,11 @@ mod tests {
             domain_id: 2,
             domain: "quic.example.com".to_string(),
             root_domain: "example.com".to_string(),
+            is_ip: false,
             proxy_id: 1,
             exit_node: "HK-01".to_string(),
             entry_group: "Proxy".to_string(),
+            chain_full: "Proxy > HK-01".to_string(),
             proxy_type: 1,
             rule_id: 1,
             rule_full: "MATCH".to_string(),

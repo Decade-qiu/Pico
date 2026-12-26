@@ -1,6 +1,6 @@
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { batch, createEffect, Match, onCleanup, onMount, Switch } from "solid-js";
+import { batch, createEffect, lazy, Match, onCleanup, onMount, Show, Switch } from "solid-js";
 import { CommandPalette } from "./components/common/CommandPalette";
 import { VibrancySidebar } from "./components/layout/VibrancySidebar";
 import { t } from "./i18n";
@@ -24,6 +24,14 @@ import {
 import { hydrateWaveHistory, pushWaveTick } from "./stores/connectionsStore";
 import { bumpRefresh, isFixedHistoryRange, livePaused } from "./stores/filterStore";
 import { privacyMode, togglePrivacyMode } from "./stores/privacyStore";
+import { profileDrawerOpen } from "./stores/profileStore";
+
+const RoutingAuditPage = lazy(() =>
+  import("./pages/RoutingAuditPage").then((m) => ({ default: m.RoutingAuditPage }))
+);
+const EntityProfileDrawer = lazy(() =>
+  import("./components/overview/EntityProfileDrawer").then((m) => ({ default: m.EntityProfileDrawer }))
+);
 
 const isTauri = () => typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 
@@ -107,6 +115,9 @@ export function App() {
       } else if (e.metaKey && e.key === "3") {
         e.preventDefault();
         setActivePage("proxies");
+      } else if (e.metaKey && e.key === "4") {
+        e.preventDefault();
+        setActivePage("audit");
       }
     };
     window.addEventListener("keydown", onKeyDown);
@@ -189,12 +200,18 @@ export function App() {
           <Match when={activePage() === "proxies"}>
             <ProxiesPage />
           </Match>
+          <Match when={activePage() === "audit"}>
+            <RoutingAuditPage />
+          </Match>
           <Match when={activePage() === "settings"}>
             <SettingsPage />
           </Match>
         </Switch>
       </main>
 
+      <Show when={profileDrawerOpen()}>
+        <EntityProfileDrawer />
+      </Show>
       <CommandPalette />
     </div>
   );

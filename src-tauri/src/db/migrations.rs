@@ -40,6 +40,7 @@ pub fn run_migrations(conn: &Connection) -> Result<(), String> {
             rule_type    TEXT NOT NULL,
             rule_payload TEXT NOT NULL DEFAULT ''
         );
+        CREATE INDEX IF NOT EXISTS idx_dim_rules_type ON dim_rules(rule_type);
 
         CREATE TABLE IF NOT EXISTS dim_clients (
             id        INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -190,9 +191,18 @@ pub fn run_migrations(conn: &Connection) -> Result<(), String> {
         CREATE INDEX IF NOT EXISTS idx_saved_views_pinned_updated ON saved_views(pinned, updated_at DESC);
 
         INSERT OR IGNORE INTO dim_clients (id, source_ip, alias) VALUES (1, '127.0.0.1', '本机');
-        INSERT INTO meta_kv (key, value) VALUES ('schema_version', '3')
-        ON CONFLICT(key) DO UPDATE SET value = '3';
+        INSERT INTO meta_kv (key, value) VALUES ('schema_version', '4')
+        ON CONFLICT(key) DO UPDATE SET value = '4';
         ",
     )
-    .map_err(|e| e.to_string())
+    .map_err(|e| e.to_string())?;
+
+    let now_ts = chrono::Utc::now().timestamp().to_string();
+    conn.execute(
+        "INSERT OR IGNORE INTO meta_kv (key, value) VALUES ('routing_semantics_v2_ts', ?1)",
+        [now_ts],
+    )
+    .map_err(|e| e.to_string())?;
+
+    Ok(())
 }

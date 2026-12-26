@@ -11,6 +11,12 @@ use crate::db::query::{
     query_app_processes, query_domain_children, query_overview_snapshot, query_storage_stats,
     OverviewSnapshot, RankItem, StorageStats, TrafficFilter,
 };
+use crate::db::routing::{
+    audit_detail_from_ring, entity_profile_from_ring, query_audit_detail_with_plan,
+    query_entity_profile_with_plan, query_routing_audit_with_plan, routing_audit_from_ring,
+    AuditDetail, AuditDetailResponse, EntityProfileRequest, EntityProfileResponse,
+    RoutingAuditRequest, RoutingAuditResponse,
+};
 use crate::db::saved_views::{
     delete_saved_view as db_delete_saved_view, list_saved_views as db_list_saved_views,
     quick_search_entities as db_quick_search_entities,
@@ -306,6 +312,152 @@ pub async fn inspect_time_bucket(
             retention_minute_days,
             retention_hour_days,
         )
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn get_entity_profile(
+    state: State<'_, Arc<AppState>>,
+    request: EntityProfileRequest,
+) -> Result<EntityProfileResponse, String> {
+    let (retention_minute_days, retention_hour_days) = {
+        let cfg = state.settings.read();
+        (cfg.retention_minute_days, cfg.retention_hour_days)
+    };
+    let plan = resolve_time_plan(
+        &request.intent,
+        request.zoom,
+        &crate::db::time_range::CompareConfig::default(),
+        request.anchor_ts,
+        retention_minute_days,
+        retention_hour_days,
+    )?;
+
+    if plan.display_end_ts - plan.display_start_ts <= 300 {
+        let now_ts = chrono::Utc::now().timestamp();
+        let inclusive_end = (plan.display_end_ts - 1).max(plan.display_start_ts);
+        let rt = state.runtime.read();
+        if rt
+            .second_ring
+            .covers_range(plan.display_start_ts, inclusive_end, now_ts)
+        {
+            return Ok(entity_profile_from_ring(
+                &rt.second_ring,
+                &rt.app_icons,
+                &plan,
+                &request,
+            ));
+        }
+    }
+
+    let _ = state
+        .request_flush_for_query_end(plan.query_end_ts, FOREGROUND_FLUSH_TIMEOUT)
+        .await;
+
+    let live_coverage = state.live_coverage.read().clone();
+    let live_active_last_ts = state.live_coverage_last_frame_ts.load(Ordering::Acquire);
+    let db_path = state.db_path.clone();
+
+    tokio::task::spawn_blocking(move || {
+        let mut conn = open_reader_connection(&db_path)?;
+        query_entity_profile_with_plan(
+            &mut conn,
+            &plan,
+            &request,
+            &live_coverage,
+            live_active_last_ts,
+            retention_minute_days,
+            retention_hour_days,
+        )
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn get_routing_audit(
+    state: State<'_, Arc<AppState>>,
+    request: RoutingAuditRequest,
+) -> Result<RoutingAuditResponse, String> {
+    run_audit(
+        &state,
+        request,
+        routing_audit_from_ring,
+        query_routing_audit_with_plan,
+    )
+    .await
+}
+
+#[tauri::command]
+pub async fn get_routing_audit_detail(
+    state: State<'_, Arc<AppState>>,
+    request: RoutingAuditRequest,
+    detail: AuditDetail,
+) -> Result<AuditDetailResponse, String> {
+    let live_detail = detail.clone();
+    run_audit(
+        &state,
+        request,
+        move |ring, icons, plan, req| audit_detail_from_ring(ring, icons, plan, req, &live_detail),
+        move |conn, plan, req| query_audit_detail_with_plan(conn, plan, req, &detail),
+    )
+    .await
+}
+
+async fn run_audit<T: Send + 'static>(
+    state: &AppState,
+    request: RoutingAuditRequest,
+    live: impl FnOnce(
+            &crate::collector::second_ring::SecondRingBuffer,
+            &rustc_hash::FxHashMap<u32, String>,
+            &crate::db::time_range::ResolvedTimePlan,
+            &RoutingAuditRequest,
+        ) -> Result<T, String>
+        + Send,
+    history: impl FnOnce(
+            &mut rusqlite::Connection,
+            &crate::db::time_range::ResolvedTimePlan,
+            &RoutingAuditRequest,
+        ) -> Result<T, String>
+        + Send
+        + 'static,
+) -> Result<T, String> {
+    let (retention_minute_days, retention_hour_days) = {
+        let cfg = state.settings.read();
+        (cfg.retention_minute_days, cfg.retention_hour_days)
+    };
+    let plan = resolve_time_plan(
+        &request.intent,
+        request.zoom,
+        &crate::db::time_range::CompareConfig::default(),
+        request.anchor_ts,
+        retention_minute_days,
+        retention_hour_days,
+    )?;
+
+    if plan.display_end_ts - plan.display_start_ts <= 300 {
+        let now_ts = chrono::Utc::now().timestamp();
+        let inclusive_end = (plan.display_end_ts - 1).max(plan.display_start_ts);
+        let rt = state.runtime.read();
+        if rt
+            .second_ring
+            .covers_range(plan.display_start_ts, inclusive_end, now_ts)
+        {
+            return live(&rt.second_ring, &rt.app_icons, &plan, &request);
+        }
+    }
+
+    let _ = state
+        .request_flush_for_query_end(plan.query_end_ts, FOREGROUND_FLUSH_TIMEOUT)
+        .await;
+
+    let db_path = state.db_path.clone();
+
+    tokio::task::spawn_blocking(move || {
+        let mut conn = open_reader_connection(&db_path)?;
+        history(&mut conn, &plan, &request)
     })
     .await
     .map_err(|e| e.to_string())?

@@ -3,6 +3,7 @@ export PATH := $(HOME)/Library/pnpm/bin:$(HOME)/.cargo/bin:/opt/homebrew/bin:$(P
 
 PNPM  := $(shell command -v pnpm 2>/dev/null || echo "$(HOME)/Library/pnpm/bin/pnpm")
 CARGO := $(shell command -v cargo 2>/dev/null || echo "$(HOME)/.cargo/bin/cargo")
+NODE  := $(shell command -v node 2>/dev/null || echo "/opt/homebrew/bin/node")
 
 .PHONY: help dev dev-isolated dev-shared check lint test fmt build install-mac clean
 
@@ -19,13 +20,15 @@ dev-shared: ## Start dev mode using default production DB (ONLY run when Pico.ap
 
 check: ## Run all frontend & Rust quality gates (typecheck, build, fmt, clippy, test)
 	$(PNPM) build
+	$(NODE) --test tests/overview.test.mjs
 	$(CARGO) fmt --manifest-path src-tauri/Cargo.toml -- --check
 	$(CARGO) clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
 	$(CARGO) test --manifest-path src-tauri/Cargo.toml
 
 lint: check ## Alias for check
 
-test: ## Run Rust unit tests
+test: ## Run frontend Node and Rust unit tests
+	$(NODE) --test tests/overview.test.mjs
 	$(CARGO) test --manifest-path src-tauri/Cargo.toml
 
 fmt: ## Auto-format Rust source files

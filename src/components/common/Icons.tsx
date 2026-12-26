@@ -599,3 +599,21 @@ export function TagIcon(props: IconProps) {
     </svg>
   );
 }
+
+export function RouteIcon(props: IconProps) {
+  return (
+    <svg
+      viewBox="0 0 16 16"
+      class={props.class ?? "w-3.5 h-3.5 shrink-0"}
+      fill="none"
+      stroke="currentColor"
+      stroke-width="1.5"
+      stroke-linecap="round"
+      stroke-linejoin="round"
+    >
+      <circle cx="3.5" cy="4" r="1.7" />
+      <circle cx="12.5" cy="12" r="1.7" />
+      <path d="M5.2 4h3.5a2 2 0 0 1 0 4H7.3a2 2 0 0 0 0 4h3.5" />
+    </svg>
+  );
+}

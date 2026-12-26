@@ -1,11 +1,15 @@
 import { invoke } from "@tauri-apps/api/core";
 import type {
   AppSettings,
+  AuditDetail,
+  AuditDetailResponse,
   BucketInspectRequest,
   CloseSwitchConnectionsRequest,
   BucketInspectionDto,
   DiscoveredBackend,
   DomainMode,
+  EntityProfileRequest,
+  EntityProfileResponse,
   HistoryDimensionPageRequest,
   HistoryOverviewRequest,
   HistoryOverviewSnapshot,
@@ -17,6 +21,8 @@ import type {
   RankItem,
   RankedDimensionPage,
   ResolvedSavedViewChipsDto,
+  RoutingAuditRequest,
+  RoutingAuditResponse,
   SavedFilterChip,
   SavedViewDto,
   StorageStats,
@@ -224,6 +230,122 @@ export async function inspectTimeBucket(
     };
   }
   return invoke<BucketInspectionDto>("inspect_time_bucket", { request });
+}
+
+export async function getEntityProfile(
+  request: EntityProfileRequest
+): Promise<EntityProfileResponse> {
+  if (!isTauri()) {
+    const now = request.anchorTs ?? Math.floor(Date.now() / 1000);
+    return {
+      entityType: request.entityType,
+      appId: request.appId ?? null,
+      appKey: request.appKey ?? null,
+      displayName: request.appName ?? request.domain ?? request.appKey ?? "Unknown",
+      iconCache: null,
+      domain: request.domain ?? null,
+      isIp: false,
+      ipClass: null,
+      range: {
+        requestedStartTs: now - 3600,
+        requestedEndTs: now,
+        effectiveStartTs: now - 3600,
+        effectiveEndTs: now,
+        cutoffTs: now,
+        utcOffsetSec: -new Date().getTimezoneOffset() * 60,
+        timezoneLabel: "UTC",
+        isFixedHistory: false,
+        isClippedToNow: false,
+        isZoomed: Boolean(request.zoom),
+        dataTier: "minute",
+        bucketSec: 60,
+        coarsenedForBucketCap: false,
+      },
+      dataTier: "minute",
+      semanticsV2Ts: null,
+      crossesSemanticsCutoff: false,
+      totals: {
+        proxyUp: 0,
+        proxyDown: 0,
+        directUp: 0,
+        directDown: 0,
+        rejectUp: 0,
+        rejectDown: 0,
+        unknownUp: 0,
+        unknownDown: 0,
+        tcpBytes: 0,
+        udpBytes: 0,
+        totalBytes: 0,
+        totalConns: 0,
+      },
+      driftSlots: [],
+      driftLegend: [],
+      routes: [],
+      relatedEntities: [],
+      subItems: [],
+      subItemsArchived: false,
+    };
+  }
+  return invoke<EntityProfileResponse>("get_entity_profile", { request });
+}
+
+export async function getRoutingAudit(
+  request: RoutingAuditRequest
+): Promise<RoutingAuditResponse> {
+  if (!isTauri()) {
+    const now = request.anchorTs ?? Math.floor(Date.now() / 1000);
+    return {
+      auditTab: request.auditTab,
+      range: {
+        requestedStartTs: now - 3600,
+        requestedEndTs: now,
+        effectiveStartTs: now - 3600,
+        effectiveEndTs: now,
+        cutoffTs: now,
+        utcOffsetSec: -new Date().getTimezoneOffset() * 60,
+        timezoneLabel: "UTC",
+        isFixedHistory: false,
+        isClippedToNow: false,
+        isZoomed: Boolean(request.zoom),
+        dataTier: "minute",
+        bucketSec: 60,
+        coarsenedForBucketCap: false,
+      },
+      semanticsV2Ts: null,
+      crossesSemanticsCutoff: false,
+      scopeIgnoredForAudit: false,
+      totalCount: 0,
+      hasMore: false,
+      splitItems: [],
+      matchItems: [],
+      ipUnknown:
+        request.auditTab === "ip_and_unknown"
+          ? {
+              hiddenPrivateIpCount: 0,
+              hiddenPrivateIpBytes: 0,
+              ipGroups: [],
+              unknownApp: null,
+              unknownRouting: null,
+            }
+          : null,
+    };
+  }
+  return invoke<RoutingAuditResponse>("get_routing_audit", { request });
+}
+
+export async function getRoutingAuditDetail(
+  request: RoutingAuditRequest,
+  detail: AuditDetail
+): Promise<AuditDetailResponse> {
+  if (!isTauri()) {
+    return {
+      totalCount: 0,
+      members: [],
+      targets: [],
+      paths: [],
+    };
+  }
+  return invoke<AuditDetailResponse>("get_routing_audit_detail", { request, detail });
 }
 
 export async function closeConnections(ids?: string[]): Promise<number> {

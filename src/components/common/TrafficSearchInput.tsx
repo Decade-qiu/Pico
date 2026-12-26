@@ -14,6 +14,7 @@ export function TrafficSearchInput(props: {
     <input
       type={privacyMode() && editing() ? "password" : "text"}
       autocomplete="off"
+      aria-label={props.placeholder}
       value={hidden() ? "" : props.value}
       onFocus={(e) => {
         setEditing(true);

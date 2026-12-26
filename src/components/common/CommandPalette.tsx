@@ -1,7 +1,7 @@
 import { createEffect, createMemo, createSignal, For, onCleanup, Show } from "solid-js";
 import { t, type I18nKey } from "../../i18n";
 import { quickSearchEntities } from "../../ipc/commands";
-import type { QuickSearchItemDto } from "../../ipc/types";
+import type { QuickSearchItemDto, RollingPreset } from "../../ipc/types";
 import {
   activePage,
   closeCommandPalette,
@@ -34,6 +34,11 @@ import {
   togglePrivacyMode,
 } from "../../stores/privacyStore";
 import { proxiesSnapshot, setProxySearch } from "../../stores/proxiesStore";
+import {
+  auditContext, auditProtocol, clearAuditFilters, refreshAudit,
+  setAuditIntent, setAuditProtocol, setAuditSearch,
+} from "../../stores/auditStore";
+import { openEntityProfile } from "../../stores/profileStore";
 import { AppIcon } from "./AppIcon";
 import {
   ArrowRightIcon,
@@ -187,6 +192,24 @@ export function CommandPalette() {
     onCleanup(() => window.clearTimeout(timer));
   });
 
+  const inAudit = () => activePage() === "audit";
+  const currentProtocol = () => inAudit() ? auditProtocol() : protocolFilter();
+  function changePreset(preset: RollingPreset) {
+    if (inAudit()) setAuditIntent({ kind: "rolling", preset });
+    else {
+      setActivePage("overview");
+      selectPreset(preset);
+    }
+  }
+  function toggleProtocol(protocol: "tcp" | "udp") {
+    const next = currentProtocol() === protocol ? "all" : protocol;
+    if (inAudit()) setAuditProtocol(next);
+    else {
+      setActivePage("overview");
+      setProtocolFilter(next);
+    }
+  }
+
   const actionItems = createMemo<PaletteEntry[]>(() => {
     const needle = query().trim().toLowerCase();
     const all: PaletteEntry[] = [
@@ -197,6 +220,16 @@ export function CommandPalette() {
         shortcut: "⌘1",
         run: () => {
           setActivePage("overview");
+          closeCommandPalette();
+        },
+      },
+      {
+        key: "act:audit",
+        section: "action",
+        title: t("cmd.action.goAudit"),
+        shortcut: "⌘4",
+        run: () => {
+          setActivePage("audit");
           closeCommandPalette();
         },
       },
@@ -256,8 +289,7 @@ export function CommandPalette() {
         section: "action",
         title: `${t("cmd.action.switchRange")} · ${t("time.1h")}`,
         run: () => {
-          setActivePage("overview");
-          selectPreset("1h");
+          changePreset("1h");
           closeCommandPalette();
         },
       },
@@ -266,8 +298,7 @@ export function CommandPalette() {
         section: "action",
         title: `${t("cmd.action.switchRange")} · ${t("time.24h")}`,
         run: () => {
-          setActivePage("overview");
-          selectPreset("24h");
+          changePreset("24h");
           closeCommandPalette();
         },
       },
@@ -276,8 +307,7 @@ export function CommandPalette() {
         section: "action",
         title: `${t("cmd.action.switchRange")} · ${t("time.7d")}`,
         run: () => {
-          setActivePage("overview");
-          selectPreset("7d");
+          changePreset("7d");
           closeCommandPalette();
         },
       },
@@ -286,8 +316,7 @@ export function CommandPalette() {
         section: "action",
         title: `${t("cmd.action.switchRange")} · ${t("time.30d")}`,
         run: () => {
-          setActivePage("overview");
-          selectPreset("30d");
+          changePreset("30d");
           closeCommandPalette();
         },
       },
@@ -295,10 +324,9 @@ export function CommandPalette() {
         key: "act:proto-tcp",
         section: "action",
         title: t("cmd.action.filterTcp"),
-        badge: protocolFilter() === "tcp" ? "✓" : undefined,
+        badge: currentProtocol() === "tcp" ? "✓" : undefined,
         run: () => {
-          setActivePage("overview");
-          setProtocolFilter(protocolFilter() === "tcp" ? "all" : "tcp");
+          toggleProtocol("tcp");
           closeCommandPalette();
         },
       },
@@ -306,10 +334,9 @@ export function CommandPalette() {
         key: "act:proto-udp",
         section: "action",
         title: t("cmd.action.filterUdp"),
-        badge: protocolFilter() === "udp" ? "✓" : undefined,
+        badge: currentProtocol() === "udp" ? "✓" : undefined,
         run: () => {
-          setActivePage("overview");
-          setProtocolFilter(protocolFilter() === "udp" ? "all" : "udp");
+          toggleProtocol("udp");
           closeCommandPalette();
         },
       },
@@ -332,7 +359,8 @@ export function CommandPalette() {
         section: "action",
         title: t("cmd.action.clearFilters"),
         run: () => {
-          clearAllChips();
+          if (inAudit()) clearAuditFilters();
+          else clearAllChips();
           closeCommandPalette();
         },
       },
@@ -341,7 +369,8 @@ export function CommandPalette() {
         section: "action",
         title: t("filter.refresh"),
         run: () => {
-          if (activePage() === "overview") manualRefresh();
+          if (inAudit()) refreshAudit();
+          else if (activePage() === "overview") manualRefresh();
           closeCommandPalette();
         },
       },
@@ -366,7 +395,7 @@ export function CommandPalette() {
   });
 
   const entityItems = createMemo<PaletteEntry[]>(() =>
-    entities().map((item) => ({
+    entities().filter((item) => !inAudit() || (item.kind !== "process" && item.kind !== "rule")).map((item) => ({
       key: `ent:${item.kind}:${item.stableKey}`,
       section: "entity",
       title: entityDisplayTitle(item),
@@ -381,6 +410,11 @@ export function CommandPalette() {
       badge: entityKindLabel(item.kind),
       entity: item,
       run: () => {
+        if (inAudit()) {
+          setAuditSearch(item.name);
+          closeCommandPalette();
+          return;
+        }
         const chip = entityToFilterChip(item);
         setActivePage("overview");
         toggleChip({ ...chip, mode: "include" });
@@ -603,7 +637,7 @@ export function CommandPalette() {
                           <Show when={entry.entity}>
                             {(ent) => (
                               <div class="hidden sm:flex items-center gap-1 opacity-0 group-hover:opacity-100 transition-opacity">
-                                <Show when={canExclude()}>
+                                <Show when={!inAudit() && canExclude()}>
                                   <button
                                     type="button"
                                     title={t("ctx.exclude")}
@@ -640,6 +674,40 @@ export function CommandPalette() {
                                     }}
                                   >
                                     {t("nav.proxies")}
+                                  </button>
+                                </Show>
+                                <Show when={ent().kind === "app" || ent().kind === "domain"}>
+                                  <button
+                                    type="button"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      const item = ent();
+                                      if (item.kind === "app") {
+                                        openEntityProfile({
+                                          entityType: "app",
+                                          appId: item.id ?? null,
+                                          appKey: item.stableKey,
+                                          appName: item.name,
+                                          label: item.name,
+                                          auditContext: inAudit() ? auditContext() : undefined,
+                                        });
+                                      } else {
+                                        openEntityProfile({
+                                          entityType: "domain",
+                                          domain: item.name,
+                                          label: item.name,
+                                          auditContext: inAudit() ? auditContext() : undefined,
+                                        });
+                                      }
+                                      closeCommandPalette();
+                                    }}
+                                    class="px-1.5 py-0.5 rounded text-[10px] font-medium cursor-pointer"
+                                    style={{
+                                      background: "var(--accent-soft)",
+                                      color: "var(--accent)",
+                                    }}
+                                  >
+                                    {t("cmd.openProfile")}
                                   </button>
                                 </Show>
                                 <button

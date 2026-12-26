@@ -16,6 +16,14 @@ export function formatBytes(bytes: number): string {
   return `${val.toFixed(precision)} ${UNITS[idx]}`;
 }
 
+export function formatTrafficShare(part: number, total: number): string {
+  if (total <= 0) return "0%";
+  const pct = (part / total) * 100;
+  if (pct > 0 && pct < 0.1) return "<0.1%";
+  if (pct < 100 && pct > 99.9) return ">99.9%";
+  return `${Number(pct.toFixed(1))}%`;
+}
+
 export function formatSignedBytes(deltaBytes: number): string {
   if (!Number.isFinite(deltaBytes) || deltaBytes === 0) return "0 B";
   const abs = Math.abs(deltaBytes);

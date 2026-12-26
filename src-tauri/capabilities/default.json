@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Pico main window with live traffic charts, analytics drill-downs and switch connection checks",
+  "description": "Pico main window with live traffic charts, analytics drill-downs, paged routing audit details and switch connection checks",
   "windows": ["main"],
   "permissions": [
     "core:default",

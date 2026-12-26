@@ -17,7 +17,10 @@ import {
   formatRate,
 } from "../../utils/format";
 import { AppIcon } from "../common/AppIcon";
-import { CloseIcon, CopyIcon } from "../common/Icons";
+import { CopyRuleMenu } from "../common/CopyRuleMenu";
+import { CloseIcon, CopyIcon, RouteIcon } from "../common/Icons";
+import { openEntityProfile } from "../../stores/profileStore";
+import { isIpLiteral } from "../../utils/clashRule";
 
 interface VirtualConnTableProps {
   items: LiveConnItem[];
@@ -279,6 +282,52 @@ export function VirtualConnTable(props: VirtualConnTableProps) {
             </div>
 
             <div class="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={() =>
+                  openEntityProfile({
+                    entityType: "app",
+                    appName: conn().appName,
+                    label: conn().appName,
+                  })
+                }
+                class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10.5px] font-medium border cursor-pointer transition-colors"
+                style={{
+                  background: "var(--surface-control)",
+                  "border-color": "var(--separator)",
+                  color: "var(--label-secondary)",
+                }}
+              >
+                <RouteIcon class="w-3 h-3 opacity-80" />
+                <span>{t("conn.detail.appProfile")}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  openEntityProfile({
+                    entityType: "domain",
+                    domain: conn().target,
+                    label: conn().target,
+                  })
+                }
+                class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10.5px] font-medium border cursor-pointer transition-colors"
+                style={{
+                  background: "var(--surface-control)",
+                  "border-color": "var(--separator)",
+                  color: "var(--label-secondary)",
+                }}
+              >
+                <span>{t("conn.detail.domainProfile")}</span>
+              </button>
+              <CopyRuleMenu
+                compact
+                spec={
+                  isIpLiteral(conn().target)
+                    ? { kind: "ip_single", value: conn().target }
+                    : { kind: "domain", value: conn().target }
+                }
+                extraTargets={[conn().chain.split(" > ")[0]]}
+              />
               <button
                 type="button"
                 onClick={() => void navigator.clipboard?.writeText(maskDomain(conn().target))}

@@ -799,6 +799,7 @@ fn query_dimension_agg_all(
                         match min_ptype {
                             0 => Some("DIRECT".to_string()),
                             2 => Some("REJECT".to_string()),
+                            3 => Some("UNKNOWN".to_string()),
                             _ => None,
                         }
                     } else {
@@ -1123,61 +1124,52 @@ fn build_ranked_dimension_page(
         });
     }
 
-    // Sort BEFORE truncation
-    match sort {
-        "down" => {
-            all_items.sort_unstable_by(|a, b| {
-                b.down_bytes
-                    .cmp(&a.down_bytes)
-                    .then_with(|| b.total_bytes.cmp(&a.total_bytes))
-                    .then_with(|| a.name.cmp(&b.name))
-            });
+    // Only the requested page needs to be ordered. Keep the rest for exact tail totals.
+    let order = |a: &DeltaRankItem, b: &DeltaRankItem| {
+        match sort {
+            "down" => b
+                .down_bytes
+                .cmp(&a.down_bytes)
+                .then_with(|| b.total_bytes.cmp(&a.total_bytes)),
+            "up" => b
+                .up_bytes
+                .cmp(&a.up_bytes)
+                .then_with(|| b.total_bytes.cmp(&a.total_bytes)),
+            "delta_desc" if compare_enabled && comparable => b
+                .delta_bytes
+                .unwrap_or(i64::MIN)
+                .cmp(&a.delta_bytes.unwrap_or(i64::MIN))
+                .then_with(|| b.total_bytes.cmp(&a.total_bytes)),
+            "delta_asc" if compare_enabled && comparable => a
+                .delta_bytes
+                .unwrap_or(i64::MAX)
+                .cmp(&b.delta_bytes.unwrap_or(i64::MAX))
+                .then_with(|| {
+                    b.compare_total_bytes
+                        .unwrap_or(0)
+                        .cmp(&a.compare_total_bytes.unwrap_or(0))
+                }),
+            _ => b
+                .total_bytes
+                .cmp(&a.total_bytes)
+                .then_with(|| b.delta_bytes.unwrap_or(0).cmp(&a.delta_bytes.unwrap_or(0))),
         }
-        "up" => {
-            all_items.sort_unstable_by(|a, b| {
-                b.up_bytes
-                    .cmp(&a.up_bytes)
-                    .then_with(|| b.total_bytes.cmp(&a.total_bytes))
-                    .then_with(|| a.name.cmp(&b.name))
-            });
-        }
-        "delta_desc" if compare_enabled && comparable => {
-            all_items.sort_unstable_by(|a, b| {
-                b.delta_bytes
-                    .unwrap_or(i64::MIN)
-                    .cmp(&a.delta_bytes.unwrap_or(i64::MIN))
-                    .then_with(|| b.total_bytes.cmp(&a.total_bytes))
-                    .then_with(|| a.name.cmp(&b.name))
-            });
-        }
-        "delta_asc" if compare_enabled && comparable => {
-            all_items.sort_unstable_by(|a, b| {
-                a.delta_bytes
-                    .unwrap_or(i64::MAX)
-                    .cmp(&b.delta_bytes.unwrap_or(i64::MAX))
-                    .then_with(|| {
-                        b.compare_total_bytes
-                            .unwrap_or(0)
-                            .cmp(&a.compare_total_bytes.unwrap_or(0))
-                    })
-                    .then_with(|| a.name.cmp(&b.name))
-            });
-        }
-        _ => {
-            all_items.sort_unstable_by(|a, b| {
-                b.total_bytes
-                    .cmp(&a.total_bytes)
-                    .then_with(|| b.delta_bytes.unwrap_or(0).cmp(&a.delta_bytes.unwrap_or(0)))
-                    .then_with(|| a.name.cmp(&b.name))
-            });
-        }
-    }
+        .then_with(|| a.name.cmp(&b.name))
+        .then_with(|| a.stable_key.cmp(&b.stable_key))
+    };
 
     let total_count = all_items.len() as u64;
     let clamped_limit = limit.clamp(1, MAX_HISTORY_PAGE_SIZE);
     let start_idx = (offset as usize).min(all_items.len());
     let end_idx = (start_idx + clamped_limit as usize).min(all_items.len());
     let has_more = end_idx < all_items.len();
+    if has_more {
+        all_items.select_nth_unstable_by(end_idx, order);
+    }
+    if start_idx > 0 && start_idx < end_idx {
+        all_items[..end_idx].select_nth_unstable_by(start_idx, order);
+    }
+    all_items[start_idx..end_idx].sort_unstable_by(order);
 
     // Compute "Other" over all remaining tail items beyond `end_idx` so:
     // sum(items[0..end_idx].delta) + other.delta == exact total dimension delta!
@@ -1219,7 +1211,11 @@ fn build_ranked_dimension_page(
         None
     };
 
-    let items = all_items[start_idx..end_idx].to_vec();
+    let items = all_items
+        .into_iter()
+        .skip(start_idx)
+        .take(end_idx - start_idx)
+        .collect();
 
     RankedDimensionPage {
         items,
@@ -1548,6 +1544,7 @@ pub fn query_history_overview_with_plan(
                             quality: "unknown".to_string(),
                             segments: Vec::new(),
                             segments_truncated: false,
+                            gap_details: None,
                         },
                         comparable_current: PeriodTotalsDto::default(),
                         compare_totals: PeriodTotalsDto::default(),
@@ -1616,6 +1613,7 @@ pub fn query_history_overview_with_plan(
                     quality: "unknown".to_string(),
                     segments: Vec::new(),
                     segments_truncated: false,
+                    gap_details: None,
                 },
                 comparable_current: PeriodTotalsDto::default(),
                 compare_totals: PeriodTotalsDto::default(),
@@ -2076,7 +2074,13 @@ pub fn history_dimension_page_from_ring(
         DimensionKind::Proxy => filter.sorts.proxy = Some(req.sort.clone()),
         DimensionKind::Rule => filter.sorts.rule = Some(req.sort.clone()),
     }
-    let snap = ring.query_overview(&filter, &req.domain_mode, &req.proxy_mode, app_icons);
+    let snap = ring.query_ranked_overview(
+        &filter,
+        &req.domain_mode,
+        &req.proxy_mode,
+        app_icons,
+        usize::MAX,
+    );
     let active_total_bytes = match filter.effective_scope() {
         TrafficScope::Proxy => snap.proxy_up + snap.proxy_down,
         TrafficScope::Direct => snap.direct_up + snap.direct_down,
@@ -2114,7 +2118,13 @@ pub fn history_overview_from_ring(
     filter.sorts.domain.clone_from(&req.domain_sort);
     filter.sorts.proxy.clone_from(&req.proxy_sort);
     filter.sorts.rule.clone_from(&req.rule_sort);
-    let snap = ring.query_overview(&filter, &req.domain_mode, &req.proxy_mode, app_icons);
+    let snap = ring.query_ranked_overview(
+        &filter,
+        &req.domain_mode,
+        &req.proxy_mode,
+        app_icons,
+        usize::MAX,
+    );
     let step = snap.bucket_sec.max(1);
     let n = snap.series.0.len();
     let bucket_ends: Vec<i64> = snap.series.0.iter().map(|&ts| ts + step).collect();
@@ -2176,6 +2186,7 @@ pub fn history_overview_from_ring(
             quality: "complete".to_string(),
             segments: Vec::new(),
             segments_truncated: false,
+            gap_details: None,
         },
         compare: None,
         apps: wrap_page(snap.top_apps),
@@ -2402,6 +2413,60 @@ mod tests {
     use crate::db::migrations::run_migrations;
     use crate::db::time_range::{resolve_time_plan_with_tz, FixedTz};
     use rusqlite::params;
+
+    #[test]
+    fn rank_pages_sort_before_limiting_and_preserve_the_tail_total() {
+        let rows = (1..=123)
+            .map(|id| {
+                let key = format!("app-{id:03}");
+                (
+                    key.clone(),
+                    DimAggRow {
+                        id,
+                        stable_key: key.clone(),
+                        key,
+                        name: "Browser".into(),
+                        sub_label: None,
+                        target_group: None,
+                        icon_cache: None,
+                        up_bytes: u64::from(id),
+                        down_bytes: 124 - u64::from(id),
+                        conn_count: 1,
+                        child_count: 0,
+                    },
+                )
+            })
+            .collect();
+        for sort in ["total", "up", "down"] {
+            let mut ids = Vec::new();
+            for offset in [0, 50, 100] {
+                let page = build_ranked_dimension_page(
+                    &rows,
+                    None,
+                    None,
+                    123 * 124,
+                    false,
+                    false,
+                    true,
+                    None,
+                    sort,
+                    None,
+                    offset,
+                    50,
+                );
+                assert_eq!(page.total_count, 123);
+                assert_eq!(page.items.len(), if offset == 100 { 23 } else { 50 });
+                ids.extend(page.items.iter().map(|row| row.id));
+                let remaining = page.other.map_or(0, |other| other.total_bytes);
+                assert_eq!(ids.len() as u64 * 124 + remaining, 123 * 124);
+            }
+            let mut expected = (1..=123).collect::<Vec<u32>>();
+            if sort == "up" {
+                expected.reverse();
+            }
+            assert_eq!(ids, expected);
+        }
+    }
 
     #[test]
     fn limited_coverage_retains_numeric_deltas_and_quality_flags() {
@@ -3328,9 +3393,11 @@ mod tests {
                 domain_id: id,
                 domain: dom.to_string(),
                 root_domain: dom.to_string(),
+                is_ip: false,
                 proxy_id: 1,
                 exit_node: "HK".to_string(),
                 entry_group: "Proxy".to_string(),
+                chain_full: "Proxy > HK".to_string(),
                 proxy_type: 1,
                 rule_id: 1,
                 rule_full: "MATCH".to_string(),

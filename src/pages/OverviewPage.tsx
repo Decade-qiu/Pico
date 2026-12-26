@@ -10,7 +10,7 @@ import {
   Show,
   untrack,
 } from "solid-js";
-import { Portal } from "solid-js/web";
+import { createStore, reconcile } from "solid-js/store";
 import { TimeSeriesChart } from "../components/charts/TimeSeriesChart";
 import { AppIcon } from "../components/common/AppIcon";
 import {
@@ -25,9 +25,11 @@ import {
   FilterIcon,
   PlusIcon,
   RefreshIcon,
+  RouteIcon,
   SearchIcon,
   WarningIcon,
 } from "../components/common/Icons";
+import { scopeLabel, TrafficFilterPopover } from "../components/common/TrafficFilterPopover";
 import { TimeRangePicker } from "../components/common/TimeRangePicker";
 import { UnifiedToolbar } from "../components/layout/UnifiedToolbar";
 import { BucketInspectionBar } from "../components/overview/BucketInspectionBar";
@@ -50,13 +52,11 @@ import type {
   HistoryOverviewSnapshot,
   MetricDeltaDto,
   OverviewSnapshot,
-  ProtocolFilter,
   ProxyShareDeltaDto,
   RankItem,
   RankSortMode,
   RankedDimensionPage,
   TrafficFilter,
-  TrafficScope,
 } from "../ipc/types";
 import {
   activePage,
@@ -119,7 +119,14 @@ import {
   maskProxyNode,
   maskRule,
   maskTargetGroups,
+  privacyMode,
 } from "../stores/privacyStore";
+import {
+  openAuditView,
+  openEntityProfile,
+  ruleFormat,
+} from "../stores/profileStore";
+import { buildClashRuleLines, isIpLiteral } from "../utils/clashRule";
 import { formatCoveragePercent } from "../utils/coverage";
 import {
   formatBytes,
@@ -160,13 +167,49 @@ interface ContextMenuState {
   liveSearch: string;
 }
 
+const RANK_LIMIT = 100;
+
+// IPC returns fresh objects on every tick. Preserve row identity for Solid's keyed
+// lists without mutating the immutable snapshots used by export and comparison.
+function createRankRows(source: () => DeltaRankItem[]) {
+  const [rows, setRows] = createStore<DeltaRankItem[]>([]);
+  createEffect(() => {
+    setRows(reconcile(source().map((row) => ({ ...row })), { key: "stableKey" }));
+  });
+  return rows;
+}
+
+function rankCount(items: RankItem[] | undefined, total: number) {
+  if (!isLiveRingMode()) return total > RANK_LIMIT ? `${RANK_LIMIT} / ${total}` : total;
+  const count = items?.length ?? 0;
+  return count > RANK_LIMIT ? `${RANK_LIMIT}+` : count;
+}
+
+function RemainingTraffic(props: { page: DimensionListState }) {
+  return (
+    <Show when={!isLiveRingMode() && props.page.other}>
+      {(other) => (
+        <div class="flex items-center gap-2 px-3.5 py-2.5 text-[11px] tabular-nums bg-[var(--surface-subtle)]">
+          <span class="text-[var(--label-secondary)]">
+            {t("rank.otherItems").replace("{n}", String(other().itemCount))}
+          </span>
+          <span class="font-semibold">{formatBytes(other().totalBytes)}</span>
+          <Show when={other().deltaBytes != null}>
+            <span style={{ color: other().deltaBytes! > 0 ? "var(--status-warn)" : other().deltaBytes! < 0 ? "var(--status-ok)" : "var(--label-tertiary)" }}>
+              {formatSignedCompactBytes(other().deltaBytes!)}
+            </span>
+          </Show>
+        </div>
+      )}
+    </Show>
+  );
+}
+
 interface DimensionListState {
   sort: RankSortMode;
   items: DeltaRankItem[];
   totalCount: number;
-  hasMore: boolean;
   other?: RankedDimensionPage["other"];
-  loading: boolean;
 }
 
 function emptyDimState(sort: RankSortMode = "total"): DimensionListState {
@@ -174,9 +217,7 @@ function emptyDimState(sort: RankSortMode = "total"): DimensionListState {
     sort,
     items: [],
     totalCount: 0,
-    hasMore: false,
     other: undefined,
-    loading: false,
   };
 }
 
@@ -185,14 +226,12 @@ function pageToDimState(page: RankedDimensionPage, sort: RankSortMode): Dimensio
     sort,
     items: page.items,
     totalCount: page.totalCount,
-    hasMore: page.hasMore,
     other: page.other,
-    loading: false,
   };
 }
 
 function liveItemsToDelta(items: RankItem[]): DeltaRankItem[] {
-  return items.map((item) => ({
+  return items.slice(0, RANK_LIMIT).map((item) => ({
     ...item,
     stableKey: item.key,
     deltaStatus: "off",
@@ -465,30 +504,14 @@ function SortToggle(props: {
 export function OverviewPage() {
   let rootRef: HTMLDivElement | undefined;
   let mainScrollRef: HTMLDivElement | undefined;
-  let filterTriggerRef: HTMLDivElement | undefined;
-  let filterPopoverRef: HTMLDivElement | undefined;
-
   const [contentWidth, setContentWidth] = createSignal(900);
   const [isAutoTicking, setIsAutoTicking] = createSignal(false);
   const [timePopoverOpen, setTimePopoverOpen] = createSignal(false);
   const [filterPopoverOpen, setFilterPopoverOpen] = createSignal(false);
-  const [filterPopoverPos, setFilterPopoverPos] = createSignal({ top: 58, left: 0 });
-
-  const updateFilterPopoverPos = () => {
-    const rect = filterTriggerRef?.getBoundingClientRect();
-    if (!rect) return;
-    const width = 252;
-    const margin = 12;
-    const left = Math.max(
-      margin,
-      Math.min(rect.right - width, window.innerWidth - width - margin)
-    );
-    setFilterPopoverPos({ top: rect.bottom + 6, left });
-  };
   const [coverageOpen, setCoverageOpen] = createSignal(false);
   const [moreChipsOpen, setMoreChipsOpen] = createSignal(false);
 
-  // Per-dimension sort & paginated lists (history mode)
+  // Per-dimension sort and bounded rankings (history mode)
   const [appSort, setAppSort] = createSignal<RankSortMode>("total");
   const [domainSort, setDomainSort] = createSignal<RankSortMode>("total");
   const [proxySort, setProxySort] = createSignal<RankSortMode>("total");
@@ -538,18 +561,7 @@ export function OverviewPage() {
       setCtxMenu(null);
       setMoreChipsOpen(false);
     };
-    const onDocMouseDown = (e: MouseEvent) => {
-      const target = e.target as Node;
-      if (
-        filterPopoverOpen() &&
-        !filterTriggerRef?.contains(target) &&
-        !filterPopoverRef?.contains(target)
-      ) {
-        setFilterPopoverOpen(false);
-      }
-    };
     window.addEventListener("click", closeMenu);
-    window.addEventListener("mousedown", onDocMouseDown);
     window.addEventListener("scroll", closeMenu, true);
 
     const ro = new ResizeObserver((entries) => {
@@ -602,19 +614,10 @@ export function OverviewPage() {
 
     onCleanup(() => {
       window.removeEventListener("click", closeMenu);
-      window.removeEventListener("mousedown", onDocMouseDown);
       window.removeEventListener("scroll", closeMenu, true);
       window.removeEventListener("keydown", onKeyDown);
       ro.disconnect();
     });
-  });
-
-  createEffect(() => {
-    if (!filterPopoverOpen()) return;
-    updateFilterPopoverPos();
-    const onResize = () => updateFilterPopoverPos();
-    window.addEventListener("resize", onResize);
-    onCleanup(() => window.removeEventListener("resize", onResize));
   });
 
   // Reset locked point & coverage popover when changing range
@@ -710,7 +713,7 @@ export function OverviewPage() {
       filter,
       domainMode: "root",
       proxyMode: pMode,
-      pageSize: 100,
+      pageSize: RANK_LIMIT,
       appSort: aSort,
       domainSort: dSort,
       proxySort: prSort,
@@ -725,7 +728,6 @@ export function OverviewPage() {
           return;
         }
         pendingRefreshOnShow = false;
-        const wasAutoTick = untrack(isAutoTicking);
         setHistorySnap(snap);
 
         const syncDim = (
@@ -738,13 +740,7 @@ export function OverviewPage() {
           // Even if the sort changed mid-flight, never keep rows from the previous filter.
           setDim(pageToDimState(page, sentSort));
           if (curSort !== sentSort) {
-            fetchDimensionPage(dim, {
-              sort: curSort,
-              offset: 0,
-              append: false,
-              anchorTs: snap.range.cutoffTs,
-              silent: wasAutoTick,
-            });
+            fetchSortedDimension(dim, curSort, snap.range.cutoffTs);
           }
         };
 
@@ -765,18 +761,8 @@ export function OverviewPage() {
       });
   });
 
-  // Fetch single dimension page (for Load More pagination or sort change)
-  const fetchDimensionPage = (
-    dim: DimensionKind,
-    opts: {
-      sort: RankSortMode;
-      offset: number;
-      append?: boolean;
-      anchorTs?: number | null;
-      silent?: boolean;
-    }
-  ) => {
-    if (isLiveRingMode() || (opts.append && loading())) return;
+  // Re-sort one dimension against the same cutoff as the current totals.
+  const fetchSortedDimension = (dim: DimensionKind, sort: RankSortMode, anchorTs?: number) => {
     const snap = historySnap();
     const parentSeq = mainReqSeq;
     const seq = ++dimReqSeq[dim];
@@ -791,41 +777,25 @@ export function OverviewPage() {
         ? setProxyDim
         : setRuleDim;
 
-    if (!opts.silent) {
-      setDim((prev) => ({ ...prev, loading: true }));
-    }
-
     void getHistoryDimensionPage({
       intent: rangeIntent(),
       zoom: zoomRange(),
       compare: compareConfig(),
-      anchorTs: opts.anchorTs ?? snap?.range.cutoffTs ?? frozenAnchorTs(),
+      anchorTs: anchorTs ?? snap?.range.cutoffTs ?? frozenAnchorTs(),
       filter: activeDimensionFilter(),
       dimension: dim,
       domainMode: "root",
       proxyMode: proxyMode(),
-      sort: opts.sort,
-      offset: opts.offset,
-      limit: 100,
+      sort,
+      offset: 0,
+      limit: RANK_LIMIT,
     })
       .then((page) => {
-        if (!isCurrent()) return;
-        if (!windowVisible() || activePage() !== "overview") {
-          setDim((prev) => ({ ...prev, loading: false }));
-          return;
-        }
-        setDim((prev) => ({
-          sort: opts.sort,
-          items: opts.append ? [...prev.items, ...page.items] : page.items,
-          totalCount: page.totalCount,
-          hasMore: page.hasMore,
-          other: page.other,
-          loading: false,
-        }));
+        if (!isCurrent() || !windowVisible() || activePage() !== "overview") return;
+        setDim(pageToDimState(page, sort));
       })
       .catch((err) => {
         if (!isCurrent()) return;
-        setDim((prev) => ({ ...prev, loading: false }));
         setQueryError(formatQueryError(String(err)));
       });
   };
@@ -837,7 +807,7 @@ export function OverviewPage() {
     else setRuleSort(next);
 
     if (isLiveRingMode() || loading()) return;
-    fetchDimensionPage(dim, { sort: next, offset: 0, append: false });
+    fetchSortedDimension(dim, next);
   };
 
   // Resolved TrafficFilter for child drill-downs (uses exact active snapshot bounds, never re-clocks!)
@@ -1214,6 +1184,11 @@ export function OverviewPage() {
       : ruleDim().items
   );
 
+  const appRows = createRankRows(visibleApps);
+  const domainRows = createRankRows(visibleDomains);
+  const proxyRows = createRankRows(visibleProxies);
+  const ruleRows = createRankRows(visibleRules);
+
   const sortedAppProcesses = createMemo(() =>
     appProcesses.latest ?? []
   );
@@ -1275,30 +1250,6 @@ export function OverviewPage() {
     !livePaused() &&
     latestTick().connected &&
     (appSettings().overviewRefreshSec > 0 || (isLiveRingMode() && rollingPreset() === "1m"));
-
-  const scopeBadgeText = () => {
-    const s = trafficScope();
-    if (s === "proxy") return t("scope.proxy");
-    if (s === "direct") return t("scope.direct");
-    if (s === "proxy_and_direct") return t("scope.proxyAndDirect");
-    return t("scope.all");
-  };
-
-  const hasCustomFilter = createMemo(
-    () => trafficScope() !== "proxy" || protocolFilter() !== "all"
-  );
-
-  const filterSummaryLabel = createMemo(() => {
-    if (!hasCustomFilter()) return t("filter.activeFilters");
-    const parts: string[] = [];
-    if (trafficScope() !== "proxy" || protocolFilter() !== "all") {
-      parts.push(scopeBadgeText());
-    }
-    if (protocolFilter() !== "all") {
-      parts.push(protocolFilter().toUpperCase());
-    }
-    return parts.join(" · ");
-  });
 
   // Show unified second strip only when non-rolling range, zoom, compare, filters, billing origin, or coverage notice exist
   const hasCoverageNotice = createMemo(() => {
@@ -1521,166 +1472,16 @@ export function OverviewPage() {
               </button>
             </Show>
 
-            {/* 3. Unified Traffic Scope & Protocol Filter Popover */}
-            <div ref={filterTriggerRef} class="relative inline-flex items-center">
-              <Show
-                when={!compactControls()}
-                fallback={
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const next = !filterPopoverOpen();
-                      if (next) updateFilterPopoverPos();
-                      setFilterPopoverOpen(next);
-                      if (next) setTimePopoverOpen(false);
-                    }}
-                    title={`${t("filter.popoverTitle")}: ${scopeBadgeText()} · ${
-                      protocolFilter() === "all"
-                        ? t("protocol.allShort")
-                        : protocolFilter().toUpperCase()
-                    }`}
-                    data-active={hasCustomFilter() || filterPopoverOpen()}
-                    class="macos-icon-btn relative"
-                  >
-                    <FilterIcon class="w-3.5 h-3.5" />
-                    <Show when={hasCustomFilter()}>
-                      <span
-                        class="absolute top-1 right-1 w-1.5 h-1.5 rounded-full"
-                        style={{ background: "var(--accent)" }}
-                      />
-                    </Show>
-                  </button>
-                }
-              >
-                <button
-                  type="button"
-                  onClick={() => {
-                    const next = !filterPopoverOpen();
-                    if (next) updateFilterPopoverPos();
-                    setFilterPopoverOpen(next);
-                    if (next) setTimePopoverOpen(false);
-                  }}
-                  title={t("filter.popoverTitle")}
-                  class="inline-flex items-center gap-1.5 px-2.5 py-[4px] rounded-[8px] border text-[11.5px] font-medium cursor-pointer transition-colors whitespace-nowrap"
-                  style={{
-                    background:
-                      hasCustomFilter() || filterPopoverOpen()
-                        ? "var(--accent-soft)"
-                        : "var(--surface-control)",
-                    "border-color":
-                      hasCustomFilter() || filterPopoverOpen()
-                        ? "var(--accent-border)"
-                        : "var(--separator)",
-                    color:
-                      hasCustomFilter() || filterPopoverOpen()
-                        ? "var(--accent)"
-                        : "var(--label-secondary)",
-                  }}
-                >
-                  <FilterIcon class="w-3.5 h-3.5 opacity-85" />
-                  <span>{filterSummaryLabel()}</span>
-                  <ChevronDownIcon
-                    class={`w-3 h-3 opacity-75 transition-transform duration-150 ${
-                      filterPopoverOpen() ? "rotate-180" : ""
-                    }`}
-                  />
-                </button>
-              </Show>
-
-              <Show when={filterPopoverOpen()}>
-                <Portal>
-                  <div
-                    ref={filterPopoverRef}
-                    class="macos-context-menu !w-[252px] !p-3 space-y-3 text-xs"
-                    style={{
-                      position: "fixed",
-                      top: `${filterPopoverPos().top}px`,
-                      left: `${filterPopoverPos().left}px`,
-                      "z-index": 40,
-                    }}
-                    onClick={(e) => e.stopPropagation()}
-                  >
-                    {/* Scope Selector */}
-                    <div class="space-y-1.5">
-                      <div class="flex items-center justify-between gap-2">
-                        <span
-                          class="text-[10.5px] font-medium"
-                          style={{ color: "var(--label-secondary)" }}
-                        >
-                          {t("filter.scopeLabel")}
-                        </span>
-                        <Show when={hasCustomFilter()}>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setTrafficScope("proxy");
-                              setProtocolFilter("all");
-                            }}
-                            class="text-[10.5px] font-medium cursor-pointer hover:underline"
-                            style={{ color: "var(--accent)" }}
-                          >
-                            {t("filter.resetDefault")}
-                          </button>
-                        </Show>
-                      </div>
-                      <div class="macos-segmented w-full grid grid-cols-3">
-                        <For
-                          each={[
-                            { id: "all" as TrafficScope, key: "scope.all" as I18nKey },
-                            { id: "proxy" as TrafficScope, key: "scope.proxy" as I18nKey },
-                            { id: "direct" as TrafficScope, key: "scope.direct" as I18nKey },
-                          ]}
-                        >
-                          {(opt) => (
-                            <button
-                              type="button"
-                              data-active={
-                                trafficScope() === opt.id ||
-                                (opt.id === "all" && trafficScope() === "proxy_and_direct")
-                              }
-                              onClick={() => setTrafficScope(opt.id)}
-                              class="macos-segmented-btn text-center"
-                            >
-                              {t(opt.key)}
-                            </button>
-                          )}
-                        </For>
-                      </div>
-                    </div>
-
-                    {/* Protocol Selector */}
-                    <div class="space-y-1.5">
-                      <div
-                        class="text-[10.5px] font-medium"
-                        style={{ color: "var(--label-secondary)" }}
-                      >
-                        {t("filter.protocolLabel")}
-                      </div>
-                      <div class="macos-segmented w-full grid grid-cols-3">
-                        <For
-                          each={[
-                            { id: "all" as ProtocolFilter, label: t("protocol.allShort") },
-                            { id: "tcp" as ProtocolFilter, label: "TCP" },
-                            { id: "udp" as ProtocolFilter, label: "UDP" },
-                          ]}
-                        >
-                          {(opt) => (
-                            <button
-                              type="button"
-                              data-active={protocolFilter() === opt.id}
-                              onClick={() => setProtocolFilter(opt.id)}
-                              class="macos-segmented-btn text-center"
-                            >
-                              {opt.label}
-                            </button>
-                          )}
-                        </For>
-                      </div>
-                    </div>
-                  </div>
-                </Portal>
-              </Show>
-            </div>
+            <TrafficFilterPopover
+              compact={compactControls()}
+              open={filterPopoverOpen()}
+              onOpenChange={(open) => {
+                setFilterPopoverOpen(open);
+                if (open) setTimePopoverOpen(false);
+              }}
+              scope={trafficScope()} protocol={protocolFilter()}
+              onScopeChange={setTrafficScope} onProtocolChange={setProtocolFilter}
+            />
 
             {/* 4. Actions: Export & Refresh */}
             <div class="inline-flex items-center gap-1 shrink-0">
@@ -2257,7 +2058,7 @@ export function OverviewPage() {
                   color: "var(--accent)",
                 }}
               >
-                {scopeBadgeText()}
+                {scopeLabel(trafficScope())}
               </span>
             </div>
             <div
@@ -2365,7 +2166,7 @@ export function OverviewPage() {
                   class="text-[11px] tabular-nums"
                   style={{ color: "var(--label-tertiary)" }}
                 >
-                  {isLiveRingMode() ? visibleApps().length : appDim().totalCount}
+                  {rankCount(liveSnap()?.topApps, appDim().totalCount)}
                 </span>
               </div>
               <div class="flex items-center gap-1.5 shrink-0">
@@ -2390,7 +2191,7 @@ export function OverviewPage() {
                 }
               >
                 <div class="divide-y" style={{ "border-color": "var(--separator-subtle)" }}>
-                  <For each={visibleApps()}>
+                  <For each={appRows}>
                     {(item, idx) => {
                       const expanded = () => expandedAppId() === item.id;
                       const state = () => chipState("app", item.key);
@@ -2432,7 +2233,7 @@ export function OverviewPage() {
                                   ? "var(--status-danger-soft)"
                                   : undefined,
                             }}
-                            class="relative px-3.5 py-2.5 transition-colors cursor-pointer hover:bg-black/[0.024] dark:hover:bg-white/[0.032]"
+                            class="group relative px-3.5 py-2.5 transition-colors cursor-pointer hover:bg-black/[0.024] dark:hover:bg-white/[0.032]"
                           >
                             <Show when={state() !== null}>
                               <span
@@ -2456,14 +2257,34 @@ export function OverviewPage() {
 
                               <div class="min-w-0 flex-1 space-y-1">
                                 <div class="flex items-center justify-between gap-2 text-xs">
-                                  <span
-                                    title={displayName()}
-                                    class={`font-medium truncate ${
-                                      state() === "exclude" ? "line-through opacity-65" : ""
-                                    }`}
-                                  >
-                                    {displayName()}
-                                  </span>
+                                  <div class="flex items-center gap-1 min-w-0">
+                                    <span
+                                      title={displayName()}
+                                      class={`font-medium truncate ${
+                                        state() === "exclude" ? "line-through opacity-65" : ""
+                                      }`}
+                                    >
+                                      {displayName()}
+                                    </span>
+                                    <button
+                                      type="button"
+                                      title={t("ctx.viewProfile")}
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        openEntityProfile({
+                                          entityType: "app",
+                                          appId: item.id,
+                                          appKey: item.key,
+                                          appName: item.name,
+                                          label: item.name,
+                                        });
+                                      }}
+                                      class="opacity-0 group-hover:opacity-100 p-0.5 rounded hover:bg-black/8 dark:hover:bg-white/10 transition-opacity cursor-pointer shrink-0"
+                                      style={{ color: "var(--label-secondary)" }}
+                                    >
+                                      <RouteIcon class="w-3 h-3" />
+                                    </button>
+                                  </div>
                                   <div class="flex items-center gap-2 shrink-0 tabular-nums">
                                     <span class="font-semibold text-right min-w-[62px]">
                                       {formatBytes(
@@ -2725,57 +2546,7 @@ export function OverviewPage() {
                     }}
                   </For>
 
-                  {/* Paginated "Other" summary & Load More */}
-                  <Show when={!isLiveRingMode() && appDim().other}>
-                    {(other) => (
-                      <div
-                        class="px-3.5 py-2.5 flex items-center justify-between gap-2 text-[11px] tabular-nums"
-                        style={{ background: "var(--surface-subtle)" }}
-                      >
-                        <div class="flex items-center gap-2 min-w-0">
-                          <span style={{ color: "var(--label-secondary)" }}>
-                            {t("rank.otherItems").replace("{n}", String(other().itemCount))}
-                          </span>
-                          <span class="font-semibold">{formatBytes(other().totalBytes)}</span>
-                          <Show when={other().deltaBytes != null}>
-                            <span
-                              class="font-medium"
-                              style={{
-                                color:
-                                  other().deltaBytes! > 0
-                                    ? "var(--status-warn)"
-                                    : other().deltaBytes! < 0
-                                    ? "var(--status-ok)"
-                                    : "var(--label-tertiary)",
-                              }}
-                            >
-                              {formatSignedCompactBytes(other().deltaBytes!)}
-                            </span>
-                          </Show>
-                        </div>
-                        <Show when={appDim().hasMore}>
-                          <button
-                            type="button"
-                            disabled={appDim().loading}
-                            onClick={() =>
-                              fetchDimensionPage("app", {
-                                sort: appSort(),
-                                offset: appDim().items.length,
-                                append: true,
-                              })
-                            }
-                            class="px-2 py-0.5 rounded-md font-medium cursor-pointer shrink-0 disabled:opacity-60"
-                            style={{
-                              background: "var(--surface-control)",
-                              color: "var(--accent)",
-                            }}
-                          >
-                            {appDim().loading ? t("rank.loadingMore") : t("rank.loadMore")}
-                          </button>
-                        </Show>
-                      </div>
-                    )}
-                  </Show>
+                  <RemainingTraffic page={appDim()} />
                 </div>
               </Show>
             </div>
@@ -2795,7 +2566,7 @@ export function OverviewPage() {
                   class="text-[11px] tabular-nums"
                   style={{ color: "var(--label-tertiary)" }}
                 >
-                  {isLiveRingMode() ? visibleDomains().length : domainDim().totalCount}
+                  {rankCount(liveSnap()?.topDomains, domainDim().totalCount)}
                 </span>
               </div>
               <div class="flex items-center gap-1.5 shrink-0">
@@ -2820,7 +2591,7 @@ export function OverviewPage() {
                 }
               >
                 <div class="divide-y" style={{ "border-color": "var(--separator-subtle)" }}>
-                  <For each={visibleDomains()}>
+                  <For each={domainRows}>
                     {(item, idx) => {
                       const expanded = () => expandedRootDomain() === item.key;
                       const state = () => chipState("domain", item.key);
@@ -2860,7 +2631,7 @@ export function OverviewPage() {
                                   ? "var(--status-danger-soft)"
                                   : undefined,
                             }}
-                            class="relative px-3.5 py-2.5 transition-colors cursor-pointer hover:bg-black/[0.024] dark:hover:bg-white/[0.032]"
+                            class="group relative px-3.5 py-2.5 transition-colors cursor-pointer hover:bg-black/[0.024] dark:hover:bg-white/[0.032]"
                           >
                             <Show when={state() !== null}>
                               <span
@@ -2876,14 +2647,32 @@ export function OverviewPage() {
 
                             <div class="min-w-0 space-y-1">
                               <div class="flex items-center justify-between gap-2 text-xs">
-                                <span
-                                  title={domDisplay()}
-                                  class={`font-medium font-mono text-[11.5px] truncate ${
-                                    state() === "exclude" ? "line-through opacity-65" : ""
-                                  }`}
-                                >
-                                  {domDisplay()}
-                                </span>
+                                <div class="flex items-center gap-1 min-w-0">
+                                  <span
+                                    title={domDisplay()}
+                                    class={`font-medium font-mono text-[11.5px] truncate ${
+                                      state() === "exclude" ? "line-through opacity-65" : ""
+                                    }`}
+                                  >
+                                    {domDisplay()}
+                                  </span>
+                                  <button
+                                    type="button"
+                                    title={t("ctx.viewProfile")}
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      openEntityProfile({
+                                        entityType: "domain",
+                                        domain: item.key,
+                                        label: item.name,
+                                      });
+                                    }}
+                                    class="opacity-0 group-hover:opacity-100 p-0.5 rounded hover:bg-black/8 dark:hover:bg-white/10 transition-opacity cursor-pointer shrink-0"
+                                    style={{ color: "var(--label-secondary)" }}
+                                  >
+                                    <RouteIcon class="w-3 h-3" />
+                                  </button>
+                                </div>
                                 <div class="flex items-center gap-2 shrink-0 tabular-nums">
                                   <span class="font-semibold text-right min-w-[62px]">
                                     {formatBytes(
@@ -3132,57 +2921,7 @@ export function OverviewPage() {
                     }}
                   </For>
 
-                  {/* Paginated "Other" summary & Load More */}
-                  <Show when={!isLiveRingMode() && domainDim().other}>
-                    {(other) => (
-                      <div
-                        class="px-3.5 py-2.5 flex items-center justify-between gap-2 text-[11px] tabular-nums"
-                        style={{ background: "var(--surface-subtle)" }}
-                      >
-                        <div class="flex items-center gap-2 min-w-0">
-                          <span style={{ color: "var(--label-secondary)" }}>
-                            {t("rank.otherItems").replace("{n}", String(other().itemCount))}
-                          </span>
-                          <span class="font-semibold">{formatBytes(other().totalBytes)}</span>
-                          <Show when={other().deltaBytes != null}>
-                            <span
-                              class="font-medium"
-                              style={{
-                                color:
-                                  other().deltaBytes! > 0
-                                    ? "var(--status-warn)"
-                                    : other().deltaBytes! < 0
-                                    ? "var(--status-ok)"
-                                    : "var(--label-tertiary)",
-                              }}
-                            >
-                              {formatSignedCompactBytes(other().deltaBytes!)}
-                            </span>
-                          </Show>
-                        </div>
-                        <Show when={domainDim().hasMore}>
-                          <button
-                            type="button"
-                            disabled={domainDim().loading}
-                            onClick={() =>
-                              fetchDimensionPage("domain", {
-                                sort: domainSort(),
-                                offset: domainDim().items.length,
-                                append: true,
-                              })
-                            }
-                            class="px-2 py-0.5 rounded-md font-medium cursor-pointer shrink-0 disabled:opacity-60"
-                            style={{
-                              background: "var(--surface-control)",
-                              color: "var(--accent)",
-                            }}
-                          >
-                            {domainDim().loading ? t("rank.loadingMore") : t("rank.loadMore")}
-                          </button>
-                        </Show>
-                      </div>
-                    )}
-                  </Show>
+                  <RemainingTraffic page={domainDim()} />
                 </div>
               </Show>
             </div>
@@ -3207,7 +2946,7 @@ export function OverviewPage() {
                 class="text-[11px] tabular-nums"
                 style={{ color: "var(--label-tertiary)" }}
               >
-                {isLiveRingMode() ? visibleRules().length : ruleDim().totalCount}
+                {rankCount(liveSnap()?.topRules, ruleDim().totalCount)}
               </span>
             </div>
 
@@ -3250,7 +2989,7 @@ export function OverviewPage() {
                 class="flex-1 overflow-y-auto no-scrollbar divide-y"
                 style={{ "border-color": "var(--separator-subtle)" }}
               >
-                <For each={visibleRules()}>
+                <For each={ruleRows}>
                   {(item, idx) => {
                     const state = () => chipState("rule", item.key);
                     const matchRule = () => isMatchRule(item);
@@ -3313,6 +3052,20 @@ export function OverviewPage() {
                               >
                                 {t("overview.matchFallback")}
                               </span>
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  openAuditView("match_fallback");
+                                }}
+                                class="text-[10px] px-1.5 py-0.2 rounded shrink-0 cursor-pointer hover:underline"
+                                style={{
+                                  background: "var(--accent-soft)",
+                                  color: "var(--accent)",
+                                }}
+                              >
+                                {t("overview.matchAuditLink")} ›
+                              </button>
                             </Show>
                           </div>
 
@@ -3401,56 +3154,7 @@ export function OverviewPage() {
                   }}
                 </For>
 
-                <Show when={!isLiveRingMode() && ruleDim().other}>
-                  {(other) => (
-                    <div
-                      class="px-4 py-2 flex items-center justify-between gap-2 text-[11px] tabular-nums"
-                      style={{ background: "var(--surface-subtle)" }}
-                    >
-                      <div class="flex items-center gap-2">
-                        <span style={{ color: "var(--label-secondary)" }}>
-                          {t("rank.otherItems").replace("{n}", String(other().itemCount))}
-                        </span>
-                        <span class="font-semibold">{formatBytes(other().totalBytes)}</span>
-                        <Show when={other().deltaBytes != null}>
-                          <span
-                            class="font-medium"
-                            style={{
-                              color:
-                                other().deltaBytes! > 0
-                                  ? "var(--status-warn)"
-                                  : other().deltaBytes! < 0
-                                  ? "var(--status-ok)"
-                                  : "var(--label-tertiary)",
-                            }}
-                          >
-                            {formatSignedCompactBytes(other().deltaBytes!)}
-                          </span>
-                        </Show>
-                      </div>
-                      <Show when={ruleDim().hasMore}>
-                        <button
-                          type="button"
-                          disabled={ruleDim().loading}
-                          onClick={() =>
-                            fetchDimensionPage("rule", {
-                              sort: ruleSort(),
-                              offset: ruleDim().items.length,
-                              append: true,
-                            })
-                          }
-                          class="px-2 py-0.5 rounded-md font-medium cursor-pointer"
-                          style={{
-                            background: "var(--surface-control)",
-                            color: "var(--accent)",
-                          }}
-                        >
-                          {ruleDim().loading ? t("rank.loadingMore") : t("rank.loadMore")}
-                        </button>
-                      </Show>
-                    </div>
-                  )}
-                </Show>
+                <RemainingTraffic page={ruleDim()} />
               </div>
             </Show>
           </div>
@@ -3474,7 +3178,7 @@ export function OverviewPage() {
                 class="text-[11px] tabular-nums"
                 style={{ color: "var(--label-tertiary)" }}
               >
-                {isLiveRingMode() ? visibleProxies().length : proxyDim().totalCount}
+                {rankCount(liveSnap()?.topProxies, proxyDim().totalCount)}
               </span>
             </div>
 
@@ -3522,7 +3226,7 @@ export function OverviewPage() {
                   class="w-full h-2.5 rounded-full overflow-hidden flex gap-[2px]"
                   style={{ background: "var(--rank-track)" }}
                 >
-                  <For each={visibleProxies().filter((p) => p.totalBytes > 0)}>
+                  <For each={proxyRows.filter((p) => p.totalBytes > 0)}>
                     {(item, idx) => {
                       const pDisplay = () =>
                         proxyMode() === "exit"
@@ -3557,7 +3261,7 @@ export function OverviewPage() {
 
               <div class="flex-1 overflow-y-auto no-scrollbar px-3.5 pb-3">
                 <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
-                  <For each={visibleProxies()}>
+                  <For each={proxyRows}>
                     {(item, idx) => {
                       const kind = () =>
                         proxyMode() === "exit" ? "exitNode" : ("entryGroup" as const);
@@ -3686,6 +3390,7 @@ export function OverviewPage() {
                     }}
                   </For>
                 </div>
+                <RemainingTraffic page={proxyDim()} />
               </div>
             </Show>
           </div>
@@ -3738,6 +3443,88 @@ export function OverviewPage() {
               >
                 <BanIcon class="w-3.5 h-3.5 opacity-80" />
                 <span>{t("ctx.exclude")}</span>
+              </button>
+            </Show>
+
+            <Show when={menu().chip.kind === "app" || menu().chip.kind === "domain"}>
+              <button
+                type="button"
+                onClick={() => {
+                  const chip = menu().chip;
+                  if (chip.kind === "app") {
+                    openEntityProfile({
+                      entityType: "app",
+                      appId: chip.id ?? null,
+                      appKey: chip.stableKey ?? chip.value,
+                      appName: chip.label,
+                      label: chip.label,
+                    });
+                  } else {
+                    openEntityProfile({
+                      entityType: "domain",
+                      domain: chip.value,
+                      label: chip.label,
+                    });
+                  }
+                  setCtxMenu(null);
+                }}
+                class="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-md text-left cursor-pointer hover:bg-blue-500 hover:text-white transition-colors"
+              >
+                <RouteIcon class="w-3.5 h-3.5 opacity-80" />
+                <span>{t("ctx.viewProfile")}</span>
+              </button>
+            </Show>
+
+            <Show when={menu().chip.kind === "domain" || menu().chip.kind === "process"}>
+              <button
+                type="button"
+                disabled={privacyMode()}
+                title={privacyMode() ? t("ruleCopy.privacyBlocked") : undefined}
+                onClick={() => {
+                  const chip = menu().chip;
+                  const realProcName =
+                    chip.stableKey?.includes("\0")
+                      ? chip.stableKey.split("\0")[1]
+                      : chip.label.split(" · ").pop() ?? chip.label;
+                  const spec =
+                    chip.kind === "process"
+                      ? ({ kind: "process", value: realProcName } as const)
+                      : isIpLiteral(chip.value)
+                      ? ({ kind: "ip_single", value: chip.value } as const)
+                      : ({ kind: "domain_suffix", value: chip.value } as const);
+                  const line = buildClashRuleLines(spec, "DIRECT", ruleFormat());
+                  if (line) void navigator.clipboard?.writeText(line);
+                  setCtxMenu(null);
+                }}
+                class="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-md text-left cursor-pointer hover:bg-blue-500 hover:text-white transition-colors disabled:opacity-45 disabled:cursor-not-allowed"
+              >
+                <CopyIcon class="w-3.5 h-3.5 opacity-80" />
+                <span>{t("ctx.copyRule")} (DIRECT)</span>
+              </button>
+              <button
+                type="button"
+                disabled={privacyMode()}
+                title={privacyMode() ? t("ruleCopy.privacyBlocked") : undefined}
+                onClick={() => {
+                  const chip = menu().chip;
+                  const realProcName =
+                    chip.stableKey?.includes("\0")
+                      ? chip.stableKey.split("\0")[1]
+                      : chip.label.split(" · ").pop() ?? chip.label;
+                  const spec =
+                    chip.kind === "process"
+                      ? ({ kind: "process", value: realProcName } as const)
+                      : isIpLiteral(chip.value)
+                      ? ({ kind: "ip_single", value: chip.value } as const)
+                      : ({ kind: "domain_suffix", value: chip.value } as const);
+                  const line = buildClashRuleLines(spec, "PROXY", ruleFormat());
+                  if (line) void navigator.clipboard?.writeText(line);
+                  setCtxMenu(null);
+                }}
+                class="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-md text-left cursor-pointer hover:bg-blue-500 hover:text-white transition-colors disabled:opacity-45 disabled:cursor-not-allowed"
+              >
+                <CopyIcon class="w-3.5 h-3.5 opacity-80" />
+                <span>{t("ctx.copyRule")} (PROXY)</span>
               </button>
             </Show>
 
