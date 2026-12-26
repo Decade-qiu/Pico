@@ -12,7 +12,7 @@ Guide for AI agents and contributors developing, verifying, and shipping **Pico*
 ```text
 src-tauri/src/
 ├── collector/   # Mihomo WS engine, app/icon resolver, 360s second ring, closed-conn ring
-├── db/          # SQLite schema migrations, DictCache, batch writer, rollup/GC, history/coverage/saved_views queries
+├── db/          # SQLite schema migrations, DictCache, batch writer, rollup/GC, history/coverage/routing/saved_views queries
 ├── discovery/   # Local Clash/Mihomo config & port auto-discovery, read-only Clash Verge profiles
 ├── ipc/         # Tauri invoke commands and realtime stream channels
 ├── macos/       # Hide-on-close window manager, system tray, pico-icon:// protocol
@@ -21,16 +21,16 @@ src-tauri/src/
 └── state.rs     # Shared AppState, LiveRuntimeStore & ProxySwitchCheck
 
 src/
-├── components/  # charts (uPlot), common (icons, pickers, CommandPalette, TrafficSearchInput), layout, overview, proxies, tables
+├── components/  # charts (uPlot), common (icons, pickers, CommandPalette, CopyRuleMenu, TrafficFilterPopover, TrafficSearchInput), layout, overview (EntityProfileDrawer, RoutingAuditPanel, ...), proxies, tables
 ├── i18n/        # zh / en reactive dictionary
 ├── ipc/         # Typed Tauri invoke & channel wrappers
-├── pages/       # OverviewPage, ConnectionsPage, ProxiesPage, SettingsPage (Connection / General / Storage)
-├── stores/      # appStore, filterStore, connectionsStore, proxiesStore, privacyStore
+├── pages/       # OverviewPage, RoutingAuditPage, ConnectionsPage, ProxiesPage, SettingsPage (Connection / General / Storage)
+├── stores/      # appStore, filterStore, auditStore, profileStore, connectionsStore, proxiesStore, privacyStore
 ├── styles/      # app.css (light & dark macOS semantic design tokens)
-└── utils/       # Byte/rate formatters, monotone spline / binary scale, coverage strip, time-range helpers, and CSV helpers
+└── utils/       # Byte/rate formatters, monotone spline / binary scale, coverage strip, time-range, Clash rule, and CSV helpers
 
 tests/
-└── overview.test.mjs  # Node unit tests for coverage strip math, time-range helpers, and CSV formula protection
+└── overview.test.mjs  # Node unit tests for coverage strip math, time-range helpers, Clash rule generation, traffic share, and CSV formula protection
 ```
 
 ---
@@ -56,6 +56,8 @@ tests/
 
 ## Development & Verification Workflow
 
+Always invoke build, format, and test commands through `make` (`make fmt`, `make check`, `make test`) rather than bare `pnpm` / `cargo` / `node` — `Makefile` configures the toolchain `PATH` for non-interactive shells so commands do not fail with `command not found`.
+
 Run these commands after making changes:
 
 ```bash
@@ -66,11 +68,15 @@ make fmt
 make check
 # Runs:
 #   pnpm build                                                        # tsc --noEmit && vite build
+#   node --test tests/overview.test.mjs                               # frontend utility unit tests
 #   cargo fmt --manifest-path src-tauri/Cargo.toml -- --check
 #   cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
 #   cargo test --manifest-path src-tauri/Cargo.toml
 
-# 3. Run locally with an isolated database
+# 3. Run unit tests only (Node + Rust)
+make test
+
+# 4. Run locally with an isolated database
 make dev-isolated
 ```
 

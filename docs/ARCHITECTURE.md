@@ -23,7 +23,8 @@ flowchart LR
   end
 
   subgraph Frontend["SolidJS Desktop UI (src)"]
-    Overview["Overview\n4-KPI · Curves · 4D Drill-Down"]
+    Overview["Overview & Entity Profiles\n4-KPI · Curves · 4D Drill-Down"]
+    Audit["Routing Audit\nIP/Unknown · MATCH · Split Route"]
     Conns["Connections\n60s Wave · Virtual Table"]
     Proxies["Proxies & Subscriptions\nGroups · Latency · Quota"]
     Settings["3-Tab Settings\nConnection · General · Storage"]
@@ -37,7 +38,9 @@ flowchart LR
   Engine -->|"First sight of .app"| IconWorker
   Acc -->|"Adaptive batch flush + retry"| DB
   Ring1s -->|"Live <= 300s (covered)"| Overview
+  Ring1s -->|"Live <= 300s (covered)"| Audit
   DB -->|"Sync flush + DEFERRED snapshot"| Overview
+  DB -->|"Sync flush + DEFERRED snapshot"| Audit
   LiveStore -->|"On-demand Tauri Channels"| Conns
   ProxyCtrl -->|"On-demand IPC"| Proxies
   DB -->|"Footprint & maintenance"| Settings
@@ -52,18 +55,19 @@ flowchart LR
 - **Zero-copy fast path vs. transactional slow path**: WebSocket frames borrow strings (`Cow<'a, str>`) and keep `metadata` / `chains` as lazy `serde_json::value::RawValue` slices. Existing connections execute pure integer delta subtraction with zero sub-object JSON parsing, zero string clones, generational liveness tracking (`frame_gen`), and shared `Arc<SecondMeta>`. Only newly observed connections resolve dimensions through `DictCache` inside a single per-frame `LazyDictTx` (`BEGIN IMMEDIATE`), staging new connection state until `COMMIT` succeeds so a rollback never leaks orphan IDs into `tracked_map` or `MinuteAccumulator`.
 - **Connection deduplication & lossless flush retry**: Each connection ID increments `conn_count` exactly once on first sight; subsequent ticks across minutes accumulate byte deltas only. All SQLite write transactions (`LazyDictTx`, `flush_minute_buckets`, and `run_periodic_rollup_and_gc`) use `BEGIN IMMEDIATE` so concurrent lock contention honors `busy_timeout = 3000ms` cleanly. Any failed SQLite flush (e.g., during a long `VACUUM`) merges buckets back into `MinuteAccumulator` via `merge_back` and retries cleanly on the next tick without dropping data.
 
-### 2.2 Hot/Cold Hybrid Query Engine (`collector/second_ring.rs` + `db/query.rs` + `db/history.rs`)
+### 2.2 Hot/Cold Hybrid Query Engine (`collector/second_ring.rs` + `db/query.rs` + `db/history.rs` + `db/routing.rs`)
 To deliver both **high-resolution live views (`1m` at 1s, `5m` at 5s buckets)** and **fast arbitrary historical / custom-range analytics**:
 - **Ultra-hot path (live `<= 300s` covered by RAM, e.g. `1m` / `5m` presets)**:
   - Each 1s frame pushes non-zero deltas referencing a shared `Arc<SecondMeta>` into `SecondRingBuffer` (360-frame cap, keeping a 60s cushion for `5m`, and also powering instant 60s live-wave backfill on subscribe).
   - `covers_range(start_ts, end_ts, now_ts)` checks whether a preset or zoom fits in the recent buffer. Spans up to 120s use 1s points. Longer buffered spans use 5s sums, starting at the requested lower bound.
   - While the buffer fills, both `1m` and `5m` use the available filtered samples at their usual resolution. The frontend uses `coverage` to leave earlier slots blank. SQLite continues to supply totals, rankings, and drill-downs. Zooms outside the buffer use SQLite for the chart too.
-  - In-memory queries execute with zero SQLite locking while supporting the exact same traffic scope, protocol filter (`TCP`/`UDP`), metric sorting (`total`/`down`/`up`), and full cross-filtering (apps, processes, domains, proxies, rules).
+  - In-memory queries execute with zero SQLite locking while supporting the exact same traffic scope, protocol filter (`TCP`/`UDP`), metric sorting (`total`/`down`/`up`), full cross-filtering (apps, processes, domains, proxies, rules), as well as live **Entity Profile** and **Routing Audit** views.
 - **Warm/cold path (`span > 300s` or historical/uncovered slices)**:
-  - Before opening a read snapshot, foreground commands (`get_overview_snapshot`, `get_history_overview`, `get_history_dimension_page`, `inspect_time_bucket`, `get_domain_children`, `get_app_processes`) synchronously await collector WAL flush confirmation (`request_flush_and_wait` / `request_flush_for_query_end`, bounded at `500ms`, skipped in `0ms` when no in-memory buckets overlap the queried range) so window reveals and manual refreshes never miss recently buffered traffic.
-  - Each query runs inside a single read-only `TransactionBehavior::Deferred` SQLite transaction so KPIs, series, coverage summaries, period comparison deltas, and all four leaderboards reflect a consistent snapshot.
+  - Before opening a read snapshot, foreground commands (`get_overview_snapshot`, `get_history_overview`, `get_history_dimension_page`, `inspect_time_bucket`, `get_entity_profile`, `get_routing_audit`, `get_routing_audit_detail`, `get_domain_children`, `get_app_processes`) synchronously await collector WAL flush confirmation (`request_flush_and_wait` / `request_flush_for_query_end`, bounded at `500ms`, skipped in `0ms` when no in-memory buckets overlap the queried range) so window reveals and manual refreshes never miss recently buffered traffic.
+  - Each query runs inside a single read-only `TransactionBehavior::Deferred` SQLite transaction so KPIs, series, coverage summaries, period comparison deltas, leaderboards, entity profiles, and audit tables reflect a consistent snapshot.
   - Queries stitch rolled-up `stats_hour` / `stats_day` tables with unrolled `stats_minute` live tails using `UNION ALL` keyed on `meta_kv` watermarks (`last_hourly_rollup_ts`, `last_daily_rollup_ts`), aligning start boundaries down to the active tier's bucket floor and using strict half-open `< end_ts` upper bounds (with DST-aware local calendar day bucketing for `86400s` series).
   - Adaptive bucket sizing: `<= 2h` → 1m, `<= 6h` → 5m, `<= 24h` → 15m, `<= 7d` → 1h, `> 7d` → 6h or local calendar day (automatically coarsening up to weekly/multi-week buckets to respect the 720-bucket chart cap). Custom local date/time ranges are validated in Rust (`validate_custom_range`) against future/inverted bounds and DST transitions.
+  - **Entity Profiles & Routing Audit (`db/routing.rs`, `db/routing/audit.rs`)**: `get_entity_profile` aggregates an app's or domain's totals, a 48-slot exit-drift timeline, observed routing paths (with live policy-group divergence detection in `EntityProfileDrawer`), related entities, and sub-items (processes or subdomains). `get_routing_audit` and `get_routing_audit_detail` serve paginated audit results (50 rows/page) and on-demand paginated detail drill-downs (IP network members, unknown-app/unknown-routing targets, and split-route paths/subdomains) without loading unbounded rows into UI memory.
   - On-demand entity search (`db/saved_views.rs::quick_search_entities`) powers the `⌘K` Command Palette with a hard 30-row cap and escaped `LIKE` matching so full dimension tables are never preloaded into UI memory.
 
 ### 2.3 App Attribution & Asynchronous Icon Extraction (`collector/app_resolver.rs`)
