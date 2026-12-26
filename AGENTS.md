@@ -27,10 +27,10 @@ src/
 ├── pages/       # OverviewPage, ConnectionsPage, ProxiesPage, SettingsPage (Connection / General / Storage)
 ├── stores/      # appStore, filterStore, connectionsStore, proxiesStore, privacyStore
 ├── styles/      # app.css (light & dark macOS semantic design tokens)
-└── utils/       # Byte/rate formatters, monotone spline / binary scale, coverage strip, and CSV helpers
+└── utils/       # Byte/rate formatters, monotone spline / binary scale, coverage strip, time-range helpers, and CSV helpers
 
 tests/
-└── overview.test.mjs  # Node unit tests for coverage strip math and CSV formula protection
+└── overview.test.mjs  # Node unit tests for coverage strip math, time-range helpers, and CSV formula protection
 ```
 
 ---

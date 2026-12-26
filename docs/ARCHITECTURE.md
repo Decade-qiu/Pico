@@ -53,7 +53,7 @@ flowchart LR
 - **Connection deduplication & lossless flush retry**: Each connection ID increments `conn_count` exactly once on first sight; subsequent ticks across minutes accumulate byte deltas only. All SQLite write transactions (`LazyDictTx`, `flush_minute_buckets`, and `run_periodic_rollup_and_gc`) use `BEGIN IMMEDIATE` so concurrent lock contention honors `busy_timeout = 3000ms` cleanly. Any failed SQLite flush (e.g., during a long `VACUUM`) merges buckets back into `MinuteAccumulator` via `merge_back` and retries cleanly on the next tick without dropping data.
 
 ### 2.2 Hot/Cold Hybrid Query Engine (`collector/second_ring.rs` + `db/query.rs` + `db/history.rs`)
-To deliver both **high-resolution live views (`1m` at 1s, `5m` at 5s buckets)** and **fast 30-day analytics**:
+To deliver both **high-resolution live views (`1m` at 1s, `5m` at 5s buckets)** and **fast arbitrary historical / custom-range analytics**:
 - **Ultra-hot path (live `<= 300s` covered by RAM, e.g. `1m` / `5m` presets)**:
   - Each 1s frame pushes non-zero deltas referencing a shared `Arc<SecondMeta>` into `SecondRingBuffer` (360-frame cap, keeping a 60s cushion for `5m`, and also powering instant 60s live-wave backfill on subscribe).
   - `covers_range(start_ts, end_ts, now_ts)` checks whether a preset or zoom fits in the recent buffer. Spans up to 120s use 1s points. Longer buffered spans use 5s sums, starting at the requested lower bound.
@@ -63,7 +63,7 @@ To deliver both **high-resolution live views (`1m` at 1s, `5m` at 5s buckets)** 
   - Before opening a read snapshot, foreground commands (`get_overview_snapshot`, `get_history_overview`, `get_history_dimension_page`, `inspect_time_bucket`, `get_domain_children`, `get_app_processes`) synchronously await collector WAL flush confirmation (`request_flush_and_wait` / `request_flush_for_query_end`, bounded at `500ms`, skipped in `0ms` when no in-memory buckets overlap the queried range) so window reveals and manual refreshes never miss recently buffered traffic.
   - Each query runs inside a single read-only `TransactionBehavior::Deferred` SQLite transaction so KPIs, series, coverage summaries, period comparison deltas, and all four leaderboards reflect a consistent snapshot.
   - Queries stitch rolled-up `stats_hour` / `stats_day` tables with unrolled `stats_minute` live tails using `UNION ALL` keyed on `meta_kv` watermarks (`last_hourly_rollup_ts`, `last_daily_rollup_ts`), aligning start boundaries down to the active tier's bucket floor and using strict half-open `< end_ts` upper bounds (with DST-aware local calendar day bucketing for `86400s` series).
-  - Adaptive bucket sizing: `<= 2h` → 1m, `<= 6h` → 5m, `<= 24h` → 15m, `<= 7d` → 1h, `> 7d` → 6h or local calendar day.
+  - Adaptive bucket sizing: `<= 2h` → 1m, `<= 6h` → 5m, `<= 24h` → 15m, `<= 7d` → 1h, `> 7d` → 6h or local calendar day (automatically coarsening up to weekly/multi-week buckets to respect the 720-bucket chart cap). Custom local date/time ranges are validated in Rust (`validate_custom_range`) against future/inverted bounds and DST transitions.
   - On-demand entity search (`db/saved_views.rs::quick_search_entities`) powers the `⌘K` Command Palette with a hard 30-row cap and escaped `LIKE` matching so full dimension tables are never preloaded into UI memory.
 
 ### 2.3 App Attribution & Asynchronous Icon Extraction (`collector/app_resolver.rs`)
