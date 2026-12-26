@@ -32,15 +32,15 @@
 
 Pico is a local-first, ultra-lightweight desktop companion (~4 MB macOS DMG) for **Mihomo / Clash** traffic analytics and real-time monitoring. It connects directly to your local External Controller API, records traffic silently in the background, and shows exactly which apps, child processes, domains, routing rules, and proxy nodes consume your bandwidth.
 
-Use **Overview** (`⌘1`) for proxy/direct totals, traffic curves from `1m` to `30d`, and filtering across apps, processes, domains, rules, and nodes. **Connections** (`⌘2`) shows a live 60-second throughput graph and searchable active and closed connections. **Proxies** (`⌘3`) lets you switch nodes, test latency individually or in batches, and track subscription quotas. **Settings** (`⌘,`) covers controller setup, latency probes, and local storage. Closing the window (`⌘W`) hides it and suspends UI rendering and IPC streams.
+Use **Overview** (`⌘1`) for proxy/direct totals, traffic curves from `1m` to `30d`, period comparison, protocol (`TCP`/`UDP`) and cross-dimensional filtering, and Markdown/CSV/JSON export preview. **Connections** (`⌘2`) shows a live 60-second throughput graph and searchable active and closed connections. **Proxies** (`⌘3`) lets you switch nodes, inspect stale vs. new connections after a switch, pin favorites, test latency individually or in batches, and track subscription quotas. **Settings** (`⌘,`) covers controller setup, latency probes, and local storage. Press `⌘K` anywhere for the Command Palette, `⇧⌘P` to toggle Privacy Mode (redacting apps, domains, nodes, rules, URLs, and tray items for screen sharing), or `⌘W` to hide the window and suspend UI rendering and IPC streams.
 
 ## Why Pico
 
-- **Cross-dimensional drill-down.** Inspect apps → child processes, root domains → subdomains, routing rules → target policy groups, and exit nodes/groups. Click any row to cross-filter, expand children independently, or right-click to exclude or jump to live connections.
-- **Multi-resolution curves with clean scales.** The live `1m` view shows per-second rates. The `5m` view shows 60 points per curve, each summing five seconds of traffic. The latest point updates as data arrives. Switch to `1h`, `24h`, `7d`, or `30d` for longer trends, drag to zoom, or toggle between logarithmic and linear scales.
-- **Local-first, tiered SQLite storage.** History stays strictly on your machine in SQLite (WAL mode) with automatic minute → hourly → daily rollup and retention—no accounts, no telemetry.
+- **Cross-dimensional drill-down & quick search (`⌘K`).** Inspect apps → child processes, root domains → subdomains, routing rules → target policy groups, and exit nodes/groups. Click any row to cross-filter, sort by total/down/up/delta, filter by TCP/UDP, expand children independently, or use `⌘K` to search entities and run actions from any view.
+- **Multi-resolution curves with clean scales.** The live `1m` view shows per-second rates. The `5m` view shows 60 points per curve, each summing five seconds of traffic. The latest point updates as data arrives. Switch to `1h`, `24h`, `7d`, or `30d` for longer trends, drag to zoom, inspect individual buckets, compare periods, or toggle between logarithmic and linear scales.
+- **Local-first, tiered SQLite storage & safe export.** History stays strictly on your machine in SQLite (WAL mode) with automatic minute → hourly → daily rollup and retention—no accounts, no telemetry. Export summaries in Markdown, CSV (with formula-injection protection), or JSON, with optional privacy redaction (`⇧⌘P`).
 - **Native feel, near-zero idle overhead.** Crafted for macOS with a translucent vibrancy sidebar, unified toolbar, borderless grouped cards, and menu bar residency. Hidden windows unsubscribe from all live streams, dropping WebKit CPU to ~`0%`.
-- **Lightweight proxy & subscription control.** Switch `Selector` policy group nodes directly via the Mihomo API, run single-node or full-group latency tests with configurable HTTP 204 targets, and track subscription quota/expiration with native `proxy-providers` hot reload or read-only Clash Verge Rev profile quota refresh—with zero background polling.
+- **Lightweight proxy & subscription control.** Switch `Selector` policy group nodes directly via the Mihomo API, inspect and selectively close stale pre-switch connections, pin favorite nodes and jump back to recent switches, run single-node or full-group latency tests with configurable HTTP 204 targets, and track subscription quota/expiration with native `proxy-providers` hot reload or read-only Clash Verge Rev profile quota refresh—with zero background polling.
 - **Zero-config discovery & bilingual UI.** Automatically discovers local Clash/Mihomo client configs and controller ports, with instant English / Simplified Chinese switching.
 
 ## Supported Clients
@@ -64,7 +64,8 @@ Use **Overview** (`⌘1`) for proxy/direct totals, traffic curves from `1m` to `
 
 ```bash
 make dev-isolated  # Start dev mode with an isolated DB (safe while Pico.app is running)
-make check         # Run all gates: tsc, vite build, cargo fmt --check, cargo clippy
+make check         # Run all gates: tsc, vite build, cargo fmt --check, cargo clippy, cargo test
+make test          # Run Rust unit tests
 make fmt           # Format Rust source files
 make build         # Build production bundle for the current OS (.dmg/.app, .msi/.exe, .deb/.AppImage)
 make install-mac   # Build macOS Release and install to /Applications/Pico.app

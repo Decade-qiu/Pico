@@ -12,22 +12,25 @@ Guide for AI agents and contributors developing, verifying, and shipping **Pico*
 ```text
 src-tauri/src/
 ├── collector/   # Mihomo WS engine, app/icon resolver, 360s second ring, closed-conn ring
-├── db/          # SQLite schema migrations, DictCache, batch writer, rollup/GC, queries
+├── db/          # SQLite schema migrations, DictCache, batch writer, rollup/GC, history/coverage/saved_views queries
 ├── discovery/   # Local Clash/Mihomo config & port auto-discovery, read-only Clash Verge profiles
 ├── ipc/         # Tauri invoke commands and realtime stream channels
 ├── macos/       # Hide-on-close window manager, system tray, pico-icon:// protocol
 ├── mihomo/      # REST client, WS URL builder, API models
-├── config.rs    # settings.json persistence
-└── state.rs     # Shared AppState & LiveRuntimeStore
+├── config.rs    # Atomic settings.json persistence
+└── state.rs     # Shared AppState, LiveRuntimeStore & ProxySwitchCheck
 
 src/
-├── components/  # charts (uPlot), common (icons, pickers), layout (sidebar, toolbar), tables
+├── components/  # charts (uPlot), common (icons, pickers, CommandPalette, TrafficSearchInput), layout, overview, proxies, tables
 ├── i18n/        # zh / en reactive dictionary
 ├── ipc/         # Typed Tauri invoke & channel wrappers
 ├── pages/       # OverviewPage, ConnectionsPage, ProxiesPage, SettingsPage (Connection / General / Storage)
-├── stores/      # appStore, filterStore, connectionsStore, proxiesStore
+├── stores/      # appStore, filterStore, connectionsStore, proxiesStore, privacyStore
 ├── styles/      # app.css (light & dark macOS semantic design tokens)
-└── utils/       # Byte/rate formatters and monotone spline / binary scale helpers
+└── utils/       # Byte/rate formatters, monotone spline / binary scale, coverage strip, and CSV helpers
+
+tests/
+└── overview.test.mjs  # Node unit tests for coverage strip math and CSV formula protection
 ```
 
 ---
@@ -65,6 +68,7 @@ make check
 #   pnpm build                                                        # tsc --noEmit && vite build
 #   cargo fmt --manifest-path src-tauri/Cargo.toml -- --check
 #   cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
+#   cargo test --manifest-path src-tauri/Cargo.toml
 
 # 3. Run locally with an isolated database
 make dev-isolated
