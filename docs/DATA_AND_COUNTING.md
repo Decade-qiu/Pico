@@ -14,7 +14,7 @@ Default storage locations:
 Override at runtime with `PICO_DATA_DIR`. Contents:
 - `data/local.db` (`-wal` / `-shm`): SQLite traffic statistics database
 - `icons/`: Extracted application icon cache (`v2_*.png`)
-- `settings.json`: Controller endpoint, secret, language, refresh cadence, retention policy, privacy mode, and proxy latency/favorite/recent-switch preferences (written atomically via temp-file rename)
+- `settings.json`: Controller endpoint, secret, language, refresh cadence, retention policy, privacy mode, menu bar preferences (`monitor`), and proxy latency/favorite/recent-switch preferences (written atomically via temp-file rename)
 
 ---
 
@@ -40,9 +40,11 @@ Automatic rollup and pruning run every 30 minutes in the background (with in-mem
 ## 3. Counting Semantics & Common Questions
 
 ### 3.1 Capture Scope (System Proxy vs. TUN)
-Pico observes traffic strictly through Mihomo's `/connections` endpoint:
-- **System proxy mode (e.g., `:7890`)**: Only traffic routed through the Clash proxy port is visible to Mihomo and Pico. Connections going directly out a physical NIC without honoring system proxy settings are not seen by Mihomo.
-- **TUN mode**: Enabling TUN in your Clash client routes system-wide TCP/UDP traffic through Mihomo, giving Pico complete machine-wide visibility.
+Pico derives **traffic history and application attribution** from Mihomo's `/connections` endpoint.
+- **System proxy mode (e.g., `:7890`)**: Only traffic routed through the Clash proxy port appears in these statistics. Connections going directly out a physical NIC without honoring system proxy settings are not seen by Mihomo.
+- **TUN mode**: Mihomo can also observe TCP/UDP traffic routed through the tunnel. Traffic that bypasses the tunnel and proxy stays outside these totals.
+
+**System Resources** reads the operating system’s interface counters. The default view combines active physical Wi-Fi and Ethernet interfaces. Select a virtual interface separately to inspect its rates without counting the same transfer at two layers. The menu bar can show Mihomo rates, physical rates or a specific interface. These sources can differ. Interface samples stay in memory and never contribute to Proxy or Direct totals.
 
 ### 3.2 Domain Attribution & TLS SNI Sniffing
 Target hostname resolution uses the priority order: `metadata.sniffHost` → `metadata.host` → `metadata.destinationIP`.
@@ -82,7 +84,8 @@ When Mihomo omits both `metadata.process` and `metadata.processPath` on a connec
 - **Mihomo internal connections (`type: Inner`)**: Core-initiated connections such as upstream DoH/DNS probes have no external client socket (`sourceIP: ""`, `sourcePort: "0"`), so no external application process exists to report.
 
 ### 3.8 Privacy Mode & Export Redaction
-- **Non-destructive UI redaction (`⇧⌘P`)**: Privacy Mode is a presentation-only toggle persisted in `settings.json`. It deterministically masks application names, child processes, domains, IP addresses and CIDR prefixes (preserving the standard `198.18.0.0/15` Fake-IP pool label), proxy nodes/groups/chains, rules, subscription names, controller/probe URLs, window titles, and macOS menu bar top-app entries without modifying any underlying SQLite records.
+- **Non-destructive UI redaction (`⇧⌘P`)**: Pico saves the Privacy Mode preference in `settings.json`. It deterministically masks application names, child processes, domains, IP addresses and CIDR prefixes (preserving the standard `198.18.0.0/15` Fake-IP pool label), proxy nodes/groups/chains, rules, subscription names, controller/probe URLs, window titles, and macOS menu bar top-app entries without modifying any underlying SQLite records.
+- **System process list** — In Privacy Mode, Rust sends temporary process aliases and omits executable names, PIDs and usernames. System process samples stay out of the traffic database.
 - **Export Preview (`ExportPreviewModal`)**: Exports the top 20 items per dimension in the current sort order as Markdown, CSV, or JSON with an independent redaction toggle. CSV cell serialization (`src/utils/csv.ts`) neutralizes leading spreadsheet formula prefixes (`=`, `+`, `-`, `@`, tab, CR) with a leading apostrophe before RFC 4180 quoting.
 
 ### 3.9 Routing Audit & IP Classification (`⌘4`)

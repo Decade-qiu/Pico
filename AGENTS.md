@@ -17,20 +17,22 @@ src-tauri/src/
 ├── ipc/         # Tauri invoke commands and realtime stream channels
 ├── macos/       # Hide-on-close window manager, system tray, pico-icon:// protocol
 ├── mihomo/      # REST client, WS URL builder, API models
+├── system_monitor/ # Local OS samplers, 5-minute trends, panel scheduling and tray metrics
 ├── config.rs    # Atomic settings.json persistence
 └── state.rs     # Shared AppState, LiveRuntimeStore & ProxySwitchCheck
 
 src/
-├── components/  # charts (uPlot), common (icons, pickers, CommandPalette, CopyRuleMenu, TrafficFilterPopover, TrafficSearchInput), layout, overview (EntityProfileDrawer, RoutingAuditPanel, ...), proxies, tables
+├── components/  # charts (uPlot), common (icons, pickers, CommandPalette, CopyRuleMenu, TrafficFilterPopover, TrafficSearchInput), layout, overview (EntityProfileDrawer, RoutingAuditPanel, ...), proxies, system, tables
 ├── i18n/        # zh / en reactive dictionary
 ├── ipc/         # Typed Tauri invoke & channel wrappers
-├── pages/       # OverviewPage, RoutingAuditPage, ConnectionsPage, ProxiesPage, SettingsPage (Connection / General / Storage)
-├── stores/      # appStore, filterStore, auditStore, profileStore, connectionsStore, proxiesStore, privacyStore
+├── pages/       # OverviewPage, RoutingAuditPage, ConnectionsPage, ProxiesPage, SystemResourcesPage, SettingsPage (Connection / General / Storage)
+├── stores/      # appStore, filterStore, auditStore, profileStore, connectionsStore, proxiesStore, privacyStore, systemMonitorStore
 ├── styles/      # app.css (light & dark macOS semantic design tokens)
 └── utils/       # Byte/rate formatters, monotone spline / binary scale, coverage strip, time-range, Clash rule, and CSV helpers
 
 tests/
-└── overview.test.mjs  # Node unit tests for coverage strip math, time-range helpers, Clash rule generation, traffic share, and CSV formula protection
+├── overview.test.mjs  # Node tests for traffic, coverage, time ranges, Clash rules, CSV safety and system monitor helpers
+└── monitor-layout.m   # Offscreen macOS menu bar rendering and hit testing (make test-monitor-layout)
 ```
 
 ---
