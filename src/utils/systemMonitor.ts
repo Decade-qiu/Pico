@@ -103,6 +103,36 @@ export function processRows(rows: ProcessRow[], query: string, { key, desc }: So
     });
 }
 
+export const PROCESS_GRACE_MS = 60_000;
+
+// One outstanding timeout only. clear() invalidates in-flight callbacks so a late
+// fire cannot collapse the process list after the user has already returned.
+export function createExclusiveTimeout() {
+  let id: ReturnType<typeof setTimeout> | undefined;
+  let gen = 0;
+  return {
+    start(ms: number, fn: () => void) {
+      this.clear();
+      const token = gen;
+      id = setTimeout(() => {
+        if (token !== gen) return;
+        id = undefined;
+        fn();
+      }, ms);
+    },
+    clear() {
+      gen += 1;
+      if (id !== undefined) {
+        clearTimeout(id);
+        id = undefined;
+      }
+    },
+    pending() {
+      return id !== undefined;
+    },
+  };
+}
+
 export function cpuTime(ms: number) {
   const two = (n: number) => String(n).padStart(2, "0");
   return [Math.floor(ms / 3600000), Math.floor(ms / 60000) % 60, Math.floor(ms / 1000) % 60]

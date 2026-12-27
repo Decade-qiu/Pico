@@ -450,9 +450,27 @@ export async function getSettings(): Promise<AppSettings> {
       privacyMode: false,
       favoriteNodes: [],
       recentProxySwitches: [],
+      appearanceMode: "system",
+      themeId: "native",
+      accentId: "blue",
+      chartPaletteId: "classic",
+      vibrancy: "auto",
     };
   }
   return invoke<AppSettings>("get_settings");
+}
+
+export async function applyWindowAppearance(prefs?: {
+  appearanceMode?: string;
+  themeId?: string;
+  vibrancy?: string;
+}): Promise<void> {
+  if (!isTauri()) return;
+  return invoke("apply_window_appearance", {
+    appearanceMode: prefs?.appearanceMode,
+    themeId: prefs?.themeId,
+    vibrancy: prefs?.vibrancy,
+  });
 }
 
 export async function saveSettings(settings: AppSettings): Promise<AppSettings> {

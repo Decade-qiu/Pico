@@ -8,6 +8,8 @@ import {
   Show,
   untrack,
 } from "solid-js";
+import { appearanceEpoch } from "../../stores/appearanceStore";
+import { readChartTheme } from "../../utils/chartTheme";
 import uPlot from "uplot";
 import { locale, t, type I18nKey } from "../../i18n";
 import type {
@@ -141,10 +143,6 @@ export function TimeSeriesChart(props: TimeSeriesChartProps) {
   let latestCompare: CompareSeriesDto | null | undefined = props.compareSeries;
   let pointerDownPos: { x: number; y: number } | null = null;
 
-  const [isDark, setIsDark] = createSignal(
-    typeof window !== "undefined" &&
-      window.matchMedia("(prefers-color-scheme: dark)").matches
-  );
   const [hoverInfo, setHoverInfo] = createSignal<HoverDetails | null>(null);
 
   const isPerSecond = createMemo(() => props.bucketSec <= 1);
@@ -254,10 +252,6 @@ export function TimeSeriesChart(props: TimeSeriesChartProps) {
   });
 
   onMount(() => {
-    const mql = window.matchMedia("(prefers-color-scheme: dark)");
-    const onThemeChange = (e: MediaQueryListEvent) => setIsDark(e.matches);
-    mql.addEventListener("change", onThemeChange);
-
     const ro = new ResizeObserver((entries) => {
       const w = entries[0]?.contentRect.width;
       if (w && plot) {
@@ -267,7 +261,6 @@ export function TimeSeriesChart(props: TimeSeriesChartProps) {
     if (containerRef) ro.observe(containerRef);
 
     onCleanup(() => {
-      mql.removeEventListener("change", onThemeChange);
       ro.disconnect();
       plot?.destroy();
       plot = undefined;
@@ -276,7 +269,7 @@ export function TimeSeriesChart(props: TimeSeriesChartProps) {
 
   // Rebuild uPlot instance ONLY when visual structure (theme / scaleMode / unitSuffix / overlayEnabled) changes
   createEffect(() => {
-    const dark = isDark();
+    void appearanceEpoch();
     const mode = props.scaleMode;
     const suffix = unitSuffix();
     const hasOverlay = overlayEnabled();
@@ -284,18 +277,19 @@ export function TimeSeriesChart(props: TimeSeriesChartProps) {
 
     plot?.destroy();
 
-    const downStroke = dark ? "#3ca3f7" : "#218ce0";
-    const upStroke = dark ? "#f25c82" : "#df3f67";
-    const cmpDownStroke = dark ? "rgba(60, 163, 247, 0.58)" : "rgba(33, 140, 224, 0.52)";
-    const cmpUpStroke = dark ? "rgba(242, 92, 130, 0.54)" : "rgba(223, 63, 103, 0.48)";
-    const leftAxisLabel = dark ? "rgba(104, 185, 252, 0.85)" : "rgba(28, 122, 198, 0.85)";
-    const rightAxisLabel = dark ? "rgba(245, 118, 150, 0.85)" : "rgba(205, 52, 92, 0.85)";
-    const leftAxisLine = dark ? "rgba(60, 163, 247, 0.24)" : "rgba(33, 140, 224, 0.22)";
-    const rightAxisLine = dark ? "rgba(242, 92, 130, 0.24)" : "rgba(223, 63, 103, 0.22)";
-    const xAxisText = dark ? "rgba(235, 235, 245, 0.54)" : "rgba(60, 60, 67, 0.58)";
-    const faintGrid = dark ? "rgba(255, 255, 255, 0.045)" : "rgba(0, 0, 0, 0.04)";
-    const lockLineColor = dark ? "rgba(10, 132, 255, 0.85)" : "rgba(0, 122, 255, 0.8)";
-    const lockBandColor = dark ? "rgba(10, 132, 255, 0.14)" : "rgba(0, 122, 255, 0.1)";
+    const theme = readChartTheme();
+    const downStroke = theme.downStroke;
+    const upStroke = theme.upStroke;
+    const cmpDownStroke = theme.downCmp;
+    const cmpUpStroke = theme.upCmp;
+    const leftAxisLabel = theme.downAxis;
+    const rightAxisLabel = theme.upAxis;
+    const leftAxisLine = theme.downAxisLine;
+    const rightAxisLine = theme.upAxisLine;
+    const xAxisText = theme.xLabel;
+    const faintGrid = theme.grid;
+    const lockLineColor = theme.lockLine;
+    const lockBandColor = theme.lockBand;
 
     const splineFill = createMonotoneSplinePaths(true);
     const splineLineOnly = createMonotoneSplinePaths(false);
@@ -307,10 +301,7 @@ export function TimeSeriesChart(props: TimeSeriesChartProps) {
         stroke: downStroke,
         width: 1.9,
         points: { show: false },
-        fill: makeVerticalAreaFill(
-          dark ? "rgba(60, 163, 247, 0.25)" : "rgba(33, 140, 224, 0.22)",
-          dark ? "rgba(60, 163, 247, 0.04)" : "rgba(33, 140, 224, 0.03)"
-        ),
+        fill: makeVerticalAreaFill(theme.downFill, theme.downFillFade),
         paths: splineFill,
       },
       {
@@ -318,10 +309,7 @@ export function TimeSeriesChart(props: TimeSeriesChartProps) {
         stroke: upStroke,
         width: 1.75,
         points: { show: false },
-        fill: makeVerticalAreaFill(
-          dark ? "rgba(242, 92, 130, 0.22)" : "rgba(223, 63, 103, 0.19)",
-          dark ? "rgba(242, 92, 130, 0.03)" : "rgba(223, 63, 103, 0.025)"
-        ),
+        fill: makeVerticalAreaFill(theme.upFill, theme.upFillFade),
         paths: splineFill,
       },
     ];

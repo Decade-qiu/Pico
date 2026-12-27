@@ -8,7 +8,7 @@ import {
 } from "../src/utils/coverage.ts";
 import { formatTrafficShare } from "../src/utils/format.ts";
 import { csvCell } from "../src/utils/csv.ts";
-import { appendPoint, cpuTime, interfaceRates, memoryPercent, networkSeries, nextSort, processRows, reorder, sortInterfaces } from "../src/utils/systemMonitor.ts";
+import { appendPoint, cpuTime, createExclusiveTimeout, interfaceRates, memoryPercent, networkSeries, nextSort, processRows, reorder, sortInterfaces } from "../src/utils/systemMonitor.ts";
 import {
   estimateCustomDataTier,
   formatCustomButtonLabel,
@@ -17,6 +17,14 @@ import {
   buildClashRuleLines,
   detectChainDivergences,
 } from "../src/utils/clashRule.ts";
+import {
+  normalizeAppearancePrefs,
+  resolveAppearance,
+  resolveAppearanceState,
+  resolveEffectiveTheme,
+  resolveVibrancyOn,
+  themeSupportsAppearance,
+} from "../src/utils/appearance.ts";
 
 test("traffic shares preserve small nonzero exits and distinguish them from 100%", () => {
   assert.equal(formatTrafficShare(0, 0), "0%");
@@ -314,4 +322,44 @@ test("process search matches macOS app names and original helper names separatel
   assert.deepEqual(lookup("webkit.networking"), [2, 6]);
   assert.deepEqual(lookup("autofill"), [3]);
   assert.deepEqual(lookup("com.apple.webkit.gpu"), [5]);
+});
+
+test("exclusive timeout keeps only the latest callback and ignores a cleared fire", async () => {
+  const timer = createExclusiveTimeout();
+  const seen = [];
+  timer.start(20, () => seen.push("first"));
+  timer.start(20, () => seen.push("second"));
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  assert.deepEqual(seen, ["second"]);
+  timer.start(20, () => seen.push("cleared"));
+  timer.clear();
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  assert.deepEqual(seen, ["second"]);
+  assert.equal(timer.pending(), false);
+});
+
+test("appearance prefs fall back to system native defaults and resolve constrained themes", () => {
+  assert.deepEqual(normalizeAppearancePrefs({ mode: "sepia", themeId: "nord" }), {
+    mode: "system",
+    themeId: "native",
+    accentId: "blue",
+    chartPaletteId: "classic",
+    vibrancy: "auto",
+  });
+  assert.equal(resolveAppearance("system", true), "dark");
+  assert.equal(resolveAppearance("light", true), "light");
+  assert.equal(themeSupportsAppearance("oled", "light"), false);
+  assert.equal(resolveEffectiveTheme("oled", "light"), "native");
+  assert.equal(resolveEffectiveTheme("paper", "dark"), "native");
+  assert.equal(resolveVibrancyOn("auto", "oled", "dark"), false);
+  assert.equal(resolveVibrancyOn("on", "oled", "dark"), true);
+  assert.equal(resolveAppearanceState({
+    mode: "system",
+    themeId: "oled",
+    accentId: "blue",
+    chartPaletteId: "classic",
+    vibrancy: "auto",
+  }, false).appearance, "light");
+  assert.equal(normalizeAppearancePrefs({ accentId: "sky" }).accentId, "sky");
+  assert.equal(normalizeAppearancePrefs({ chartPaletteId: "tealRose" }).chartPaletteId, "tealRose");
 });

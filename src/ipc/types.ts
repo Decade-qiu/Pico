@@ -5,7 +5,28 @@ export type TrafficScope = "all" | "proxy" | "direct" | "proxy_and_direct";
 export type ProtocolFilter = "all" | "tcp" | "udp";
 export const navPages = ["overview", "audit", "connections", "proxies", "system", "settings"] as const;
 export type NavPage = typeof navPages[number];
-export type SettingsTab = "connection" | "general" | "storage";
+export type SettingsTab = "connection" | "general" | "appearance" | "storage";
+export type AppearanceMode = "system" | "light" | "dark";
+export type ThemeId = "native" | "oled" | "graphite" | "paper";
+export type AccentId =
+  | "blue"
+  | "sky"
+  | "indigo"
+  | "purple"
+  | "pink"
+  | "orange"
+  | "green"
+  | "graphite";
+export type ChartPaletteId =
+  | "classic"
+  | "blueGreen"
+  | "cyanOrange"
+  | "violetTeal"
+  | "tealRose"
+  | "slateAmber"
+  | "oliveCopper"
+  | "indigoSand";
+export type VibrancyMode = "auto" | "on" | "off";
 export type ProxySortMode = "default" | "delay_asc" | "name_asc";
 export type RollingPreset = "1m" | "5m" | "1h" | "24h" | "7d" | "30d";
 export type CalendarPreset =
@@ -485,6 +506,11 @@ export interface AppSettings {
   privacyMode: boolean;
   favoriteNodes: string[];
   recentProxySwitches: RecentProxySwitch[];
+  appearanceMode: AppearanceMode;
+  themeId: ThemeId;
+  accentId: AccentId;
+  chartPaletteId: ChartPaletteId;
+  vibrancy: VibrancyMode;
 }
 
 export interface SavedFilterChip {

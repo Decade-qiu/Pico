@@ -19,17 +19,19 @@ pub fn show_or_create_main_window(app: &AppHandle) -> Result<(), String> {
         let _ = existing.unminimize();
         let _ = existing.show();
         let _ = existing.set_focus();
-        app.state::<Arc<AppState>>().monitor.visibility(true);
+        crate::system_monitor::note_panel_foreground(app);
         let _ = existing.emit("pico://window-visible", true);
         return Ok(());
     }
 
+    let settings = app.state::<Arc<AppState>>().settings.read().clone();
     let builder = WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
         .disable_drag_drop_handler() // Let the webview handle menu metric reordering.
         .title("Pico")
         .inner_size(1060.0, 720.0)
         .min_inner_size(880.0, 580.0)
-        .visible(false);
+        .visible(false)
+        .initialization_script(crate::appearance::boot_script(&settings));
 
     #[cfg(target_os = "macos")]
     let builder = builder
@@ -38,12 +40,7 @@ pub fn show_or_create_main_window(app: &AppHandle) -> Result<(), String> {
         .hidden_title(true);
 
     let window = builder.build().map_err(|e| e.to_string())?;
-
-    #[cfg(target_os = "macos")]
-    {
-        use window_vibrancy::{apply_vibrancy, NSVisualEffectMaterial};
-        let _ = apply_vibrancy(&window, NSVisualEffectMaterial::Sidebar, None, None);
-    }
+    crate::appearance::apply_to_window(&window, &settings);
 
     #[cfg(target_os = "macos")]
     crate::system_monitor::platform::observe(&window);
@@ -57,19 +54,28 @@ pub fn show_or_create_main_window(app: &AppHandle) -> Result<(), String> {
     let win_for_events = window.clone();
     window.on_window_event(move |event| {
         let state = win_for_events.state::<Arc<AppState>>();
-        // Stop native enumeration even if the background webview is suspended.
+        // Keep process enumeration briefly after a quick app switch. The grace
+        // task is generation-counted so a later focus cancels the pending pause.
         if matches!(event, WindowEvent::Focused(false)) {
-            state.monitor.pause_processes();
+            crate::system_monitor::note_panel_background(win_for_events.app_handle(), false);
+        }
+        if matches!(event, WindowEvent::Focused(true)) {
+            state.monitor.cancel_process_grace();
         }
         if matches!(event, WindowEvent::Destroyed) {
+            state.monitor.cancel_process_grace();
             state.monitor.visibility(false);
         }
         #[cfg(not(target_os = "macos"))]
         if matches!(event, WindowEvent::Resized(_) | WindowEvent::Focused(_)) {
             let visible = win_for_events.is_visible().unwrap_or(false)
                 && !win_for_events.is_minimized().unwrap_or(true);
-            if state.monitor.visibility(visible) {
-                let _ = win_for_events.emit("pico://window-visible", visible);
+            if visible {
+                crate::system_monitor::note_panel_foreground(win_for_events.app_handle());
+                let _ = win_for_events.emit("pico://window-visible", true);
+            } else {
+                let _ = win_for_events.emit("pico://window-visible", false);
+                crate::system_monitor::note_panel_background(win_for_events.app_handle(), true);
             }
         }
         if let WindowEvent::CloseRequested { api, .. } = event {
@@ -79,9 +85,9 @@ pub fn show_or_create_main_window(app: &AppHandle) -> Result<(), String> {
             if !explicit_quit {
                 api.prevent_close();
                 closed_for_events.store(true, Ordering::SeqCst);
-                state.monitor.visibility(false);
                 let _ = win_for_events.hide();
                 let _ = win_for_events.emit("pico://window-visible", false);
+                crate::system_monitor::note_panel_background(win_for_events.app_handle(), true);
                 #[cfg(target_os = "macos")]
                 let _ = win_for_events
                     .app_handle()

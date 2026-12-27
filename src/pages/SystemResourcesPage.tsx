@@ -91,7 +91,7 @@ export default function SystemResourcesPage() {
     if (networkOpen()) reveal("res-network");
   });
   createEffect(() => {
-    if (m.processesActive()) reveal("res-processes");
+    if (m.processesWanted()) reveal("res-processes");
   });
   const rates = createMemo(() => interfaceRates(cards(), m.key()));
   const thermal = () => s().thermal?.value;
@@ -433,7 +433,7 @@ export default function SystemResourcesPage() {
             <ProcessTable
               sample={s().processes}
               platform={m.platform()}
-              active={m.processesActive()}
+              active={m.processesWanted()}
               connected={m.connected()}
               onToggle={m.setProcesses}
             />

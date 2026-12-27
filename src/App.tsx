@@ -41,15 +41,15 @@ const isTauri = () => typeof window !== "undefined" && "__TAURI_INTERNALS__" in 
 
 export function App() {
   onMount(() => {
-    void loadInitialSettings();
-
-    // Reveal main window cleanly after first paint to eliminate cold-start gray flash
-    if (isTauri()) {
-      requestAnimationFrame(() => {
-        const win = getCurrentWindow();
-        void win.show().then(() => win.setFocus());
-      });
-    }
+    // Reveal main window after settings and appearance tokens are applied.
+    void loadInitialSettings().finally(() => {
+      if (isTauri()) {
+        requestAnimationFrame(() => {
+          const win = getCurrentWindow();
+          void win.show().then(() => win.setFocus());
+        });
+      }
+    });
 
     let nativeVisible = true;
     let unlistenVis: (() => void) | undefined;

@@ -99,7 +99,7 @@ export function VibrancySidebar() {
             class="text-[11px] min-w-[22px] text-center px-1.5 py-0.2 rounded-full tabular-nums shrink-0"
             style={{
               background: isActive() ? "rgba(255,255,255,0.22)" : "var(--surface-control)",
-              color: isActive() ? "#ffffff" : "var(--label-secondary)",
+              color: isActive() ? "var(--accent-fg)" : "var(--label-secondary)",
             }}
           >
             {count()}
@@ -111,7 +111,7 @@ export function VibrancySidebar() {
             class="absolute top-0.5 right-0.5 min-w-[16px] h-[16px] px-1 rounded-full text-[9.5px] leading-[16px] text-center tabular-nums font-semibold"
             style={{
               background: isActive() ? "#ffffff" : "var(--accent)",
-              color: isActive() ? "var(--accent)" : "#ffffff",
+              color: isActive() ? "var(--accent)" : "var(--accent-fg)",
             }}
           >
             {count() > 99 ? "99" : count()}
@@ -124,7 +124,7 @@ export function VibrancySidebar() {
   return (
     <aside
       style={{ "border-color": "var(--separator)" }}
-      class={`shrink-0 h-full flex flex-col border-r bg-transparent transition-[width] duration-200 ease-out select-none ${
+      class={`vibrancy-sidebar shrink-0 h-full flex flex-col border-r transition-[width] duration-200 ease-out select-none ${
         collapsed() ? "w-[74px]" : "w-[180px]"
       }`}
     >
@@ -250,7 +250,7 @@ export function VibrancySidebar() {
                 class="px-1.5 py-0.2 rounded text-[10px] font-semibold"
                 style={{
                   background: privacyMode() ? "var(--accent)" : "var(--surface-control)",
-                  color: privacyMode() ? "#ffffff" : "var(--label-tertiary)",
+                  color: privacyMode() ? "var(--accent-fg)" : "var(--label-tertiary)",
                 }}
               >
                 {privacyMode() ? t("privacy.on") : t("privacy.off")}

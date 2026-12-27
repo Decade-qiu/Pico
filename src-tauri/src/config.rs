@@ -48,6 +48,16 @@ pub struct AppSettings {
     pub favorite_nodes: Vec<String>,
     #[serde(default)]
     pub recent_proxy_switches: Vec<RecentProxySwitch>,
+    #[serde(default = "default_appearance_mode")]
+    pub appearance_mode: String,
+    #[serde(default = "default_theme_id")]
+    pub theme_id: String,
+    #[serde(default = "default_accent_id")]
+    pub accent_id: String,
+    #[serde(default = "default_chart_palette_id")]
+    pub chart_palette_id: String,
+    #[serde(default = "default_vibrancy")]
+    pub vibrancy: String,
 }
 
 fn default_minute_days() -> u32 {
@@ -78,6 +88,26 @@ fn default_proxy_sort_mode() -> String {
     "default".to_string()
 }
 
+fn default_appearance_mode() -> String {
+    "system".to_string()
+}
+
+fn default_theme_id() -> String {
+    "native".to_string()
+}
+
+fn default_accent_id() -> String {
+    "blue".to_string()
+}
+
+fn default_chart_palette_id() -> String {
+    "classic".to_string()
+}
+
+fn default_vibrancy() -> String {
+    "auto".to_string()
+}
+
 impl Default for AppSettings {
     fn default() -> Self {
         Self {
@@ -98,6 +128,11 @@ impl Default for AppSettings {
             privacy_mode: false,
             favorite_nodes: Vec::new(),
             recent_proxy_switches: Vec::new(),
+            appearance_mode: default_appearance_mode(),
+            theme_id: default_theme_id(),
+            accent_id: default_accent_id(),
+            chart_palette_id: default_chart_palette_id(),
+            vibrancy: default_vibrancy(),
         }
     }
 }
@@ -159,5 +194,22 @@ mod tests {
         assert!(!first_run && loaded.privacy_mode);
         assert_eq!(loaded.recent_proxy_switches, cfg.recent_proxy_switches);
         assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn missing_appearance_fields_keep_system_native_defaults() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(
+            settings_file_path(dir.path()),
+            r#"{"controllerUrl":"http://127.0.0.1:9090","secret":""}"#,
+        )
+        .unwrap();
+        let (loaded, first_run) = load_or_init_settings(dir.path());
+        assert!(!first_run);
+        assert_eq!(loaded.appearance_mode, "system");
+        assert_eq!(loaded.theme_id, "native");
+        assert_eq!(loaded.accent_id, "blue");
+        assert_eq!(loaded.chart_palette_id, "classic");
+        assert_eq!(loaded.vibrancy, "auto");
     }
 }
