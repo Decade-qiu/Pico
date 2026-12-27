@@ -109,7 +109,7 @@ fn process_identity_and_privacy() {
     let mut get = |s, start, private| {
         ranks
             .read(
-                vec![Proc {
+                &[Proc {
                     pid: 42,
                     start,
                     cpu: s * 1500000000,
@@ -118,7 +118,7 @@ fn process_identity_and_privacy() {
                 }],
                 t + Duration::from_secs(s),
                 private,
-                |_, _| {
+                |_| {
                     Some(ProcessInfo {
                         name: "com.apple.WebKit.Networking".into(),
                         display_name: Some("Visible Networking".into()),
@@ -128,6 +128,7 @@ fn process_identity_and_privacy() {
                 },
             )
             .unwrap()
+            .to_value(&ProcessQuery::default())
     };
     assert!(get(0, 1, false)["rows"][0]["cpu"].is_null());
     let row = &get(2, 1, false)["rows"][0];
@@ -188,7 +189,7 @@ fn privacy_change_rejects_late_process_result() {
             Completion {
                 idx: 0,
                 generation,
-                result: Ok(json!(99)),
+                result: SamplePayload::Value(Ok(json!(99))),
                 sampler: Sampler::default(),
                 at: 0
             },
@@ -295,29 +296,28 @@ fn native_sources() {
             let rows = result.unwrap();
             eprintln!("physical present: {}", network(&rows, None).is_some());
         } else if source == Source::Processes {
-            let value = result.unwrap();
-            let rows = value["rows"].as_array().unwrap();
-            let with_threads = rows.iter().filter(|r| r["threads"].is_number()).count();
-            let with_user = rows.iter().filter(|r| r["user"].is_string()).count();
+            let snap = s.sample_processes(false).unwrap();
+            let with_threads = snap.rows.iter().filter(|r| r.threads.is_some()).count();
+            let with_user = snap.rows.iter().filter(|r| r.user.is_some()).count();
             eprintln!(
                 "Readable processes: {}, with threads: {with_threads}, with owner: {with_user}",
-                rows.len()
+                snap.rows.len()
             );
-            let helpers = rows
+            let helpers = snap
+                .rows
                 .iter()
                 .filter(|r| {
-                    r["name"]
-                        .as_str()
-                        .is_some_and(|s| s.to_lowercase().contains("pico"))
-                        && r["executable"]
-                            .as_str()
+                    r.name.to_lowercase().contains("pico")
+                        && r.executable
+                            .as_deref()
                             .is_some_and(|s| s.starts_with("com.apple."))
                 })
                 .count();
             eprintln!("Apple helpers matched by Pico display name: {helpers}");
-            assert!(rows
+            assert!(snap
+                .rows
                 .iter()
-                .any(|r| r["pid"] == std::process::id() && r["name"].is_string()));
+                .any(|r| r.pid == Some(std::process::id() as u64) && !r.name.is_empty()));
         } else {
             eprintln!("{source:?} {result:?}");
         }
@@ -480,7 +480,19 @@ fn background_hide_and_grace_expiration_notify_closed_and_respect_cancellation()
             }),
         )
         .unwrap();
+    monitor
+        .set_processes(
+            2,
+            ProcessControl {
+                revision: 1,
+                active: true,
+            },
+        )
+        .unwrap();
+    let token = monitor.arm_process_grace();
     monitor.hide_background();
+    assert!(!monitor.processes_active());
+    assert!(!monitor.process_grace_is(token));
     assert!(!monitor.has_subscription(2));
     assert_eq!(rx2.try_recv().unwrap(), json!({"epoch": 2, "closed": true}));
 }
@@ -502,7 +514,7 @@ fn paused_processes_have_no_timer_and_discard_in_flight_results() {
             Completion {
                 idx: 0,
                 generation,
-                result: Ok(json!("old")),
+                result: SamplePayload::Value(Ok(json!("old"))),
                 sampler: Sampler::default(),
                 at: 0
             },
@@ -522,13 +534,35 @@ fn background_sources_follow_trends_and_menu_temperature() {
         ("battery", BatteryTemp),
         ("ssd", Ssd),
     ] {
-        let temperature = Source::temperature(preference);
+        let cfg: MonitorSettings = serde_json::from_value(json!({
+            "enabled":["temperature"], "temperatureSource": preference
+        }))
+        .unwrap();
         let active: Vec<_> = SOURCES
             .into_iter()
-            .filter(|src| src.needed_in_background(temperature))
+            .filter(|src| src.background_request(&cfg, false).is_some())
             .collect();
         assert_eq!(active, [Cpu, Memory, Interfaces, expected, Volume]);
+        assert_eq!(
+            Cpu.background_request(&cfg, false),
+            Some(Request { mode: 0, period: 2 })
+        );
+        if expected == Sensors {
+            assert_eq!(
+                Sensors.background_request(&cfg, false).unwrap().mode,
+                if preference == "gpuMax" { 2 } else { 1 }
+            );
+        }
     }
+    let icon = MonitorSettings::default();
+    for src in [Cpu, Memory, Interfaces] {
+        assert_eq!(
+            src.background_request(&icon, false),
+            Some(Request { mode: 0, period: 5 })
+        );
+    }
+    assert_eq!(Sensors.background_request(&icon, false), None);
+    assert!(Sensors.background_request(&icon, true).is_some());
 }
 
 #[test]
@@ -549,11 +583,13 @@ fn timer_matrix_and_slow_samples() {
     let c = Completion {
         idx: 1,
         generation: slot.generation,
-        result: Ok(json!(7)),
+        result: SamplePayload::Value(Ok(json!(7))),
         sampler: Sampler::default(),
         at: 1,
     };
-    let stale = slot.finish(c, now + Duration::from_secs(6)).unwrap();
+    let FinishedSample::Value(stale) = slot.finish(c, now + Duration::from_secs(6)).unwrap() else {
+        panic!("expected value completion");
+    };
     assert_eq!(stale["state"], "stale");
     assert!(stale.get("value").is_none());
     assert!(slot.sampler.is_none());
@@ -574,21 +610,167 @@ fn all_processes_including_idle_and_private_names() {
     let now = Instant::now();
     let mut calls = 0;
     let first = ranks
-        .read(rows.clone(), now, false, |_, _| {
+        .read(&rows, now, false, |_| {
             calls += 1;
             Some(ProcessInfo {
                 name: "same".into(),
                 ..Default::default()
             })
         })
-        .unwrap();
+        .unwrap()
+        .to_value(&ProcessQuery::default());
     assert_eq!(calls, 20);
+    assert_eq!(first["totalCount"], 20);
+    assert_eq!(first["matchedCount"], 20);
     assert_eq!(first["rows"][19]["memory"], 200);
     let next = ranks
-        .read(rows, now + Duration::from_secs(3), true, |_, _| panic!())
-        .unwrap();
+        .read(&rows, now + Duration::from_secs(3), true, |_| panic!())
+        .unwrap()
+        .to_value(&ProcessQuery::default());
     assert_eq!(next["rows"].as_array().unwrap().len(), 20);
     assert_eq!(next["rows"][0]["cpu"], 0.);
+}
+
+#[test]
+fn process_snapshot_filters_sorts_naturally_and_slices_in_rust() {
+    let snap = ProcessSnapshot {
+        private: false,
+        basis: "footprint",
+        rows: (0..250u64)
+            .map(|i| ProcessEntry {
+                name: format!("app {i}"),
+                executable: (i % 5 == 0).then(|| format!("com.apple.WebKit.{i}")),
+                pid: Some(100 + i),
+                user: Some(if i % 2 == 0 { "root" } else { "Guest" }.into()),
+                threads: if i == 7 {
+                    None
+                } else {
+                    Some((i % 12) as u32 + 1)
+                },
+                cpu: if i == 5 { None } else { Some(i as f64) },
+                cpu_ms: i * 100,
+                memory: 250 - i,
+                read: i,
+                written: i * 10,
+            })
+            .collect(),
+    };
+
+    // Top-N CPU desc keeps missing CPU last and returns only the requested slice.
+    let top = snap.to_value(&ProcessQuery {
+        revision: 1,
+        query: String::new(),
+        sort_by: "cpu".into(),
+        desc: true,
+        offset: 0,
+        limit: 20,
+    });
+    assert_eq!(top["totalCount"], 250);
+    assert_eq!(top["matchedCount"], 250);
+    assert_eq!(top["offset"], 0);
+    assert_eq!(top["rows"].as_array().unwrap().len(), 20);
+    assert_eq!(top["rows"][0]["cpu"], 249.0);
+    assert_eq!(top["rows"][19]["cpu"], 230.0);
+
+    // Tail slice includes null CPU at the very end for both desc and asc.
+    let tail_desc = snap.to_value(&ProcessQuery {
+        revision: 2,
+        query: String::new(),
+        sort_by: "cpu".into(),
+        desc: true,
+        offset: 245,
+        limit: 20,
+    });
+    assert_eq!(tail_desc["rows"].as_array().unwrap().len(), 5);
+    assert!(tail_desc["rows"][4]["cpu"].is_null());
+
+    let head_asc = snap.to_value(&ProcessQuery {
+        revision: 3,
+        query: String::new(),
+        sort_by: "cpu".into(),
+        desc: false,
+        offset: 0,
+        limit: 10,
+    });
+    assert_eq!(head_asc["rows"][0]["cpu"], 0.0);
+    let tail_asc = snap.to_value(&ProcessQuery {
+        revision: 4,
+        query: String::new(),
+        sort_by: "cpu".into(),
+        desc: false,
+        offset: 249,
+        limit: 10,
+    });
+    assert!(tail_asc["rows"][0]["cpu"].is_null());
+
+    // Natural case-insensitive name sort orders app 2 before app 10.
+    let names = snap.to_value(&ProcessQuery {
+        revision: 5,
+        query: String::new(),
+        sort_by: "name".into(),
+        desc: false,
+        offset: 0,
+        limit: 12,
+    });
+    let ordered: Vec<&str> = names["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        ordered,
+        [
+            "app 0", "app 1", "app 2", "app 3", "app 4", "app 5", "app 6", "app 7", "app 8",
+            "app 9", "app 10", "app 11"
+        ]
+    );
+
+    // Search matches name, executable, user, and PID case-insensitively.
+    let by_name = snap.to_value(&ProcessQuery {
+        query: "  APP 247 ".into(),
+        ..Default::default()
+    });
+    assert_eq!(by_name["matchedCount"], 1);
+    assert_eq!(by_name["rows"][0]["pid"], 347);
+
+    let by_exec = snap.to_value(&ProcessQuery {
+        query: "webkit.245".into(),
+        ..Default::default()
+    });
+    assert_eq!(by_exec["matchedCount"], 1);
+    assert_eq!(by_exec["rows"][0]["pid"], 345);
+
+    let by_user = snap.to_value(&ProcessQuery {
+        query: "guest".into(),
+        limit: 50,
+        ..Default::default()
+    });
+    assert_eq!(by_user["matchedCount"], 125);
+    assert_eq!(by_user["rows"].as_array().unwrap().len(), 50);
+
+    let by_pid = snap.to_value(&ProcessQuery {
+        query: "349".into(),
+        ..Default::default()
+    });
+    assert_eq!(by_pid["matchedCount"], 1);
+    assert_eq!(by_pid["rows"][0]["name"], "app 249");
+
+    // Memory and written sorting work across the full snapshot before slicing.
+    let by_mem = snap.to_value(&ProcessQuery {
+        sort_by: "memory".into(),
+        desc: true,
+        limit: 3,
+        ..Default::default()
+    });
+    assert_eq!(by_mem["rows"][0]["memory"], 250);
+    let by_written = snap.to_value(&ProcessQuery {
+        sort_by: "written".into(),
+        desc: true,
+        limit: 3,
+        ..Default::default()
+    });
+    assert_eq!(by_written["rows"][0]["written"], 2490);
 }
 
 #[cfg(target_os = "macos")]
@@ -648,6 +830,39 @@ async fn live_channel_stops_on_hide_even_when_mihomo_is_paused() {
     .await
     .unwrap();
     assert_eq!(running["processControl"]["active"], true);
+    assert!(running["samples"]["processes"]["value"]["rows"]
+        .as_array()
+        .is_some_and(|rows| rows.len() <= samples::DEFAULT_PROCESS_LIMIT));
+    // Updating the process query re-slices immediately without waiting for the 3s poll.
+    monitor
+        .set_process_query(
+            1,
+            ProcessQuery {
+                revision: 1,
+                query: std::process::id().to_string(),
+                sort_by: "pid".into(),
+                desc: false,
+                offset: 0,
+                limit: 10,
+            },
+        )
+        .unwrap();
+    let queried = tokio::time::timeout(Duration::from_millis(800), async {
+        loop {
+            let frame = rx.recv().await.unwrap();
+            if frame["samples"]["processes"]["value"]["queryRevision"] == 1 {
+                break frame;
+            }
+        }
+    })
+    .await
+    .unwrap();
+    let queried_rows = queried["samples"]["processes"]["value"]["rows"]
+        .as_array()
+        .unwrap();
+    assert!(queried_rows
+        .iter()
+        .any(|r| r["pid"] == std::process::id() as u64));
     monitor.pause_processes();
     let idle = tokio::time::timeout(Duration::from_secs(3), rx.recv())
         .await

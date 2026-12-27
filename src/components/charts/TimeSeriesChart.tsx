@@ -216,39 +216,47 @@ export function TimeSeriesChart(props: TimeSeriesChartProps) {
     return null;
   });
 
+  // uPlot uses real nulls to break paths. Keep those in reusable JS
+  // arrays, and use dense numeric buffers for uninterrupted log series.
+  let dense = [new Float64Array(0), new Float64Array(0)];
+  const sparse: (number | null)[][] = [[], [], [], []];
+  let lastHoverIdx: number | null | undefined;
   const plotData = createMemo<uPlot.AlignedData>(() => {
     const raw = props.data;
     const states = props.bucketStates;
     const from = props.coveredFrom;
     const log = props.scaleMode === "log";
     const cmp = overlayEnabled() ? props.compareSeries : null;
+    const len = raw[0].length;
+    const masked = from === null || (from !== undefined && raw[0][0] < from) ||
+      states?.some((state, i) => state === "future" ||
+        ((state === "uncollected" || state === "unknown") && raw[1][i] + raw[2][i] === 0));
+    if (!masked && !log && !cmp) return raw;
 
-    const mapCur = (v: number, i: number): number | null => {
-      if (from === null) return null;
-      if (from !== undefined && raw[0][i] < from) return null;
-      const st = states?.[i];
-      if (st === "future") return null;
-      if ((st === "uncollected" || st === "unknown") && (raw[1][i] ?? 0) + (raw[2][i] ?? 0) === 0) {
-        return null;
-      }
-      return log ? toSymlog(v) : v;
-    };
-
-    const dnSeries = raw[1].map(mapCur);
-    const upSeries = raw[2].map(mapCur);
-
-    if (!cmp) {
-      return [raw[0], dnSeries, upSeries];
+    const project = (v: number) => log ? toSymlog(v) : v;
+    if (!masked && log && dense[0].length !== len) {
+      dense = [new Float64Array(len), new Float64Array(len)];
     }
-
-    const mapCmp = (v: number | null | undefined): number | null => {
-      if (v == null || !Number.isFinite(v)) return null;
-      return log ? toSymlog(v) : v;
-    };
-
-    const cmpDn = raw[0].map((_, i) => mapCmp(cmp.down[i]));
-    const cmpUp = raw[0].map((_, i) => mapCmp(cmp.up[i]));
-    return [raw[0], dnSeries, upSeries, cmpDn, cmpUp];
+    const down = masked ? sparse[0] : log ? dense[0] : raw[1];
+    const up = masked ? sparse[1] : log ? dense[1] : raw[2];
+    if (masked) sparse[0].length = sparse[1].length = len;
+    if (cmp) sparse[2].length = sparse[3].length = len;
+    for (let i = 0; i < len; i++) {
+      if (masked || log) {
+        const state = states?.[i];
+        const gap = from === null || (from !== undefined && raw[0][i] < from) ||
+          state === "future" || ((state === "uncollected" || state === "unknown") &&
+          raw[1][i] + raw[2][i] === 0);
+        down[i] = gap ? null : project(raw[1][i]);
+        up[i] = gap ? null : project(raw[2][i]);
+      }
+      if (cmp) {
+        const d = cmp.down[i], u = cmp.up[i];
+        sparse[2][i] = d != null && Number.isFinite(d) ? project(d) : null;
+        sparse[3][i] = u != null && Number.isFinite(u) ? project(u) : null;
+      }
+    }
+    return cmp ? [raw[0], down, up, sparse[2], sparse[3]] : [raw[0], down, up];
   });
 
   onMount(() => {
@@ -460,7 +468,9 @@ export function TimeSeriesChart(props: TimeSeriesChartProps) {
         ],
         setCursor: [
           (u) => {
-            const idx = u.cursor.idx;
+            const idx = u.cursor.idx ?? null;
+            if (idx === lastHoverIdx) return;
+            lastHoverIdx = idx;
             if (idx == null || idx < 0 || idx >= latestRawData[0].length) {
               setHoverInfo(null);
               return;
@@ -520,6 +530,7 @@ export function TimeSeriesChart(props: TimeSeriesChartProps) {
     latestBucketSec = untrack(() => props.bucketSec);
     latestBucketStates = untrack(() => props.bucketStates);
     latestCompare = untrack(() => props.compareSeries);
+    lastHoverIdx = undefined;
     setHoverInfo(null);
     plot = new uPlot(opts, untrack(plotData), containerRef);
   });
@@ -531,6 +542,7 @@ export function TimeSeriesChart(props: TimeSeriesChartProps) {
     latestBucketStates = props.bucketStates;
     latestCompare = props.compareSeries;
     if (plot && latestRawData[0].length > 0) {
+      lastHoverIdx = undefined;
       plot.setData(plotData());
     }
   });

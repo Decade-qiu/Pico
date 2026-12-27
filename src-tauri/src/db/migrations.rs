@@ -122,6 +122,11 @@ pub fn run_migrations(conn: &Connection) -> Result<(), String> {
             PRIMARY KEY (bucket_ts, app_id, domain_id, proxy_id, rule_id, client_id, protocol)
         ) WITHOUT ROWID;
 
+        -- WITHOUT ROWID appends the remaining primary key (bucket_ts first).
+        -- Orphan checks can stop at the first retained row for each candidate.
+        CREATE INDEX IF NOT EXISTS idx_minute_domain ON stats_minute(domain_id);
+        CREATE INDEX IF NOT EXISTS idx_process_minute_domain ON stats_process_minute(domain_id);
+
         CREATE TABLE IF NOT EXISTS stats_hour (
             bucket_ts  INTEGER NOT NULL,
             app_id     INTEGER NOT NULL,

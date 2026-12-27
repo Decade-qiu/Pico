@@ -160,8 +160,11 @@ int pico_swap(uint64_t *out) {
 
 typedef struct {
     uint64_t pid, start, cpu, bytes, read, written;
+    uint32_t uid, threads;
+    uint8_t has_uid, has_info;
+    uint8_t name[62];
 } Proc;
-int pico_processes(Proc *out, int cap) {
+int pico_processes(Proc *out, int cap, bool include_info) {
     if (!out)
         return proc_listallpids(NULL, 0);
     pid_t *pids = calloc(cap, sizeof(pid_t));
@@ -171,16 +174,38 @@ int pico_processes(Proc *out, int cap) {
     mach_timebase_info_data_t tb;
     if (!mach_timebase_info(&tb) && tb.denom) {
         for (int i = 0; i < MIN(n, cap); i++) {
+            pid_t pid = pids[i];
+            if (pid <= 0)
+                continue;
             struct rusage_info_v2 r;
-            if (pids[i] <= 0 || proc_pid_rusage(pids[i], RUSAGE_INFO_V2, (rusage_info_t *)&r))
+            if (proc_pid_rusage(pid, RUSAGE_INFO_V2, (rusage_info_t *)&r))
                 continue;
             __uint128_t ns = ((__uint128_t)r.ri_user_time + r.ri_system_time) * tb.numer / tb.denom;
-            out[total++] = (Proc){pids[i],
-                                  r.ri_proc_start_abstime,
-                                  ns,
-                                  r.ri_phys_footprint,
-                                  r.ri_diskio_bytesread,
-                                  r.ri_diskio_byteswritten};
+            Proc row = {
+                .pid = (uint64_t)pid,
+                .start = r.ri_proc_start_abstime,
+                .cpu = (uint64_t)ns,
+                .bytes = r.ri_phys_footprint,
+                .read = r.ri_diskio_bytesread,
+                .written = r.ri_diskio_byteswritten,
+            };
+            if (include_info) {
+                struct proc_taskallinfo info;
+                if (proc_pidinfo(pid, PROC_PIDTASKALLINFO, 0, &info, sizeof(info)) == sizeof(info)) {
+                    row.uid = info.pbsd.pbi_uid;
+                    row.has_uid = 1;
+                    row.has_info = 1;
+                    if (info.ptinfo.pti_threadnum > 0)
+                        row.threads = (uint32_t)info.ptinfo.pti_threadnum;
+                    if (info.pbsd.pbi_name[0])
+                        strlcpy((char *)row.name, info.pbsd.pbi_name, sizeof(row.name));
+                    else if (info.pbsd.pbi_comm[0])
+                        strlcpy((char *)row.name, info.pbsd.pbi_comm, sizeof(row.name));
+                }
+                if (!row.name[0])
+                    proc_name(pid, (char *)row.name, (int)sizeof(row.name));
+            }
+            out[total++] = row;
         }
     }
     free(pids);
@@ -199,20 +224,6 @@ char *pico_application_names(void) {
         }
         return pico_json(names);
     }
-}
-bool pico_process_info(int pid, uint64_t start, char *out, int size, uint32_t *uid, uint32_t *threads) {
-    struct proc_taskallinfo info = {};
-    if (proc_pidinfo(pid, PROC_PIDTASKALLINFO, 0, &info, sizeof(info)) == sizeof(info)) {
-        *uid = info.pbsd.pbi_uid;
-        if (info.ptinfo.pti_threadnum > 0)
-            *threads = info.ptinfo.pti_threadnum;
-        strlcpy(out, info.pbsd.pbi_name, MIN((size_t)size, sizeof(info.pbsd.pbi_name)));
-    }
-    if (!out[0])
-        proc_name(pid, out, size);
-    // Don't attach the name or owner of a replacement process to this sample.
-    struct rusage_info_v0 r;
-    return !proc_pid_rusage(pid, RUSAGE_INFO_V0, (rusage_info_t *)&r) && r.ri_proc_start_abstime == start;
 }
 bool pico_user_name(uint32_t uid, char *out, int size) {
     struct passwd pwd, *result = NULL;
@@ -275,6 +286,26 @@ static NSDictionary *interfaceKinds(NSDictionary *adapters) {
     }
 }
 
+// Byte counters and kernel flags are always fresh. Refresh configd metadata
+// on interface changes and at most every 30s while the interfaces are stable.
+static NSDictionary *interfaceLinks(NSDictionary *names) {
+    static NSDictionary *known, *links;
+    static NSTimeInterval expires;
+    static NSObject *lock;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ lock = [NSObject new]; });
+    @synchronized(lock) {
+        NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
+        if (now >= expires || ![known isEqualToDictionary:names]) {
+            links = CFBridgingRelease(SCDynamicStoreCopyMultiple(
+                NULL, NULL, (__bridge CFArrayRef) @[ @"State:/Network/Interface/.*/Link" ]));
+            known = [names copy];
+            expires = now + 30;
+        }
+        return links;
+    }
+}
+
 char *pico_interfaces(void) {
     @autoreleasepool {
         NSData *data = routes();
@@ -295,8 +326,7 @@ char *pico_interfaces(void) {
         }
         if_freenameindex(list);
         NSDictionary *kinds = interfaceKinds(adapters);
-        NSDictionary *links = CFBridgingRelease(SCDynamicStoreCopyMultiple(
-            NULL, NULL, (__bridge CFArrayRef) @[ @"State:/Network/Interface/.*/Link" ]));
+        NSDictionary *links = interfaceLinks(names);
         NSMutableArray *rows = [NSMutableArray array];
         const uint8_t *p = data.bytes;
         for (size_t off = 0; off < data.length;) {

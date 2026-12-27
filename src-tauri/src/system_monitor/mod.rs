@@ -1,6 +1,6 @@
 //! Trend sampling lives for the lifetime of Pico. Process enumeration requires
 //! an explicit start in the current panel subscription, then a one-minute grace
-//! period after the window loses focus or hides before sampling stops.
+//! period on blur. Hiding the window ends the subscription immediately.
 //! No database, controller or traffic subscription is involved.
 mod history;
 #[cfg(target_os = "macos")]
@@ -15,7 +15,8 @@ pub mod settings;
 
 use crate::state::AppState;
 use parking_lot::Mutex;
-use samples::{Sample, Sampler};
+pub use samples::ProcessQuery;
+use samples::{ProcessSnapshot, Sample, Sampler};
 use serde_json::{json, Value};
 use std::{
     collections::BTreeMap,
@@ -37,6 +38,7 @@ pub struct ProcessControl {
 #[derive(Clone)]
 struct Panel {
     processes: ProcessControl,
+    process_query: ProcessQuery,
     id: u64,
     channel: Channel<Value>,
 }
@@ -45,6 +47,7 @@ struct View {
     visible: bool,
     sub: Option<Panel>,
     process_grace: u64,
+    blurred: bool,
 }
 #[derive(Default)]
 pub struct Monitor {
@@ -63,16 +66,17 @@ impl Monitor {
         self.reset.fetch_add(1, Ordering::Relaxed);
         self.changed.notify_one();
     }
+    pub fn is_visible(&self) -> bool {
+        self.view.lock().visible
+    }
     pub fn visibility(&self, visible: bool) -> bool {
         let mut view = self.view.lock();
         let changed = view.visible != visible;
         view.visible = visible;
-        if !visible {
-            let previous = view.sub.take();
-            drop(view);
-            if previous.is_some() {
-                self.changed.notify_one()
-            }
+        let previous = if !visible { view.sub.take() } else { None };
+        drop(view);
+        if changed || previous.is_some() {
+            self.changed.notify_one();
         }
         changed
     }
@@ -86,6 +90,7 @@ impl Monitor {
             id,
             channel,
             processes: ProcessControl::default(),
+            process_query: ProcessQuery::default(),
         });
         drop(view);
         drop(previous);
@@ -98,22 +103,28 @@ impl Monitor {
             .send(json!({"epoch": panel.id, "closed": true}));
     }
 
-    pub fn foreground(&self) {
+    pub fn foreground(&self) -> bool {
         let mut view = self.view.lock();
+        let revealed = !view.visible;
         view.process_grace = view.process_grace.wrapping_add(1);
         view.visible = true;
+        view.blurred = false;
+        self.changed.notify_one();
+        revealed
     }
 
     pub fn hide_background(&self) {
         let previous = {
             let mut view = self.view.lock();
+            view.process_grace = view.process_grace.wrapping_add(1);
+            view.blurred = false;
             view.visible = false;
             view.sub.take()
         };
         if let Some(panel) = previous {
             Self::notify_closed(panel);
-            self.changed.notify_one();
         }
+        self.changed.notify_one();
     }
 
     pub fn has_subscription(&self, id: u64) -> bool {
@@ -128,6 +139,18 @@ impl Monitor {
         // Ignore delayed toggle commands, including a Start delivered after Pause.
         if next.revision > panel.processes.revision {
             panel.processes = next;
+            self.changed.notify_one();
+        }
+        Ok(())
+    }
+
+    pub fn set_process_query(&self, id: u64, next: ProcessQuery) -> Result<(), String> {
+        let mut view = self.view.lock();
+        let Some(panel) = view.sub.as_mut().filter(|p| p.id == id) else {
+            return Err("stale".into());
+        };
+        if next.revision >= panel.process_query.revision && panel.process_query != next {
+            panel.process_query = next;
             self.changed.notify_one();
         }
         Ok(())
@@ -153,11 +176,15 @@ impl Monitor {
     pub fn arm_process_grace(&self) -> u64 {
         let mut view = self.view.lock();
         view.process_grace = view.process_grace.wrapping_add(1);
+        view.blurred = true;
+        self.changed.notify_one();
         view.process_grace
     }
 
     pub fn cancel_process_grace(&self) {
         let mut view = self.view.lock();
+        view.blurred = false;
+        self.changed.notify_one();
         view.process_grace = view.process_grace.wrapping_add(1);
     }
 
@@ -268,12 +295,29 @@ impl Source {
             _ => Self::Sensors,
         }
     }
-    fn needed_in_background(self, temperature: Self) -> bool {
-        // Five-minute trends and the always-present context menu summary.
-        matches!(
-            self,
-            Self::Cpu | Self::Memory | Self::Interfaces | Self::Volume
-        ) || self == temperature
+    fn background_request(self, cfg: &settings::MonitorSettings, visible: bool) -> Option<Request> {
+        // Keep trend counters and the menu summary, but skip per-core and fan readings.
+        match self {
+            Self::Cpu | Self::Memory | Self::Interfaces => Some(Request {
+                mode: 0,
+                period: cfg.display_interval(),
+            }),
+            Self::Volume => Some(self.request(false)),
+            src if (visible || cfg.has("temperature"))
+                && src == Self::temperature(&cfg.temperature_source) =>
+            {
+                let mut req = src.request(false);
+                if src == Self::Sensors {
+                    req.mode = if cfg.temperature_source == "gpuMax" {
+                        2
+                    } else {
+                        1
+                    };
+                }
+                Some(req)
+            }
+            _ => None,
+        }
     }
     fn key(self) -> &'static str {
         match self {
@@ -332,10 +376,20 @@ struct Slot {
     last: Option<(Instant, i64)>,
     failures: u8,
 }
+enum SamplePayload {
+    Value(Sample),
+    Processes(Result<ProcessSnapshot, &'static str>),
+}
+
+enum FinishedSample {
+    Value(Value),
+    Processes(Result<ProcessSnapshot, &'static str>, i64),
+}
+
 struct Completion {
     idx: usize,
     generation: u64,
-    result: Sample,
+    result: SamplePayload,
     sampler: Sampler,
     at: i64,
 }
@@ -385,7 +439,11 @@ impl Slot {
         let generation = self.generation;
         let tx = tx.clone();
         tokio::task::spawn_blocking(move || {
-            let result = sampler.sample(SOURCES[idx], req.mode, reset);
+            let result = if SOURCES[idx] == Source::Processes {
+                SamplePayload::Processes(sampler.sample_processes(req.mode != 0))
+            } else {
+                SamplePayload::Value(sampler.sample(SOURCES[idx], req.mode, reset))
+            };
             let _ = tx.blocking_send(Completion {
                 idx,
                 generation,
@@ -395,21 +453,24 @@ impl Slot {
             });
         });
     }
-    fn finish(&mut self, c: Completion, now: Instant) -> Option<Value> {
+    fn finish(&mut self, c: Completion, now: Instant) -> Option<FinishedSample> {
         let start = self.running.take()?;
         if self.generation != c.generation {
             return None;
         }
         let req = self.request?;
         let period = Duration::from_secs(req.period);
-        let sample = if now.duration_since(start) > period.max(Duration::from_secs(2)) {
-            Err("stale")
-        } else {
-            c.result
+        let stale = now.duration_since(start) > period.max(Duration::from_secs(2));
+        let err = match &c.result {
+            _ if stale => Some("stale"),
+            SamplePayload::Value(Err(reason)) | SamplePayload::Processes(Err(reason)) => {
+                Some(*reason)
+            }
+            SamplePayload::Value(Ok(_)) | SamplePayload::Processes(Ok(_)) => None,
         };
-        match sample {
-            Err("denied" | "unsupported") => self.due = None,
-            Err("error" | "stale") => {
+        match err {
+            Some("denied" | "unsupported") => self.due = None,
+            Some("error" | "stale") => {
                 self.failures = self.failures.saturating_add(1);
                 self.due = Some(now + period * (1 << self.failures.min(4)));
             }
@@ -421,7 +482,14 @@ impl Slot {
                 }
             }
         }
-        Some(reading(sample, c.at))
+        Some(match c.result {
+            SamplePayload::Value(sample) => {
+                FinishedSample::Value(reading(if stale { Err("stale") } else { sample }, c.at))
+            }
+            SamplePayload::Processes(sample) => {
+                FinishedSample::Processes(if stale { Err("stale") } else { sample }, c.at)
+            }
+        })
     }
 }
 fn fresh(values: &Readings, slots: &[Slot]) -> Readings {
@@ -464,7 +532,9 @@ async fn run(app: Option<AppHandle>, state: Arc<AppState>) {
     let mut latest = Readings::new();
     let mut history = history::History::default();
     let mut process_run = None;
-    let mut pending_processes = None;
+    let mut latest_processes: Option<(i64, Result<ProcessSnapshot, &'static str>)> = None;
+    let mut process_sample_seq = 0u64;
+    let mut sent_processes: Option<(u64, ProcessQuery)> = None;
     let mut first_frame = true;
     let (tx, mut rx) = mpsc::channel(SOURCES.len());
     let mut reset = 0;
@@ -475,7 +545,10 @@ async fn run(app: Option<AppHandle>, state: Arc<AppState>) {
     platform::events(true);
     loop {
         let now = Instant::now();
-        let panel = monitor.view.lock().sub.clone();
+        let (panel, visible, blurred) = {
+            let view = monitor.view.lock();
+            (view.sub.clone(), view.visible, view.blurred)
+        };
         if *shutdown.borrow() {
             break;
         }
@@ -490,7 +563,10 @@ async fn run(app: Option<AppHandle>, state: Arc<AppState>) {
             epoch = panel.as_ref().map(|p| p.id);
             first_frame = true;
             publisher = epoch.map(|_| {
-                if latest.get("cpu").is_none_or(|v| v["state"] == "warming") {
+                // Changing from aggregate to per-core ticks also needs two samples.
+                if slots[Source::Cpu as usize].request != Some(Source::Cpu.request(private))
+                    || latest.get("cpu").is_none_or(|v| v["state"] == "warming")
+                {
                     now + Duration::from_millis(500)
                 } else {
                     now
@@ -501,7 +577,7 @@ async fn run(app: Option<AppHandle>, state: Arc<AppState>) {
             .as_ref()
             .filter(|p| p.processes.active)
             .map(|p| (p.id, p.processes.revision));
-        let temperature = Source::temperature(&cfg.temperature_source);
+        let detailed = panel.is_some() && !blurred;
         for (idx, slot) in slots.iter_mut().enumerate() {
             let src = SOURCES[idx];
             // Hardware reprobes must not discard healthy counter baselines.
@@ -521,22 +597,43 @@ async fn run(app: Option<AppHandle>, state: Arc<AppState>) {
                 // A late blocking result from a previous run fails the generation check.
                 let request = next_run.map(|_| src.request(private));
                 if slot.configure(request, retry || process_run != next_run, now) {
-                    pending_processes = None;
+                    latest_processes = None;
+                    sent_processes = None;
                 }
                 process_run = next_run;
-            } else if panel.is_some() || src.needed_in_background(temperature) {
-                slot.configure(Some(src.request(private)), retry, now);
-            } else if slot.configure(None, false, now) {
-                // Don't publish a previous session's reading while the source restarts.
-                latest.remove(src.key());
+            } else {
+                let request = if detailed {
+                    Some(src.request(private))
+                } else {
+                    src.background_request(&cfg, visible && !blurred)
+                };
+                if slot.configure(request, retry, now) {
+                    latest.remove(src.key());
+                }
             }
             slot.start(idx, now, reset, &tx);
         }
+        let processes_dirty = panel.as_ref().is_some_and(|p| {
+            p.processes.active
+                && latest_processes.is_some()
+                && sent_processes.as_ref() != Some(&(process_sample_seq, p.process_query.clone()))
+        });
+        if processes_dirty && !blurred {
+            publisher = Some(now);
+        }
         if let Some(p) = panel.filter(|_| publisher.is_some_and(|d| d <= now)) {
-            publisher = Some(now + Duration::from_secs(1));
+            publisher = Some(now + Duration::from_secs(if blurred { 3 } else { 1 }));
             let mut data = fresh(&latest, &slots);
-            if let Some(rows) = pending_processes.take() {
-                data.insert("processes", rows);
+            let mut included_processes = false;
+            if processes_dirty {
+                if let Some((at, result)) = latest_processes.as_ref() {
+                    let rendered = match result {
+                        Ok(snap) => reading(Ok(snap.to_value(&p.process_query)), *at),
+                        Err(reason) => reading(Err(reason), *at),
+                    };
+                    data.insert("processes", rendered);
+                    included_processes = true;
+                }
             }
             let (pressure, thermal) = platform::levels();
             data.insert("pressure", reading(pressure, wall()));
@@ -559,6 +656,8 @@ async fn run(app: Option<AppHandle>, state: Arc<AppState>) {
                 first_frame = true;
             } else if p.channel.send(frame).is_err() {
                 monitor.unsubscribe(p.id);
+            } else if included_processes {
+                sent_processes = Some((process_sample_seq, p.process_query.clone()));
             }
         }
         let tray_due = app.as_ref().and_then(|app| {
@@ -576,13 +675,17 @@ async fn run(app: Option<AppHandle>, state: Arc<AppState>) {
             _=monitor.changed.notified()=>{},
             Some(c)=rx.recv()=>{
                 let idx=c.idx;
-                if let Some(value)=slots[idx].finish(c,Instant::now()){
-                    let src = SOURCES[idx];
-                    if src == Source::Processes {
-                        pending_processes = Some(value);
-                    } else {
-                        history.record(src, &value);
-                        latest.insert(src.key(), value);
+                if let Some(finished)=slots[idx].finish(c,Instant::now()){
+                    match finished {
+                        FinishedSample::Processes(result, at) => {
+                            latest_processes = Some((at, result));
+                            process_sample_seq = process_sample_seq.wrapping_add(1);
+                        }
+                        FinishedSample::Value(value) => {
+                            let src = SOURCES[idx];
+                            history.record(src, &value);
+                            latest.insert(src.key(), value);
+                        }
                     }
                 }
             }
@@ -599,15 +702,20 @@ async fn run(app: Option<AppHandle>, state: Arc<AppState>) {
 
 pub fn note_panel_foreground(app: &AppHandle) {
     let state = app.state::<Arc<AppState>>();
-    state.monitor.foreground();
+    state.readers.set_visible(true);
+    if state.monitor.foreground() {
+        state.trigger_flush_async();
+    }
 }
 
 pub fn note_panel_background(app: &AppHandle, hide_panel: bool) {
     let state = app.state::<Arc<AppState>>();
+    if hide_panel {
+        state.readers.set_visible(false);
+        state.monitor.hide_background();
+        return;
+    }
     if !state.monitor.processes_active() {
-        if hide_panel {
-            state.monitor.hide_background();
-        }
         return;
     }
     let token = state.monitor.arm_process_grace();

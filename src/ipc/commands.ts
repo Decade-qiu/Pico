@@ -2,7 +2,7 @@ import { defaultMonitor } from "./types";
 import { invoke } from "@tauri-apps/api/core";
 import type {
   AppSettings,
-  Navigation, ProcessControl, SystemCapabilities,
+  Navigation, ProcessControl, ProcessQuery, SystemCapabilities,
   AuditDetail,
   AuditDetailResponse,
   BucketInspectRequest,
@@ -39,7 +39,8 @@ const isTauri = () => typeof window !== "undefined" && "__TAURI_INTERNALS__" in 
 export async function getOverviewSnapshot(
   filter: TrafficFilter,
   domainMode: DomainMode,
-  proxyMode: ProxyMode
+  proxyMode: ProxyMode,
+  automatic = false
 ): Promise<OverviewSnapshot> {
   if (!isTauri()) {
     const now = Math.floor(Date.now() / 1000);
@@ -67,6 +68,7 @@ export async function getOverviewSnapshot(
     filter,
     domainMode,
     proxyMode,
+    automatic,
   });
 }
 
@@ -605,6 +607,11 @@ export async function openClashClient(clientName: string): Promise<void> {
 
 export function setProcessMonitor(subId: number, control: ProcessControl): Promise<void> {
   return invoke("set_process_monitor", { subId, control });
+}
+
+export function setProcessQuery(subId: number, query: ProcessQuery): Promise<void> {
+  if (!isTauri()) return Promise.resolve();
+  return invoke("set_process_query", { subId, query });
 }
 
 export async function getSystemCapabilities(retry = false): Promise<SystemCapabilities> {

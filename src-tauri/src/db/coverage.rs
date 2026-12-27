@@ -493,7 +493,7 @@ where
 
     let old_segments: Vec<CoverageSegmentRecord> = {
         let mut stmt = tx
-            .prepare(
+            .prepare_cached(
                 "SELECT start_ts, end_ts, state, reason
                  FROM coverage_segments
                  WHERE start_ts < ?1",
@@ -874,7 +874,7 @@ pub fn evaluate_coverage(
     // 1. Load detailed coverage_segments overlapping [range_start, obs_end)
     if obs_end > range_start {
         let mut stmt = conn
-            .prepare(
+            .prepare_cached(
                 "SELECT start_ts, end_ts, state, reason
                  FROM coverage_segments
                  WHERE end_ts > ?1 AND start_ts < ?2
@@ -919,7 +919,7 @@ pub fn evaluate_coverage(
     // 3. Load legacy sampling_sessions as Estimated (lower priority than verified segments)
     if obs_end > range_start {
         let mut stmt = conn
-            .prepare(
+            .prepare_cached(
                 "SELECT start_ts, end_ts
                  FROM sampling_sessions
                  WHERE end_ts > ?1 AND start_ts < ?2
@@ -949,7 +949,7 @@ pub fn evaluate_coverage(
     if obs_end > range_start {
         let (first_day, _) = local_day_bounds(range_start);
         let mut stmt = conn
-            .prepare(
+            .prepare_cached(
                 "SELECT day_ts, active_sec, estimated_sec, paused_sec, disconnected_sec, partial_sec
                  FROM coverage_daily
                  WHERE day_ts >= ?1 AND day_ts < ?2

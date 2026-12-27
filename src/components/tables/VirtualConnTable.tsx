@@ -1,5 +1,6 @@
 import { createVirtualizer } from "@tanstack/solid-virtual";
-import { createMemo, createSignal, For, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
+import { createStore, reconcile } from "solid-js/store";
 import { t } from "../../i18n";
 import type { LiveConnItem } from "../../ipc/types";
 import {
@@ -39,7 +40,19 @@ export function VirtualConnTable(props: VirtualConnTableProps) {
     },
     getScrollElement: () => scrollParentRef ?? null,
     estimateSize: () => 48,
-    overscan: 12,
+    overscan: 8,
+    getItemKey: (index) => props.items[index]?.id ?? index,
+  });
+
+  // Key the visible slice by connection, so a reorder moves its DOM and
+  // only changed counters invalidate the formatting expressions.
+  const [visibleRows, setVisibleRows] = createStore<(LiveConnItem & { top: number; height: number })[]>([]);
+  createEffect(() => {
+    const items = props.items;
+    const rows = rowVirtualizer.getVirtualItems().flatMap(({ index, start, size }) =>
+      items[index] ? [{ ...items[index], top: start, height: size }] : []
+    );
+    setVisibleRows(reconcile(rows, { key: "id" }));
   });
 
   const selectedConn = createMemo(() => {
@@ -90,158 +103,151 @@ export function VirtualConnTable(props: VirtualConnTableProps) {
               position: "relative",
             }}
           >
-            <For each={rowVirtualizer.getVirtualItems()}>
-              {(vRow) => {
-                const item = () => props.items[vRow.index];
+            <For each={visibleRows}>
+              {(row) => {
+                const isSel = () => selectedId() === row.id;
                 return (
-                  <Show when={item()}>
-                    {(conn) => {
-                      const isSel = () => selectedId() === conn().id;
-                      return (
-                        <div
-                          onClick={() =>
-                            setSelectedId(isSel() ? null : conn().id)
-                          }
-                          style={{
-                            position: "absolute",
-                            top: 0,
-                            left: 0,
-                            width: "100%",
-                            height: `${vRow.size}px`,
-                            transform: `translateY(${vRow.start}px)`,
-                            "border-color": "var(--separator-subtle)",
-                            background: isSel() ? "var(--accent-soft)" : undefined,
-                          }}
-                          class="grid grid-cols-12 gap-2.5 items-center px-4 text-xs border-b cursor-pointer hover:bg-black/[0.024] dark:hover:bg-white/[0.035] transition-colors"
-                        >
-                          <div class="col-span-2 flex items-center gap-2 min-w-0">
-                            <AppIcon
-                              name={conn().appName}
-                              iconCache={conn().iconCache}
-                              size={22}
-                            />
-                            <div class="min-w-0">
-                              <div
-                                class="font-medium truncate leading-tight"
-                                title={maskAppName(conn().appName)}
-                              >
-                                {maskAppName(conn().appName)}
-                              </div>
-                              <div
-                                class="text-[10px] truncate mt-0.5"
-                                style={{ color: "var(--label-tertiary)" }}
-                              >
-                                {conn().protocol}
-                                <Show
-                                  when={
-                                    conn().rawProcess &&
-                                    conn().rawProcess.toLowerCase() !==
-                                      conn().appName.toLowerCase()
-                                  }
-                                >
-                                  <span> · {maskProcessName(conn().rawProcess)}</span>
-                                </Show>
-                              </div>
-                            </div>
-                          </div>
-
-                          <div class="col-span-4 min-w-0">
-                            <div
-                              class="truncate font-mono text-[11.5px] leading-tight"
-                              title={maskDomain(conn().target)}
-                            >
-                              {maskDomain(conn().target)}
-                            </div>
-                            <div
-                              class="text-[10px] truncate mt-0.5"
-                              style={{ color: "var(--label-tertiary)" }}
-                              title={
-                                conn().rule.toUpperCase() === "MATCH"
-                                  ? t("overview.matchTooltip")
-                                  : maskRule(conn().rule)
-                              }
-                            >
-                              {conn().rule.toUpperCase() === "MATCH"
-                                ? `Match (${t("overview.matchFallback")})`
-                                : maskRule(conn().rule)}
-                            </div>
-                          </div>
-
-                          <div class="col-span-2 min-w-0">
-                            <span
-                              class="inline-block max-w-full truncate px-1.5 py-0.5 rounded text-[11px] font-medium"
-                              style={{
-                                background: conn().isProxy
-                                  ? "var(--accent-soft)"
-                                  : "var(--surface-control)",
-                                color: conn().isProxy
-                                  ? "var(--accent)"
-                                  : "var(--label-secondary)",
-                              }}
-                              title={maskProxyChain(conn().chain)}
-                            >
-                              {maskProxyNode(conn().exitNode)}
-                            </span>
-                          </div>
-
-                          <div class="col-span-2 text-right tabular-nums text-[11px]">
-                            <Show
-                              when={!props.isClosedTab}
-                              fallback={
-                                <span style={{ color: "var(--label-secondary)" }}>
-                                  {formatDuration(
-                                    (conn().closedTs ?? nowSec()) - conn().startTs
-                                  )}
-                                </span>
-                              }
-                            >
-                              <div
-                                class="font-medium leading-tight"
-                                style={{ color: "var(--metric-down)" }}
-                              >
-                                ↓ {formatRate(conn().downRate)}
-                              </div>
-                              <div
-                                class="text-[10px] leading-tight mt-0.5 opacity-90"
-                                style={{ color: "var(--metric-up)" }}
-                              >
-                                ↑ {formatRate(conn().upRate)}
-                              </div>
-                            </Show>
-                          </div>
-
-                          <div class="col-span-2 flex items-center justify-end gap-2 tabular-nums">
-                            <div class="text-right min-w-0">
-                              <div class="font-semibold leading-tight">
-                                {formatBytes(conn().downBytes + conn().upBytes)}
-                              </div>
-                              <div class="text-[10px] leading-tight mt-0.5 flex items-center justify-end gap-1.5 font-medium">
-                                <span style={{ color: "var(--list-down)" }}>
-                                  ↓{formatCompactBytes(conn().downBytes)}
-                                </span>
-                                <span style={{ color: "var(--list-up)" }}>
-                                  ↑{formatCompactBytes(conn().upBytes)}
-                                </span>
-                              </div>
-                            </div>
-                            <Show when={!props.isClosedTab}>
-                              <button
-                                type="button"
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  props.onCloseConn(conn().id);
-                                }}
-                                title={t("conn.closeSingle")}
-                                class="p-1 rounded-md opacity-50 hover:opacity-100 hover:bg-red-500/12 hover:text-red-500 cursor-pointer transition-colors"
-                              >
-                                <CloseIcon class="w-3 h-3" />
-                              </button>
-                            </Show>
-                          </div>
-                        </div>
-                      );
+                  <div
+                    onClick={() =>
+                      setSelectedId(isSel() ? null : row.id)
+                    }
+                    style={{
+                      position: "absolute",
+                      top: 0,
+                      left: 0,
+                      width: "100%",
+                      height: `${row.height}px`,
+                      transform: `translateY(${row.top}px)`,
+                      "border-color": "var(--separator-subtle)",
+                      background: isSel() ? "var(--accent-soft)" : undefined,
                     }}
-                  </Show>
+                    class="grid grid-cols-12 gap-2.5 items-center px-4 text-xs border-b cursor-pointer hover:bg-black/[0.024] dark:hover:bg-white/[0.035] transition-colors"
+                  >
+                    <div class="col-span-2 flex items-center gap-2 min-w-0">
+                      <AppIcon
+                        name={row.appName}
+                        iconCache={row.iconCache}
+                        size={22}
+                      />
+                      <div class="min-w-0">
+                        <div
+                          class="font-medium truncate leading-tight"
+                          title={maskAppName(row.appName)}
+                        >
+                          {maskAppName(row.appName)}
+                        </div>
+                        <div
+                          class="text-[10px] truncate mt-0.5"
+                          style={{ color: "var(--label-tertiary)" }}
+                        >
+                          {row.protocol}
+                          <Show
+                            when={
+                              row.rawProcess &&
+                              row.rawProcess.toLowerCase() !==
+                                row.appName.toLowerCase()
+                            }
+                          >
+                            <span> · {maskProcessName(row.rawProcess)}</span>
+                          </Show>
+                        </div>
+                      </div>
+                    </div>
+
+                    <div class="col-span-4 min-w-0">
+                      <div
+                        class="truncate font-mono text-[11.5px] leading-tight"
+                        title={maskDomain(row.target)}
+                      >
+                        {maskDomain(row.target)}
+                      </div>
+                      <div
+                        class="text-[10px] truncate mt-0.5"
+                        style={{ color: "var(--label-tertiary)" }}
+                        title={
+                          row.rule.toUpperCase() === "MATCH"
+                            ? t("overview.matchTooltip")
+                            : maskRule(row.rule)
+                        }
+                      >
+                        {row.rule.toUpperCase() === "MATCH"
+                          ? `Match (${t("overview.matchFallback")})`
+                          : maskRule(row.rule)}
+                      </div>
+                    </div>
+
+                    <div class="col-span-2 min-w-0">
+                      <span
+                        class="inline-block max-w-full truncate px-1.5 py-0.5 rounded text-[11px] font-medium"
+                        style={{
+                          background: row.isProxy
+                            ? "var(--accent-soft)"
+                            : "var(--surface-control)",
+                          color: row.isProxy
+                            ? "var(--accent)"
+                            : "var(--label-secondary)",
+                        }}
+                        title={maskProxyChain(row.chain)}
+                      >
+                        {maskProxyNode(row.exitNode)}
+                      </span>
+                    </div>
+
+                    <div class="col-span-2 text-right tabular-nums text-[11px]">
+                      <Show
+                        when={!props.isClosedTab}
+                        fallback={
+                          <span style={{ color: "var(--label-secondary)" }}>
+                            {formatDuration(
+                              (row.closedTs ?? nowSec()) - row.startTs
+                            )}
+                          </span>
+                        }
+                      >
+                        <div
+                          class="font-medium leading-tight"
+                          style={{ color: "var(--metric-down)" }}
+                        >
+                          ↓ {formatRate(row.downRate)}
+                        </div>
+                        <div
+                          class="text-[10px] leading-tight mt-0.5 opacity-90"
+                          style={{ color: "var(--metric-up)" }}
+                        >
+                          ↑ {formatRate(row.upRate)}
+                        </div>
+                      </Show>
+                    </div>
+
+                    <div class="col-span-2 flex items-center justify-end gap-2 tabular-nums">
+                      <div class="text-right min-w-0">
+                        <div class="font-semibold leading-tight">
+                          {formatBytes(row.downBytes + row.upBytes)}
+                        </div>
+                        <div class="text-[10px] leading-tight mt-0.5 flex items-center justify-end gap-1.5 font-medium">
+                          <span style={{ color: "var(--list-down)" }}>
+                            ↓{formatCompactBytes(row.downBytes)}
+                          </span>
+                          <span style={{ color: "var(--list-up)" }}>
+                            ↑{formatCompactBytes(row.upBytes)}
+                          </span>
+                        </div>
+                      </div>
+                      <Show when={!props.isClosedTab}>
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            props.onCloseConn(row.id);
+                          }}
+                          title={t("conn.closeSingle")}
+                          class="p-1 rounded-md opacity-50 hover:opacity-100 hover:bg-red-500/12 hover:text-red-500 cursor-pointer transition-colors"
+                        >
+                          <CloseIcon class="w-3 h-3" />
+                        </button>
+                      </Show>
+                    </div>
+                  </div>
                 );
               }}
             </For>

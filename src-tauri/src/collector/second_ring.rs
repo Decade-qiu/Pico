@@ -5,12 +5,12 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::VecDeque;
 use std::sync::Arc;
 
-type NamedSetAgg = FxHashMap<u32, (String, String, u64, u64, u64, FxHashSet<String>)>;
-type DomainAgg = FxHashMap<String, (u32, u64, u64, u64, FxHashSet<String>)>;
+type NamedSetAgg<'a> = FxHashMap<u32, (&'a str, &'a str, u64, u64, u64, FxHashSet<&'a str>)>;
+type DomainAgg<'a> = FxHashMap<&'a str, (u32, u64, u64, u64, FxHashSet<&'a str>)>;
 /// key -> (proxy_id, min_proxy_type, max_proxy_type, up_bytes, down_bytes, conn_count)
-type ProxyAgg = FxHashMap<String, (u32, u8, u8, u64, u64, u64)>;
+type ProxyAgg<'a> = FxHashMap<&'a str, (u32, u8, u8, u64, u64, u64)>;
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct SecondMeta {
     pub app_id: u32,
     pub app_key: String,
@@ -40,9 +40,171 @@ pub struct SecondDelta {
     pub conn_count: u64,
 }
 
+// The live API has no client dimension. Connections with the same IDs
+// below are indistinguishable in all ring queries, including routing audit.
+pub(crate) type RouteKey = (u32, u32, u32, u32, u32, u8);
+
+impl SecondMeta {
+    pub(crate) fn route_key(&self) -> RouteKey {
+        (
+            self.app_id,
+            self.process_id,
+            self.domain_id,
+            self.proxy_id,
+            self.rule_id,
+            self.protocol,
+        )
+    }
+}
+
+fn same_meta(a: &Arc<SecondMeta>, b: &Arc<SecondMeta>) -> bool {
+    Arc::ptr_eq(a, b)
+        || (a.app_id == b.app_id
+            && a.process_id == b.process_id
+            && a.domain_id == b.domain_id
+            && a.proxy_id == b.proxy_id
+            && a.rule_id == b.rule_id
+            && a.protocol == b.protocol
+            && a.proxy_type == b.proxy_type
+            && a.is_ip == b.is_ip
+            && a.app_key == b.app_key
+            && a.app_name == b.app_name
+            && a.process_name == b.process_name
+            && a.domain == b.domain
+            && a.root_domain == b.root_domain
+            && a.exit_node == b.exit_node
+            && a.entry_group == b.entry_group
+            && a.chain_full == b.chain_full
+            && a.rule_full == b.rule_full
+            && a.rule_type == b.rule_type)
+}
+
+#[derive(Default)]
+pub struct FrameDeltas {
+    positions: FxHashMap<RouteKey, usize>,
+    deltas: Vec<SecondDelta>,
+}
+
+impl FrameDeltas {
+    pub fn record(&mut self, meta: &Arc<SecondMeta>, up: u64, down: u64, conns: u64) {
+        let key = meta.route_key();
+        let idx = self.positions.entry(key).or_insert_with(|| {
+            self.deltas.push(SecondDelta {
+                meta: meta.clone(),
+                up_bytes: 0,
+                down_bytes: 0,
+                conn_count: 0,
+            });
+            self.deltas.len() - 1
+        });
+        let row = &mut self.deltas[*idx];
+        row.up_bytes += up;
+        row.down_bytes += down;
+        row.conn_count += conns;
+    }
+
+    pub fn finish(&mut self) -> Vec<SecondDelta> {
+        self.positions.clear();
+        if self.positions.capacity() > 4096 {
+            self.positions = FxHashMap::default();
+        }
+        let mut deltas = std::mem::take(&mut self.deltas);
+        // Each allocation can remain resident for six minutes.
+        if deltas.capacity() > deltas.len() + 16 {
+            deltas.shrink_to_fit();
+        }
+        deltas
+    }
+}
+
+/// Compact 24-byte integer tuple stored inside the 360-second ring frames.
+/// Metadata strings live once per active route in `MetaTable` and are freed
+/// automatically when the last frame referencing them rolls off the ring.
+#[derive(Clone, Copy)]
+pub(crate) struct RingDelta {
+    pub up_bytes: u64,
+    pub down_bytes: u64,
+    pub meta_id: u32,
+    pub conn_count: u32,
+}
+
+#[derive(Clone)]
+struct MetaSlot {
+    meta: Arc<SecondMeta>,
+    refs: u32,
+}
+
+#[derive(Clone, Default)]
+struct MetaTable {
+    slots: Vec<Option<MetaSlot>>,
+    by_key: FxHashMap<RouteKey, u32>,
+    free: Vec<u32>,
+}
+
+impl MetaTable {
+    fn intern(&mut self, meta: Arc<SecondMeta>) -> u32 {
+        let key = meta.route_key();
+        if let Some(&id) = self.by_key.get(&key) {
+            if let Some(slot) = self.slots.get_mut(id as usize).and_then(Option::as_mut) {
+                if same_meta(&slot.meta, &meta) {
+                    slot.refs = slot.refs.saturating_add(1);
+                    return id;
+                }
+            }
+        }
+        let slot = MetaSlot { meta, refs: 1 };
+        let id = if let Some(reused) = self.free.pop() {
+            self.slots[reused as usize] = Some(slot);
+            reused
+        } else {
+            let next = self.slots.len() as u32;
+            self.slots.push(Some(slot));
+            next
+        };
+        self.by_key.entry(key).or_insert(id);
+        id
+    }
+
+    fn release(&mut self, id: u32) {
+        let idx = id as usize;
+        let remove_key = match self.slots.get_mut(idx).and_then(Option::as_mut) {
+            Some(slot) => {
+                slot.refs = slot.refs.saturating_sub(1);
+                if slot.refs == 0 {
+                    Some(slot.meta.route_key())
+                } else {
+                    None
+                }
+            }
+            None => None,
+        };
+        if let Some(key) = remove_key {
+            if self.by_key.get(&key) == Some(&id) {
+                self.by_key.remove(&key);
+            }
+            self.slots[idx] = None;
+            self.free.push(id);
+        }
+    }
+
+    #[inline]
+    fn get(&self, id: u32) -> Option<&SecondMeta> {
+        self.slots
+            .get(id as usize)
+            .and_then(Option::as_ref)
+            .map(|s| s.meta.as_ref())
+    }
+
+    #[cfg(test)]
+    fn active_len(&self) -> usize {
+        self.slots.iter().filter(|s| s.is_some()).count()
+    }
+}
+
+#[derive(Clone)]
 pub struct SecondFrame {
     pub ts: i64,
-    pub deltas: Vec<SecondDelta>,
+    pub(crate) deltas: Vec<RingDelta>,
 }
 
 const MAX_RING_SPAN_SEC: i64 = 300;
@@ -94,10 +256,10 @@ impl LiveSeries {
         }
     }
 
-    fn add(&mut self, ts: i64, delta: &SecondDelta) {
+    fn add_bytes(&mut self, ts: i64, down_bytes: u64, up_bytes: u64) {
         let idx = ((ts - self.timestamps[0]) / self.step) as usize;
-        self.down[idx] += delta.down_bytes;
-        self.up[idx] += delta.up_bytes;
+        self.down[idx] += down_bytes;
+        self.up[idx] += up_bytes;
     }
 
     fn first_active(&self) -> Option<i64> {
@@ -116,7 +278,7 @@ impl LiveSeries {
     }
 }
 
-fn rank_and_limit(items: &mut Vec<RankItem>, sort: Option<&str>, limit: usize) {
+pub(crate) fn rank_and_limit(items: &mut Vec<RankItem>, sort: Option<&str>, limit: usize) {
     let metric = |r: &RankItem| match sort {
         Some("down") => r.down_bytes,
         Some("up") => r.up_bytes,
@@ -136,15 +298,20 @@ fn rank_and_limit(items: &mut Vec<RankItem>, sort: Option<&str>, limit: usize) {
     items.sort_unstable_by(order);
 }
 
+// Readers take a cheap snapshot under the runtime lock. A concurrent push
+// copies only the frame references and side-table header, never per-delta strings.
+#[derive(Clone)]
 pub struct SecondRingBuffer {
-    frames: VecDeque<SecondFrame>,
+    frames: Arc<VecDeque<Arc<SecondFrame>>>,
+    metas: Arc<MetaTable>,
     max_frames: usize,
 }
 
 impl Default for SecondRingBuffer {
     fn default() -> Self {
         Self {
-            frames: VecDeque::with_capacity(MAX_RING_FRAMES + 8),
+            frames: Arc::new(VecDeque::with_capacity(MAX_RING_FRAMES + 8)),
+            metas: Arc::new(MetaTable::default()),
             max_frames: MAX_RING_FRAMES,
         }
     }
@@ -152,16 +319,56 @@ impl Default for SecondRingBuffer {
 
 impl SecondRingBuffer {
     pub fn push_frame(&mut self, ts: i64, deltas: Vec<SecondDelta>) {
-        if let Some(last) = self.frames.back_mut() {
+        let frames = Arc::make_mut(&mut self.frames);
+        let metas = Arc::make_mut(&mut self.metas);
+        if let Some(last) = frames.back_mut() {
             if last.ts == ts {
-                last.deltas.extend(deltas);
+                let last_frame = Arc::make_mut(last);
+                for d in deltas {
+                    let meta_id = metas.intern(d.meta);
+                    let cc = d.conn_count.min(u32::MAX as u64) as u32;
+                    if let Some(existing) = last_frame
+                        .deltas
+                        .iter_mut()
+                        .find(|row| row.meta_id == meta_id)
+                    {
+                        existing.up_bytes += d.up_bytes;
+                        existing.down_bytes += d.down_bytes;
+                        existing.conn_count = existing.conn_count.saturating_add(cc);
+                        metas.release(meta_id);
+                    } else {
+                        last_frame.deltas.push(RingDelta {
+                            up_bytes: d.up_bytes,
+                            down_bytes: d.down_bytes,
+                            meta_id,
+                            conn_count: cc,
+                        });
+                    }
+                }
                 return;
             }
         }
-        if self.frames.len() >= self.max_frames {
-            self.frames.pop_front();
+        if frames.len() >= self.max_frames {
+            if let Some(evicted) = frames.pop_front() {
+                for d in &evicted.deltas {
+                    metas.release(d.meta_id);
+                }
+            }
         }
-        self.frames.push_back(SecondFrame { ts, deltas });
+        let mut ring_deltas = Vec::with_capacity(deltas.len());
+        for d in deltas {
+            let meta_id = metas.intern(d.meta);
+            ring_deltas.push(RingDelta {
+                up_bytes: d.up_bytes,
+                down_bytes: d.down_bytes,
+                meta_id,
+                conn_count: d.conn_count.min(u32::MAX as u64) as u32,
+            });
+        }
+        frames.push_back(Arc::new(SecondFrame {
+            ts,
+            deltas: ring_deltas,
+        }));
     }
 
     pub fn earliest_ts(&self) -> Option<i64> {
@@ -188,13 +395,26 @@ impl SecondRingBuffer {
         }
         let (start, end) = (filter.start_ts, filter.end_ts);
         let mut series = LiveSeries::new(start, end, self.earliest_ts());
-        for frame in &self.frames {
+        let matched: Vec<bool> = self
+            .metas
+            .slots
+            .iter()
+            .map(|slot| {
+                slot.as_ref()
+                    .is_some_and(|s| Self::matches_filters(&s.meta, filter, true))
+            })
+            .collect();
+        for frame in self.frames() {
             if !(start..=end).contains(&frame.ts) {
                 continue;
             }
             for delta in &frame.deltas {
-                if Self::matches_filters(&delta.meta, filter, true) {
-                    series.add(frame.ts, delta);
+                if matched
+                    .get(delta.meta_id as usize)
+                    .copied()
+                    .unwrap_or(false)
+                {
+                    series.add_bytes(frame.ts, delta.down_bytes, delta.up_bytes);
                 }
             }
         }
@@ -217,7 +437,7 @@ impl SecondRingBuffer {
         }
         let mut down_col = vec![0u64; cap];
         let mut up_col = vec![0u64; cap];
-        for frame in &self.frames {
+        for frame in self.frames() {
             if frame.ts < start_ts || frame.ts > end_ts {
                 continue;
             }
@@ -233,8 +453,13 @@ impl SecondRingBuffer {
         (ts_col, down_col, up_col)
     }
 
-    pub(crate) fn frames(&self) -> &VecDeque<SecondFrame> {
+    pub(crate) fn frames(&self) -> &VecDeque<Arc<SecondFrame>> {
         &self.frames
+    }
+
+    #[inline]
+    pub(crate) fn meta(&self, meta_id: u32) -> Option<&SecondMeta> {
+        self.metas.get(meta_id)
     }
 
     pub(crate) fn matches_filters(
@@ -242,25 +467,8 @@ impl SecondRingBuffer {
         filter: &TrafficFilter,
         respect_scope: bool,
     ) -> bool {
-        if respect_scope {
-            match filter.effective_scope() {
-                TrafficScope::Proxy => {
-                    if meta.proxy_type != 1 {
-                        return false;
-                    }
-                }
-                TrafficScope::Direct => {
-                    if meta.proxy_type != 0 {
-                        return false;
-                    }
-                }
-                TrafficScope::ProxyAndDirect => {
-                    if meta.proxy_type != 0 && meta.proxy_type != 1 {
-                        return false;
-                    }
-                }
-                TrafficScope::All => {}
-            }
+        if respect_scope && !filter.effective_scope().includes(meta.proxy_type) {
+            return false;
         }
 
         if let Some(proto) = filter.protocol_code() {
@@ -362,106 +570,139 @@ impl SecondRingBuffer {
         let mut all_total_bytes = 0u64;
         let mut total_conns = 0u64;
 
-        // App agg: app_id -> (key, name, up, down, conns, distinct_proc_names)
-        let mut apps_agg: NamedSetAgg = FxHashMap::default();
-        // Domain agg: key -> (id, up, down, conns, distinct_subdomains)
-        let mut dom_agg: DomainAgg = FxHashMap::default();
-        // Proxy agg: key -> (id, min_proxy_type, max_proxy_type, up, down, conns)
-        let mut proxy_agg: ProxyAgg = FxHashMap::default();
-        // Rule agg: rule_id -> (rule_full, rule_type, up, down, conns, groups)
-        let mut rule_agg: NamedSetAgg = FxHashMap::default();
+        // Pre-evaluate dimension filters once per unique route slot rather than per delta.
+        // 0 = filtered out, 1 = summary totals only, 2 = included in active scope & rankings.
+        let slot_count = self.metas.slots.len();
+        let mut flags = vec![0u8; slot_count];
+        for (idx, slot) in self.metas.slots.iter().enumerate() {
+            if let Some(s) = slot {
+                if Self::matches_filters(&s.meta, filter, false) {
+                    flags[idx] = if scope.includes(s.meta.proxy_type) {
+                        2
+                    } else {
+                        1
+                    };
+                }
+            }
+        }
 
-        for frame in &self.frames {
+        // Hot pass: scan compact 24-byte integer deltas with zero metadata pointer chasing
+        // or HashMap/HashSet probes; fold into flat slot accumulators.
+        let mut slot_totals = vec![(0u64, 0u64, 0u64, false); slot_count];
+        for frame in self.frames() {
             if frame.ts < start_ts || frame.ts > end_ts {
                 continue;
             }
             for d in &frame.deltas {
-                // Summary totals respect dimension filters but keep proxy + direct side-by-side
-                if Self::matches_filters(&d.meta, filter, false) {
-                    all_total_bytes += d.up_bytes + d.down_bytes;
-                    if d.meta.proxy_type == 1 {
-                        proxy_up += d.up_bytes;
-                        proxy_down += d.down_bytes;
-                    } else if d.meta.proxy_type == 0 {
-                        direct_up += d.up_bytes;
-                        direct_down += d.down_bytes;
-                    }
-                }
-
-                if !Self::matches_filters(&d.meta, filter, true) {
+                let idx = d.meta_id as usize;
+                let flag = flags.get(idx).copied().unwrap_or(0);
+                if flag == 0 {
                     continue;
                 }
-
-                total_conns += d.conn_count;
-                series.add(frame.ts, d);
-
-                // App
-                let app_entry = apps_agg.entry(d.meta.app_id).or_insert_with(|| {
-                    (
-                        d.meta.app_key.clone(),
-                        d.meta.app_name.clone(),
-                        0,
-                        0,
-                        0,
-                        FxHashSet::default(),
-                    )
-                });
-                app_entry.2 += d.up_bytes;
-                app_entry.3 += d.down_bytes;
-                app_entry.4 += d.conn_count;
-                app_entry.5.insert(d.meta.process_name.clone());
-
-                // Domain
-                let dom_key = if domain_mode == "full" {
-                    &d.meta.domain
-                } else {
-                    &d.meta.root_domain
-                };
-                let dom_entry = dom_agg
-                    .entry(dom_key.clone())
-                    .or_insert_with(|| (d.meta.domain_id, 0, 0, 0, FxHashSet::default()));
-                dom_entry.1 += d.up_bytes;
-                dom_entry.2 += d.down_bytes;
-                dom_entry.3 += d.conn_count;
-                dom_entry.4.insert(d.meta.domain.clone());
-
-                // Proxy
-                let p_key = if proxy_mode == "group" {
-                    &d.meta.entry_group
-                } else {
-                    &d.meta.exit_node
-                };
-                let p_entry = proxy_agg.entry(p_key.clone()).or_insert((
-                    d.meta.proxy_id,
-                    d.meta.proxy_type,
-                    d.meta.proxy_type,
-                    0,
-                    0,
-                    0,
-                ));
-                p_entry.1 = p_entry.1.min(d.meta.proxy_type);
-                p_entry.2 = p_entry.2.max(d.meta.proxy_type);
-                p_entry.3 += d.up_bytes;
-                p_entry.4 += d.down_bytes;
-                p_entry.5 += d.conn_count;
-
-                // Rule
-                let r_entry = rule_agg.entry(d.meta.rule_id).or_insert_with(|| {
-                    (
-                        d.meta.rule_full.clone(),
-                        d.meta.rule_type.clone(),
-                        0,
-                        0,
-                        0,
-                        FxHashSet::default(),
-                    )
-                });
-                r_entry.2 += d.up_bytes;
-                r_entry.3 += d.down_bytes;
-                r_entry.4 += d.conn_count;
-                if !d.meta.entry_group.trim().is_empty() {
-                    r_entry.5.insert(d.meta.entry_group.clone());
+                let acc = &mut slot_totals[idx];
+                acc.0 += d.up_bytes;
+                acc.1 += d.down_bytes;
+                acc.2 += u64::from(d.conn_count);
+                acc.3 = true;
+                if flag == 2 {
+                    series.add_bytes(frame.ts, d.down_bytes, d.up_bytes);
                 }
+            }
+        }
+
+        // Cold pass: aggregate only unique active routes into the 4 ranking maps.
+        let mut apps_agg: NamedSetAgg = FxHashMap::default();
+        let mut dom_agg: DomainAgg = FxHashMap::default();
+        let mut proxy_agg: ProxyAgg = FxHashMap::default();
+        let mut rule_agg: NamedSetAgg = FxHashMap::default();
+
+        for (idx, (up_bytes, down_bytes, conn_count, seen)) in slot_totals.into_iter().enumerate() {
+            if !seen {
+                continue;
+            }
+            let Some(meta) = self.metas.get(idx as u32) else {
+                continue;
+            };
+            all_total_bytes += up_bytes + down_bytes;
+            if meta.proxy_type == 1 {
+                proxy_up += up_bytes;
+                proxy_down += down_bytes;
+            } else if meta.proxy_type == 0 {
+                direct_up += up_bytes;
+                direct_down += down_bytes;
+            }
+            if flags[idx] != 2 {
+                continue;
+            }
+
+            total_conns += conn_count;
+
+            // App
+            let app_entry = apps_agg.entry(meta.app_id).or_insert_with(|| {
+                (
+                    meta.app_key.as_str(),
+                    meta.app_name.as_str(),
+                    0,
+                    0,
+                    0,
+                    FxHashSet::default(),
+                )
+            });
+            app_entry.2 += up_bytes;
+            app_entry.3 += down_bytes;
+            app_entry.4 += conn_count;
+            app_entry.5.insert(meta.process_name.as_str());
+
+            // Domain
+            let dom_key = if domain_mode == "full" {
+                &meta.domain
+            } else {
+                &meta.root_domain
+            };
+            let dom_entry = dom_agg
+                .entry(dom_key.as_str())
+                .or_insert_with(|| (meta.domain_id, 0, 0, 0, FxHashSet::default()));
+            dom_entry.1 += up_bytes;
+            dom_entry.2 += down_bytes;
+            dom_entry.3 += conn_count;
+            dom_entry.4.insert(meta.domain.as_str());
+
+            // Proxy
+            let p_key = if proxy_mode == "group" {
+                &meta.entry_group
+            } else {
+                &meta.exit_node
+            };
+            let p_entry = proxy_agg.entry(p_key.as_str()).or_insert((
+                meta.proxy_id,
+                meta.proxy_type,
+                meta.proxy_type,
+                0,
+                0,
+                0,
+            ));
+            p_entry.1 = p_entry.1.min(meta.proxy_type);
+            p_entry.2 = p_entry.2.max(meta.proxy_type);
+            p_entry.3 += up_bytes;
+            p_entry.4 += down_bytes;
+            p_entry.5 += conn_count;
+
+            // Rule
+            let r_entry = rule_agg.entry(meta.rule_id).or_insert_with(|| {
+                (
+                    meta.rule_full.as_str(),
+                    meta.rule_type.as_str(),
+                    0,
+                    0,
+                    0,
+                    FxHashSet::default(),
+                )
+            });
+            r_entry.2 += up_bytes;
+            r_entry.3 += down_bytes;
+            r_entry.4 += conn_count;
+            if !meta.entry_group.trim().is_empty() {
+                r_entry.5.insert(meta.entry_group.as_str());
             }
         }
 
@@ -483,7 +724,7 @@ impl SecondRingBuffer {
                     && procs
                         .iter()
                         .next()
-                        .is_some_and(|p| !p.eq_ignore_ascii_case(&name))
+                        .is_some_and(|p| !p.eq_ignore_ascii_case(name))
                 {
                     1
                 } else {
@@ -491,8 +732,8 @@ impl SecondRingBuffer {
                 };
                 RankItem {
                     id,
-                    key,
-                    name,
+                    key: key.to_owned(),
+                    name: name.to_owned(),
                     sub_label: None,
                     target_group: None,
                     icon_cache: app_icons.get(&id).cloned(),
@@ -522,8 +763,8 @@ impl SecondRingBuffer {
                 };
                 RankItem {
                     id,
-                    key: dom.clone(),
-                    name: dom,
+                    key: dom.to_owned(),
+                    name: dom.to_owned(),
                     sub_label: None,
                     target_group: None,
                     icon_cache: None,
@@ -554,8 +795,8 @@ impl SecondRingBuffer {
                 };
                 RankItem {
                     id,
-                    key: name.clone(),
-                    name,
+                    key: name.to_owned(),
+                    name: name.to_owned(),
                     sub_label: badge,
                     target_group: None,
                     icon_cache: None,
@@ -574,7 +815,7 @@ impl SecondRingBuffer {
             .into_iter()
             .map(|(id, (full, rtype, up, dn, cc, groups))| {
                 let tot = up + dn;
-                let mut gvec: Vec<String> = groups.into_iter().collect();
+                let mut gvec: Vec<&str> = groups.into_iter().collect();
                 gvec.sort();
                 let target_group = if gvec.is_empty() {
                     None
@@ -583,9 +824,9 @@ impl SecondRingBuffer {
                 };
                 RankItem {
                     id,
-                    key: full.clone(),
-                    name: full,
-                    sub_label: Some(rtype),
+                    key: full.to_owned(),
+                    name: full.to_owned(),
+                    sub_label: Some(rtype.to_owned()),
                     target_group,
                     icon_cache: None,
                     up_bytes: up,
@@ -621,25 +862,49 @@ impl SecondRingBuffer {
         filter: &TrafficFilter,
         root_domain: &str,
     ) -> Vec<RankItem> {
-        let mut agg: FxHashMap<String, (u32, u64, u64, u64)> = FxHashMap::default();
-        for frame in &self.frames {
+        let slot_count = self.metas.slots.len();
+        let matched: Vec<bool> = self
+            .metas
+            .slots
+            .iter()
+            .map(|slot| {
+                slot.as_ref().is_some_and(|s| {
+                    s.meta.root_domain == root_domain
+                        && Self::matches_filters(&s.meta, filter, true)
+                })
+            })
+            .collect();
+        let mut slot_totals = vec![(0u64, 0u64, 0u64, false); slot_count];
+        for frame in self.frames() {
             if frame.ts < filter.start_ts || frame.ts > filter.end_ts {
                 continue;
             }
             for d in &frame.deltas {
-                if d.meta.root_domain != root_domain {
+                let idx = d.meta_id as usize;
+                if !matched.get(idx).copied().unwrap_or(false) {
                     continue;
                 }
-                if !Self::matches_filters(&d.meta, filter, true) {
-                    continue;
-                }
-                let e = agg
-                    .entry(d.meta.domain.clone())
-                    .or_insert((d.meta.domain_id, 0, 0, 0));
-                e.1 += d.up_bytes;
-                e.2 += d.down_bytes;
-                e.3 += d.conn_count;
+                let acc = &mut slot_totals[idx];
+                acc.0 += d.up_bytes;
+                acc.1 += d.down_bytes;
+                acc.2 += u64::from(d.conn_count);
+                acc.3 = true;
             }
+        }
+        let mut agg: FxHashMap<&str, (u32, u64, u64, u64)> = FxHashMap::default();
+        for (idx, (up, dn, cc, seen)) in slot_totals.into_iter().enumerate() {
+            if !seen {
+                continue;
+            }
+            let Some(meta) = self.metas.get(idx as u32) else {
+                continue;
+            };
+            let e = agg
+                .entry(meta.domain.as_str())
+                .or_insert((meta.domain_id, 0, 0, 0));
+            e.1 += up;
+            e.2 += dn;
+            e.3 += cc;
         }
         let total: u64 = agg.values().map(|v| v.1 + v.2).sum();
         let denom = total.max(1) as f64;
@@ -649,8 +914,8 @@ impl SecondRingBuffer {
                 let tot = up + dn;
                 RankItem {
                     id,
-                    key: dom.clone(),
-                    name: dom,
+                    key: dom.to_owned(),
+                    name: dom.to_owned(),
                     sub_label: None,
                     target_group: None,
                     icon_cache: None,
@@ -668,25 +933,48 @@ impl SecondRingBuffer {
     }
 
     pub fn query_app_processes(&self, filter: &TrafficFilter, app_id: u32) -> Vec<RankItem> {
-        let mut agg: FxHashMap<u32, (String, u64, u64, u64)> = FxHashMap::default();
-        for frame in &self.frames {
+        let slot_count = self.metas.slots.len();
+        let matched: Vec<bool> = self
+            .metas
+            .slots
+            .iter()
+            .map(|slot| {
+                slot.as_ref().is_some_and(|s| {
+                    s.meta.app_id == app_id && Self::matches_filters(&s.meta, filter, true)
+                })
+            })
+            .collect();
+        let mut slot_totals = vec![(0u64, 0u64, 0u64, false); slot_count];
+        for frame in self.frames() {
             if frame.ts < filter.start_ts || frame.ts > filter.end_ts {
                 continue;
             }
             for d in &frame.deltas {
-                if d.meta.app_id != app_id {
+                let idx = d.meta_id as usize;
+                if !matched.get(idx).copied().unwrap_or(false) {
                     continue;
                 }
-                if !Self::matches_filters(&d.meta, filter, true) {
-                    continue;
-                }
-                let e = agg
-                    .entry(d.meta.process_id)
-                    .or_insert_with(|| (d.meta.process_name.clone(), 0, 0, 0));
-                e.1 += d.up_bytes;
-                e.2 += d.down_bytes;
-                e.3 += d.conn_count;
+                let acc = &mut slot_totals[idx];
+                acc.0 += d.up_bytes;
+                acc.1 += d.down_bytes;
+                acc.2 += u64::from(d.conn_count);
+                acc.3 = true;
             }
+        }
+        let mut agg: FxHashMap<u32, (&str, u64, u64, u64)> = FxHashMap::default();
+        for (idx, (up, dn, cc, seen)) in slot_totals.into_iter().enumerate() {
+            if !seen {
+                continue;
+            }
+            let Some(meta) = self.metas.get(idx as u32) else {
+                continue;
+            };
+            let e = agg
+                .entry(meta.process_id)
+                .or_insert((meta.process_name.as_str(), 0, 0, 0));
+            e.1 += up;
+            e.2 += dn;
+            e.3 += cc;
         }
         let total: u64 = agg.values().map(|v| v.1 + v.2).sum();
         let denom = total.max(1) as f64;
@@ -696,8 +984,8 @@ impl SecondRingBuffer {
                 let tot = up + dn;
                 RankItem {
                     id,
-                    key: name.clone(),
-                    name,
+                    key: name.to_owned(),
+                    name: name.to_owned(),
                     sub_label: None,
                     target_group: None,
                     icon_cache: None,
@@ -773,6 +1061,57 @@ mod tests {
             include_entry_groups: vec![],
             include_rules: vec![],
         }
+    }
+
+    #[test]
+    fn snapshots_survive_same_second_merges_and_eviction() {
+        let mut ring = SecondRingBuffer {
+            max_frames: 1,
+            ..Default::default()
+        };
+        let d = SecondDelta {
+            meta: make_meta("group", "exit", 1, 1),
+            up_bytes: 3,
+            down_bytes: 4,
+            conn_count: 1,
+        };
+        ring.push_frame(1, vec![d.clone()]);
+        assert_eq!(ring.metas.active_len(), 1);
+        let snapshot = ring.clone();
+        ring.push_frame(1, vec![d]);
+        assert_eq!(ring.metas.active_len(), 1);
+        assert_eq!(ring.recent_rate_series(1, 1).1, [8]);
+        assert_eq!(
+            ring.query_overview(
+                &base_filter(1, 1, "proxy"),
+                "root",
+                "exit",
+                &FxHashMap::default()
+            )
+            .total_conns,
+            2
+        );
+        ring.push_frame(2, vec![]);
+        assert_eq!(ring.earliest_ts(), Some(2));
+        assert_eq!(
+            ring.metas.active_len(),
+            0,
+            "evicted frame metadata must be reclaimed from side table"
+        );
+        assert_eq!(snapshot.recent_rate_series(1, 1).1, [4]);
+        assert_eq!(snapshot.earliest_ts(), Some(1));
+        assert_eq!(snapshot.metas.active_len(), 1);
+        assert_eq!(
+            snapshot
+                .query_overview(
+                    &base_filter(1, 1, "proxy"),
+                    "root",
+                    "exit",
+                    &FxHashMap::default()
+                )
+                .proxy_down,
+            4
+        );
     }
 
     #[test]
@@ -1226,5 +1565,69 @@ mod tests {
         assert_eq!(procs.len(), 1);
         assert_eq!(procs[0].name, "Browser-QUIC");
         assert_eq!(procs[0].total_bytes, 1000);
+    }
+
+    #[test]
+    fn meta_side_table_interns_across_frames_and_reclaims_freed_slots() {
+        let mut ring = SecondRingBuffer {
+            max_frames: 3,
+            ..Default::default()
+        };
+        let route_a = make_meta("Proxy", "HK-01", 1, 1);
+        let route_b = make_meta("Proxy", "JP-02", 1, 2);
+
+        // Push route_a across 3 frames using distinct Arcs with identical content.
+        for ts in 1..=3 {
+            ring.push_frame(
+                ts,
+                vec![SecondDelta {
+                    meta: make_meta("Proxy", "HK-01", 1, 1),
+                    up_bytes: 10,
+                    down_bytes: 20,
+                    conn_count: 1,
+                }],
+            );
+        }
+        assert_eq!(
+            ring.metas.active_len(),
+            1,
+            "identical routes across frames share one side-table slot"
+        );
+        assert_eq!(std::mem::size_of::<super::RingDelta>(), 24);
+
+        // Evict frames 1..=3 with frames 4..=6 referencing only route_b.
+        for ts in 4..=6 {
+            ring.push_frame(
+                ts,
+                vec![SecondDelta {
+                    meta: Arc::clone(&route_b),
+                    up_bytes: 5,
+                    down_bytes: 15,
+                    conn_count: 1,
+                }],
+            );
+        }
+        assert_eq!(
+            ring.metas.active_len(),
+            1,
+            "evicted route_a slot must be freed once no frames reference it"
+        );
+        assert!(
+            ring.metas.slots.len() <= 2,
+            "freed side-table slots should be recycled rather than growing unbounded"
+        );
+
+        // Re-inserting route_a reuses the freed slot cleanly.
+        ring.push_frame(
+            7,
+            vec![SecondDelta {
+                meta: route_a,
+                up_bytes: 1,
+                down_bytes: 2,
+                conn_count: 1,
+            }],
+        );
+        assert_eq!(ring.metas.active_len(), 2);
+        assert_eq!(ring.metas.slots.len(), 2);
     }
 }

@@ -1,3 +1,4 @@
+pub(crate) mod aggregate;
 use crate::collector::second_ring::SecondRingBuffer;
 use crate::db::coverage::{
     evaluate_coverage, BucketCoverageState, CoverageSummaryDto, LiveCoverageSnapshot,
@@ -10,10 +11,11 @@ use crate::db::time_range::{
     build_chart_buckets_with_tz, select_chart_step, CompareConfig, DataTier, ExplicitRange,
     RangeIntent, ResolvedCompareMeta, ResolvedRangeMeta, ResolvedTimePlan, SystemLocalTz,
 };
+use aggregate::OverviewQuery;
 use rusqlite::{params_from_iter, types::Value as SqlValue, Connection, TransactionBehavior};
 use rustc_hash::FxHashMap;
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::BTreeMap;
 
 pub const DEFAULT_HISTORY_PAGE_SIZE: u64 = 100;
 pub const MAX_HISTORY_PAGE_SIZE: u64 = 100;
@@ -360,162 +362,6 @@ fn validate_tier_filters(
     Ok(())
 }
 
-fn query_period_totals(
-    conn: &Connection,
-    filter: &TrafficFilter,
-    tier: DataTier,
-    last_hourly: i64,
-    last_daily: i64,
-) -> Result<PeriodTotalsDto, String> {
-    let fact_source = build_fact_source(
-        to_query_tier(tier),
-        filter.start_ts,
-        filter.end_ts,
-        last_hourly,
-        last_daily,
-        filter.has_process_filter(),
-    );
-    let base_joins = format!(
-        "FROM {}
-         JOIN dim_proxies p ON f.proxy_id = p.id
-         JOIN dim_domains d ON f.domain_id = d.id
-         JOIN dim_domains dr ON d.root_id = dr.id",
-        fact_source.sql
-    );
-    let scope = filter.effective_scope();
-    let scope_code: i64 = match scope {
-        TrafficScope::All => 0,
-        TrafficScope::Proxy => 1,
-        TrafficScope::Direct => 2,
-        TrafficScope::ProxyAndDirect => 3,
-    };
-    let (where_summary, params_summary) = build_where(
-        filter,
-        fact_source.effective_start_ts,
-        fact_source.effective_end_ts,
-        false,
-    );
-    let sql = format!(
-        "SELECT
-           COALESCE(SUM(CASE WHEN p.proxy_type = 1 THEN f.up_bytes ELSE 0 END), 0),
-           COALESCE(SUM(CASE WHEN p.proxy_type = 1 THEN f.down_bytes ELSE 0 END), 0),
-           COALESCE(SUM(CASE WHEN p.proxy_type = 0 THEN f.up_bytes ELSE 0 END), 0),
-           COALESCE(SUM(CASE WHEN p.proxy_type = 0 THEN f.down_bytes ELSE 0 END), 0),
-           COALESCE(SUM(CASE WHEN p.proxy_type = 2 THEN f.up_bytes ELSE 0 END), 0),
-           COALESCE(SUM(CASE WHEN p.proxy_type = 2 THEN f.down_bytes ELSE 0 END), 0),
-           COALESCE(SUM(CASE WHEN (? = 0 OR (? = 1 AND p.proxy_type = 1) OR (? = 2 AND p.proxy_type = 0) OR (? = 3 AND p.proxy_type IN (0, 1))) THEN f.conn_count ELSE 0 END), 0),
-           COALESCE(SUM(f.up_bytes + f.down_bytes), 0)
-         {base_joins}
-         WHERE {where_summary}"
-    );
-    let mut all_params = vec![
-        SqlValue::Integer(scope_code),
-        SqlValue::Integer(scope_code),
-        SqlValue::Integer(scope_code),
-        SqlValue::Integer(scope_code),
-    ];
-    all_params.extend(params_summary);
-
-    let (
-        proxy_up,
-        proxy_down,
-        direct_up,
-        direct_down,
-        reject_up,
-        reject_down,
-        total_conns,
-        all_bytes,
-    ) = conn
-        .query_row(&sql, params_from_iter(all_params), |r| {
-            Ok((
-                r.get::<_, i64>(0)? as u64,
-                r.get::<_, i64>(1)? as u64,
-                r.get::<_, i64>(2)? as u64,
-                r.get::<_, i64>(3)? as u64,
-                r.get::<_, i64>(4)? as u64,
-                r.get::<_, i64>(5)? as u64,
-                r.get::<_, i64>(6)? as u64,
-                r.get::<_, i64>(7)? as u64,
-            ))
-        })
-        .map_err(|e| e.to_string())?;
-
-    let active_total_bytes = match scope {
-        TrafficScope::Proxy => proxy_up + proxy_down,
-        TrafficScope::Direct => direct_up + direct_down,
-        TrafficScope::ProxyAndDirect => proxy_up + proxy_down + direct_up + direct_down,
-        TrafficScope::All => all_bytes,
-    };
-
-    Ok(PeriodTotalsDto {
-        proxy_up,
-        proxy_down,
-        direct_up,
-        direct_down,
-        reject_up,
-        reject_down,
-        total_conns,
-        active_total_bytes,
-    })
-}
-
-fn query_series_points(
-    conn: &Connection,
-    filter: &TrafficFilter,
-    tier: DataTier,
-    last_hourly: i64,
-    last_daily: i64,
-) -> Result<BTreeMap<i64, (u64, u64)>, String> {
-    let fact_source = build_fact_source(
-        to_query_tier(tier),
-        filter.start_ts,
-        filter.end_ts,
-        last_hourly,
-        last_daily,
-        filter.has_process_filter(),
-    );
-    let base_joins = format!(
-        "FROM {}
-         JOIN dim_proxies p ON f.proxy_id = p.id
-         JOIN dim_domains d ON f.domain_id = d.id
-         JOIN dim_domains dr ON d.root_id = dr.id",
-        fact_source.sql
-    );
-    let (where_filtered, params_filtered) = build_where(
-        filter,
-        fact_source.effective_start_ts,
-        fact_source.effective_end_ts,
-        true,
-    );
-
-    let sql = format!(
-        "SELECT f.bucket_ts, SUM(f.down_bytes), SUM(f.up_bytes)
-         {base_joins}
-         WHERE {where_filtered}
-         GROUP BY f.bucket_ts
-         ORDER BY f.bucket_ts ASC"
-    );
-    let mut stmt = conn.prepare(&sql).map_err(|e| e.to_string())?;
-    let rows = stmt
-        .query_map(params_from_iter(params_filtered), |r| {
-            Ok((
-                r.get::<_, i64>(0)?,
-                r.get::<_, i64>(1)? as u64,
-                r.get::<_, i64>(2)? as u64,
-            ))
-        })
-        .map_err(|e| e.to_string())?;
-
-    let mut raw_points: BTreeMap<i64, (u64, u64)> = BTreeMap::new();
-    for pt in rows.flatten() {
-        let entry = raw_points.entry(pt.0).or_insert((0, 0));
-        entry.0 += pt.1;
-        entry.1 += pt.2;
-    }
-
-    Ok(raw_points)
-}
-
 fn sum_points_in_bucket(
     raw_points: &BTreeMap<i64, (u64, u64)>,
     b_start: i64,
@@ -530,7 +376,7 @@ fn sum_points_in_bucket(
     (dn, up)
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 struct DimAggRow {
     id: u32,
     stable_key: String,
@@ -572,310 +418,6 @@ impl DimensionKind {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn query_dimension_agg_all(
-    conn: &Connection,
-    filter: &TrafficFilter,
-    tier: DataTier,
-    dim: DimensionKind,
-    domain_mode: &str,
-    proxy_mode: &str,
-    last_hourly: i64,
-    last_daily: i64,
-    include_child_counts: bool,
-) -> Result<FxHashMap<String, DimAggRow>, String> {
-    let q_tier = to_query_tier(tier);
-    let fact_source = build_fact_source(
-        q_tier,
-        filter.start_ts,
-        filter.end_ts,
-        last_hourly,
-        last_daily,
-        filter.has_process_filter(),
-    );
-    let base_joins = format!(
-        "FROM {}
-         JOIN dim_proxies p ON f.proxy_id = p.id
-         JOIN dim_domains d ON f.domain_id = d.id
-         JOIN dim_domains dr ON d.root_id = dr.id",
-        fact_source.sql
-    );
-    let (where_filtered, params_filtered) = build_where(
-        filter,
-        fact_source.effective_start_ts,
-        fact_source.effective_end_ts,
-        true,
-    );
-
-    let mut map: FxHashMap<String, DimAggRow> = FxHashMap::default();
-
-    match dim {
-        DimensionKind::App => {
-            let mut app_proc_meta: FxHashMap<u32, (u64, Option<String>)> = FxHashMap::default();
-            if include_child_counts && tier != DataTier::Day {
-                if filter.has_non_app_dim_filter() {
-                    let pfact = build_fact_source(
-                        q_tier,
-                        filter.start_ts,
-                        filter.end_ts,
-                        last_hourly,
-                        0,
-                        true,
-                    );
-                    let (p_where, p_params) = build_where(
-                        filter,
-                        pfact.effective_start_ts,
-                        pfact.effective_end_ts,
-                        true,
-                    );
-                    let proc_cnt_sql = format!(
-                        "SELECT f.app_id, COUNT(DISTINCT f.process_id), MIN(dp.process_name)
-                         FROM {}
-                         JOIN dim_proxies p ON f.proxy_id = p.id
-                         JOIN dim_domains d ON f.domain_id = d.id
-                         JOIN dim_domains dr ON d.root_id = dr.id
-                         JOIN dim_processes dp ON f.process_id = dp.id
-                         WHERE {p_where}
-                         GROUP BY f.app_id",
-                        pfact.sql
-                    );
-                    if let Ok(mut stmt) = conn.prepare(&proc_cnt_sql) {
-                        if let Ok(rows) = stmt.query_map(params_from_iter(p_params), |r| {
-                            Ok((
-                                r.get::<_, u32>(0)?,
-                                r.get::<_, i64>(1)? as u64,
-                                r.get::<_, Option<String>>(2)?,
-                            ))
-                        }) {
-                            for row in rows.flatten() {
-                                app_proc_meta.insert(row.0, (row.1, row.2));
-                            }
-                        }
-                    }
-                } else {
-                    const PCOLS: &str = "bucket_ts, app_id, process_id, proxy_type";
-                    let proc_source = build_app_proc_source(
-                        q_tier,
-                        filter.start_ts,
-                        filter.end_ts,
-                        last_hourly,
-                        None,
-                        "pf",
-                        PCOLS,
-                    );
-                    let proc_scope_clause = match filter.effective_scope() {
-                        TrafficScope::Proxy => "AND pf.proxy_type = 1",
-                        TrafficScope::Direct => "AND pf.proxy_type = 0",
-                        TrafficScope::ProxyAndDirect => "AND pf.proxy_type IN (0, 1)",
-                        TrafficScope::All => "",
-                    };
-                    let proc_cnt_sql = format!(
-                        "SELECT pf.app_id, COUNT(DISTINCT pf.process_id), MIN(dp.process_name)
-                         FROM {}
-                         JOIN dim_processes dp ON pf.process_id = dp.id
-                         WHERE pf.bucket_ts >= ?1 AND pf.bucket_ts < ?2 {proc_scope_clause}
-                         GROUP BY pf.app_id",
-                        proc_source.sql
-                    );
-                    if let Ok(mut stmt) = conn.prepare(&proc_cnt_sql) {
-                        if let Ok(rows) = stmt.query_map(
-                            [proc_source.effective_start_ts, proc_source.effective_end_ts],
-                            |r| {
-                                Ok((
-                                    r.get::<_, u32>(0)?,
-                                    r.get::<_, i64>(1)? as u64,
-                                    r.get::<_, Option<String>>(2)?,
-                                ))
-                            },
-                        ) {
-                            for row in rows.flatten() {
-                                app_proc_meta.insert(row.0, (row.1, row.2));
-                            }
-                        }
-                    }
-                }
-            }
-
-            let sql = format!(
-                "SELECT a.id, a.app_key, a.display_name, a.icon_cache,
-                        SUM(f.up_bytes) AS up_b, SUM(f.down_bytes) AS dn_b, SUM(f.conn_count) AS cc
-                 {base_joins}
-                 JOIN dim_apps a ON f.app_id = a.id
-                 WHERE {where_filtered}
-                 GROUP BY a.id"
-            );
-            let mut stmt = conn.prepare(&sql).map_err(|e| e.to_string())?;
-            let rows = stmt
-                .query_map(params_from_iter(params_filtered), |r| {
-                    let id: u32 = r.get(0)?;
-                    let app_key: String = r.get(1)?;
-                    let name: String = r.get(2)?;
-                    let child_count = match app_proc_meta.get(&id) {
-                        Some((cnt, _)) if *cnt > 1 => *cnt,
-                        Some((1, Some(pname))) if !pname.eq_ignore_ascii_case(&name) => 1,
-                        _ => 0,
-                    };
-                    Ok(DimAggRow {
-                        id,
-                        stable_key: app_key.clone(),
-                        key: app_key,
-                        name,
-                        sub_label: None,
-                        target_group: None,
-                        icon_cache: r.get(3)?,
-                        up_bytes: r.get::<_, i64>(4)? as u64,
-                        down_bytes: r.get::<_, i64>(5)? as u64,
-                        conn_count: r.get::<_, i64>(6)? as u64,
-                        child_count,
-                    })
-                })
-                .map_err(|e| e.to_string())?;
-            for row in rows.flatten() {
-                map.insert(row.stable_key.clone(), row);
-            }
-        }
-        DimensionKind::Domain => {
-            let dom_target = if domain_mode == "full" { "d" } else { "dr" };
-            let sql = format!(
-                "SELECT {dom_target}.id, {dom_target}.domain,
-                        SUM(f.up_bytes) AS up_b, SUM(f.down_bytes) AS dn_b, SUM(f.conn_count) AS cc,
-                        COUNT(DISTINCT d.id) AS sub_cnt,
-                        MAX(CASE WHEN d.domain != dr.domain THEN 1 ELSE 0 END) AS has_diff_sub
-                 {base_joins}
-                 WHERE {where_filtered}
-                 GROUP BY {dom_target}.id"
-            );
-            let mut stmt = conn.prepare(&sql).map_err(|e| e.to_string())?;
-            let rows = stmt
-                .query_map(params_from_iter(params_filtered), |r| {
-                    let dom: String = r.get(1)?;
-                    let sub_cnt = r.get::<_, i64>(5)? as u64;
-                    let has_diff_sub = r.get::<_, i64>(6)?;
-                    let child_count = if !include_child_counts || domain_mode == "full" {
-                        0
-                    } else if sub_cnt > 1 || has_diff_sub == 1 {
-                        sub_cnt
-                    } else {
-                        0
-                    };
-                    Ok(DimAggRow {
-                        id: r.get(0)?,
-                        stable_key: dom.clone(),
-                        key: dom.clone(),
-                        name: dom,
-                        sub_label: None,
-                        target_group: None,
-                        icon_cache: None,
-                        up_bytes: r.get::<_, i64>(2)? as u64,
-                        down_bytes: r.get::<_, i64>(3)? as u64,
-                        conn_count: r.get::<_, i64>(4)? as u64,
-                        child_count,
-                    })
-                })
-                .map_err(|e| e.to_string())?;
-            for row in rows.flatten() {
-                map.insert(row.stable_key.clone(), row);
-            }
-        }
-        DimensionKind::Proxy => {
-            let proxy_col = if proxy_mode == "group" {
-                "p.entry_group"
-            } else {
-                "p.exit_node"
-            };
-            let sql = format!(
-                "SELECT MIN(p.id), {proxy_col}, MIN(p.proxy_type), MAX(p.proxy_type),
-                        SUM(f.up_bytes) AS up_b, SUM(f.down_bytes) AS dn_b, SUM(f.conn_count) AS cc
-                 {base_joins}
-                 WHERE {where_filtered}
-                 GROUP BY {proxy_col}"
-            );
-            let mut stmt = conn.prepare(&sql).map_err(|e| e.to_string())?;
-            let rows = stmt
-                .query_map(params_from_iter(params_filtered), |r| {
-                    let name: String = r.get(1)?;
-                    let min_ptype: i32 = r.get(2)?;
-                    let max_ptype: i32 = r.get(3)?;
-                    let badge = if min_ptype == max_ptype {
-                        match min_ptype {
-                            0 => Some("DIRECT".to_string()),
-                            2 => Some("REJECT".to_string()),
-                            3 => Some("UNKNOWN".to_string()),
-                            _ => None,
-                        }
-                    } else {
-                        None
-                    };
-                    Ok(DimAggRow {
-                        id: r.get(0)?,
-                        stable_key: name.clone(),
-                        key: name.clone(),
-                        name,
-                        sub_label: badge,
-                        target_group: None,
-                        icon_cache: None,
-                        up_bytes: r.get::<_, i64>(4)? as u64,
-                        down_bytes: r.get::<_, i64>(5)? as u64,
-                        conn_count: r.get::<_, i64>(6)? as u64,
-                        child_count: 0,
-                    })
-                })
-                .map_err(|e| e.to_string())?;
-            for row in rows.flatten() {
-                map.insert(row.stable_key.clone(), row);
-            }
-        }
-        DimensionKind::Rule => {
-            let sql = format!(
-                "SELECT r.id, r.rule_full, r.rule_type,
-                        SUM(f.up_bytes) AS up_b, SUM(f.down_bytes) AS dn_b, SUM(f.conn_count) AS cc,
-                        GROUP_CONCAT(DISTINCT p.entry_group) AS target_groups
-                 {base_joins}
-                 JOIN dim_rules r ON f.rule_id = r.id
-                 WHERE {where_filtered}
-                 GROUP BY r.id"
-            );
-            let mut stmt = conn.prepare(&sql).map_err(|e| e.to_string())?;
-            let rows = stmt
-                .query_map(params_from_iter(params_filtered), |r| {
-                    let full: String = r.get(1)?;
-                    let rtype: String = r.get(2)?;
-                    let groups_raw: Option<String> = r.get(6)?;
-                    let target_group = groups_raw.and_then(|s| {
-                        let parts: Vec<&str> = s
-                            .split(',')
-                            .map(str::trim)
-                            .filter(|p| !p.is_empty())
-                            .collect();
-                        if parts.is_empty() {
-                            None
-                        } else {
-                            Some(parts.join(" · "))
-                        }
-                    });
-                    Ok(DimAggRow {
-                        id: r.get(0)?,
-                        stable_key: full.clone(),
-                        key: full.clone(),
-                        name: full,
-                        sub_label: Some(rtype),
-                        target_group,
-                        icon_cache: None,
-                        up_bytes: r.get::<_, i64>(3)? as u64,
-                        down_bytes: r.get::<_, i64>(4)? as u64,
-                        conn_count: r.get::<_, i64>(5)? as u64,
-                        child_count: 0,
-                    })
-                })
-                .map_err(|e| e.to_string())?;
-            for row in rows.flatten() {
-                map.insert(row.stable_key.clone(), row);
-            }
-        }
-    }
-
-    Ok(map)
-}
-
 fn build_metric_delta(
     current: u64,
     compare: Option<u64>,
@@ -1008,40 +550,38 @@ fn build_ranked_dimension_page(
         .map(|s| s.trim().to_ascii_lowercase())
         .filter(|s| !s.is_empty());
 
-    // Union of all stable keys across current full, current comparable, and reference comparable
-    let mut keys: HashSet<&str> =
-        HashSet::with_capacity(cur_full.len() + ref_comp.map_or(0, FxHashMap::len));
-    for k in cur_full.keys() {
-        keys.insert(k.as_str());
+    // Keep the union as borrowed rows. Only the returned page needs owned
+    // labels, icons and formatted comparison status.
+    struct Candidate<'a> {
+        meta: &'a DimAggRow,
+        current: &'a DimAggRow,
+        comparable_bytes: u64,
+        reference: &'a DimAggRow,
     }
-    if let Some(m) = cur_comp {
-        for k in m.keys() {
-            keys.insert(k.as_str());
+    impl Candidate<'_> {
+        fn delta(&self) -> i64 {
+            self.comparable_bytes as i64 - self.reference.total() as i64
         }
     }
-    if compare_enabled && comparable {
-        if let Some(m) = ref_comp {
-            for k in m.keys() {
-                keys.insert(k.as_str());
-            }
-        }
-    }
+    let empty = DimAggRow::default();
+    let cur_comp = cur_comp.filter(|_| compare_enabled && comparable);
+    let ref_comp = ref_comp.filter(|_| compare_enabled && comparable);
+    let extra_current = cur_comp
+        .filter(|m| !std::ptr::eq(*m, cur_full))
+        .into_iter()
+        .flatten()
+        .filter(|(k, _)| !cur_full.contains_key(*k));
+    let extra_reference = ref_comp.into_iter().flatten().filter(|(k, _)| {
+        !cur_full.contains_key(*k) && !cur_comp.is_some_and(|m| m.contains_key(*k))
+    });
+    let candidates = cur_full.iter().map(|(k, row)| (k, row, row)).chain(
+        extra_current
+            .chain(extra_reference)
+            .map(|(k, row)| (k, row, &empty)),
+    );
 
-    let mut all_items: Vec<DeltaRankItem> = Vec::with_capacity(keys.len());
-    for key in keys {
-        let cur_row = cur_full.get(key);
-        let cur_comp_row = cur_comp.and_then(|m| m.get(key));
-        let ref_row = if compare_enabled && comparable {
-            ref_comp.and_then(|m| m.get(key))
-        } else {
-            None
-        };
-
-        let meta_row = cur_row
-            .or(cur_comp_row)
-            .or(ref_row)
-            .expect("key came from one of the maps");
-
+    let mut all_items = Vec::with_capacity(cur_full.len());
+    for (key, meta_row, current) in candidates {
         if let Some(ref q) = needle {
             let name_match = meta_row.name.to_ascii_lowercase().contains(q);
             let group_match = meta_row
@@ -1053,109 +593,37 @@ fn build_ranked_dimension_page(
             }
         }
 
-        let up_bytes = cur_row.map_or(0, |r| r.up_bytes);
-        let down_bytes = cur_row.map_or(0, |r| r.down_bytes);
-        let total_bytes = up_bytes + down_bytes;
-        let conn_count = cur_row.map_or(0, |r| r.conn_count);
-        let child_count = cur_row.map_or(0, |r| r.child_count);
-
-        let (
-            comparable_current_bytes,
-            compare_total_bytes,
-            compare_up_bytes,
-            compare_down_bytes,
-            delta_bytes,
-            delta_pct,
-            delta_status,
-            delta_reason,
-        ) = if !compare_enabled {
-            (None, None, None, None, None, None, "off".to_string(), None)
-        } else if !comparable {
-            (
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                "uncomparable".to_string(),
-                suspend_reason.map(str::to_string),
-            )
-        } else {
-            let c_cur = cur_comp_row.map_or(0, DimAggRow::total);
-            let r_up = ref_row.map_or(0, |r| r.up_bytes);
-            let r_dn = ref_row.map_or(0, |r| r.down_bytes);
-            let r_tot = r_up + r_dn;
-            let md = build_metric_delta(c_cur, Some(r_tot), true, both_credible, None);
-            (
-                Some(c_cur),
-                Some(r_tot),
-                Some(r_up),
-                Some(r_dn),
-                md.delta,
-                md.delta_pct,
-                md.status,
-                md.reason,
-            )
-        };
-
-        all_items.push(DeltaRankItem {
-            id: meta_row.id,
-            stable_key: meta_row.stable_key.clone(),
-            key: meta_row.key.clone(),
-            name: meta_row.name.clone(),
-            sub_label: meta_row.sub_label.clone(),
-            target_group: meta_row.target_group.clone(),
-            icon_cache: meta_row.icon_cache.clone(),
-            up_bytes,
-            down_bytes,
-            total_bytes,
-            conn_count,
-            child_count,
-            share: (total_bytes as f64) / denom,
-            comparable_current_bytes,
-            compare_total_bytes,
-            compare_up_bytes,
-            compare_down_bytes,
-            delta_bytes,
-            delta_pct,
-            delta_status,
-            delta_reason,
+        all_items.push(Candidate {
+            meta: meta_row,
+            current,
+            comparable_bytes: cur_comp
+                .and_then(|m| m.get(key))
+                .map_or(0, DimAggRow::total),
+            reference: ref_comp.and_then(|m| m.get(key)).unwrap_or(&empty),
         });
     }
 
-    // Only the requested page needs to be ordered. Keep the rest for exact tail totals.
-    let order = |a: &DeltaRankItem, b: &DeltaRankItem| {
+    // Use the same metric and tie-breaks for partial selection and final sorting.
+    let order = |a: &Candidate, b: &Candidate| {
+        let total = || b.current.total().cmp(&a.current.total());
         match sort {
             "down" => b
+                .current
                 .down_bytes
-                .cmp(&a.down_bytes)
-                .then_with(|| b.total_bytes.cmp(&a.total_bytes)),
-            "up" => b
-                .up_bytes
-                .cmp(&a.up_bytes)
-                .then_with(|| b.total_bytes.cmp(&a.total_bytes)),
-            "delta_desc" if compare_enabled && comparable => b
-                .delta_bytes
-                .unwrap_or(i64::MIN)
-                .cmp(&a.delta_bytes.unwrap_or(i64::MIN))
-                .then_with(|| b.total_bytes.cmp(&a.total_bytes)),
+                .cmp(&a.current.down_bytes)
+                .then_with(total),
+            "up" => b.current.up_bytes.cmp(&a.current.up_bytes).then_with(total),
+            "delta_desc" if compare_enabled && comparable => {
+                b.delta().cmp(&a.delta()).then_with(total)
+            }
             "delta_asc" if compare_enabled && comparable => a
-                .delta_bytes
-                .unwrap_or(i64::MAX)
-                .cmp(&b.delta_bytes.unwrap_or(i64::MAX))
-                .then_with(|| {
-                    b.compare_total_bytes
-                        .unwrap_or(0)
-                        .cmp(&a.compare_total_bytes.unwrap_or(0))
-                }),
-            _ => b
-                .total_bytes
-                .cmp(&a.total_bytes)
-                .then_with(|| b.delta_bytes.unwrap_or(0).cmp(&a.delta_bytes.unwrap_or(0))),
+                .delta()
+                .cmp(&b.delta())
+                .then_with(|| b.reference.total().cmp(&a.reference.total())),
+            _ => total().then_with(|| b.delta().cmp(&a.delta())),
         }
-        .then_with(|| a.name.cmp(&b.name))
-        .then_with(|| a.stable_key.cmp(&b.stable_key))
+        .then_with(|| a.meta.name.cmp(&b.meta.name))
+        .then_with(|| a.meta.stable_key.cmp(&b.meta.stable_key))
     };
 
     let total_count = all_items.len() as u64;
@@ -1182,18 +650,12 @@ fn build_ranked_dimension_page(
         let mut ref_comp_sum = 0u64;
         let mut delta_sum = 0i64;
         for it in tail {
-            up_sum += it.up_bytes;
-            dn_sum += it.down_bytes;
-            cc_sum += it.conn_count;
-            if let Some(v) = it.comparable_current_bytes {
-                cur_comp_sum += v;
-            }
-            if let Some(v) = it.compare_total_bytes {
-                ref_comp_sum += v;
-            }
-            if let Some(d) = it.delta_bytes {
-                delta_sum += d;
-            }
+            up_sum += it.current.up_bytes;
+            dn_sum += it.current.down_bytes;
+            cc_sum += it.current.conn_count;
+            cur_comp_sum += it.comparable_bytes;
+            ref_comp_sum += it.reference.total();
+            delta_sum += it.delta();
         }
         let tot = up_sum + dn_sum;
         Some(OtherSummaryDto {
@@ -1211,10 +673,75 @@ fn build_ranked_dimension_page(
         None
     };
 
-    let items = all_items
-        .into_iter()
-        .skip(start_idx)
-        .take(end_idx - start_idx)
+    let items = all_items[start_idx..end_idx]
+        .iter()
+        .map(|row| {
+            let meta_row = row.meta;
+            let total_bytes = row.current.total();
+            let (
+                comparable_current_bytes,
+                compare_total_bytes,
+                compare_up_bytes,
+                compare_down_bytes,
+                delta_bytes,
+                delta_pct,
+                delta_status,
+                delta_reason,
+            ) = if !compare_enabled {
+                (None, None, None, None, None, None, "off".to_string(), None)
+            } else if !comparable {
+                (
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                    "uncomparable".to_string(),
+                    suspend_reason.map(str::to_string),
+                )
+            } else {
+                let c_cur = row.comparable_bytes;
+                let r_up = row.reference.up_bytes;
+                let r_dn = row.reference.down_bytes;
+                let r_tot = r_up + r_dn;
+                let md = build_metric_delta(c_cur, Some(r_tot), true, both_credible, None);
+                (
+                    Some(c_cur),
+                    Some(r_tot),
+                    Some(r_up),
+                    Some(r_dn),
+                    md.delta,
+                    md.delta_pct,
+                    md.status,
+                    md.reason,
+                )
+            };
+
+            DeltaRankItem {
+                id: meta_row.id,
+                stable_key: meta_row.stable_key.clone(),
+                key: meta_row.key.clone(),
+                name: meta_row.name.clone(),
+                sub_label: meta_row.sub_label.clone(),
+                target_group: meta_row.target_group.clone(),
+                icon_cache: meta_row.icon_cache.clone(),
+                up_bytes: row.current.up_bytes,
+                down_bytes: row.current.down_bytes,
+                total_bytes,
+                conn_count: row.current.conn_count,
+                child_count: row.current.child_count,
+                share: (total_bytes as f64) / denom,
+                comparable_current_bytes,
+                compare_total_bytes,
+                compare_up_bytes,
+                compare_down_bytes,
+                delta_bytes,
+                delta_pct,
+                delta_status,
+                delta_reason,
+            }
+        })
         .collect();
 
     RankedDimensionPage {
@@ -1283,11 +810,16 @@ pub fn query_history_overview_with_plan(
     let cur_filter = req
         .filter
         .to_traffic_filter(plan.query_start_ts, plan.query_end_ts);
-    let totals = query_period_totals(&tx, &cur_filter, effective_tier, last_hourly, last_daily)?;
-
-    // 1. Current series & coverage
-    let raw_points =
-        query_series_points(&tx, &cur_filter, effective_tier, last_hourly, last_daily)?;
+    let query = OverviewQuery {
+        conn: &tx,
+        domain_mode: &req.domain_mode,
+        proxy_mode: &req.proxy_mode,
+        last_hourly,
+        last_daily,
+    };
+    let mut current = query.period(&cur_filter, to_query_tier(effective_tier), true)?;
+    let totals = std::mem::take(&mut current.totals);
+    let raw_points = std::mem::take(&mut current.points);
 
     let mut ts_col = Vec::with_capacity(effective_buckets.len());
     let mut bucket_ends = Vec::with_capacity(effective_buckets.len());
@@ -1324,7 +856,8 @@ pub fn query_history_overview_with_plan(
 
     // 2. Optional comparison period (isolated error capture so current data always survives)
     let mut compare_summary: Option<CompareSummaryDto> = None;
-    let mut cur_comp_same_as_full = true;
+    let mut comparable_period = None;
+    let mut reference_period = None;
     let mut cmp_comparable = false;
     let mut both_credible = false;
     let mut cmp_suspend_reason: Option<String> = None;
@@ -1333,7 +866,7 @@ pub fn query_history_overview_with_plan(
         cmp_suspend_reason = cmp_tier_err.clone().or_else(|| cmp.suspend_reason.clone());
         if cmp.comparable && cmp_tier_err.is_none() {
             cmp_comparable = true;
-            cur_comp_same_as_full = cmp.current_comparable_start_ts == plan.query_start_ts
+            let cur_comp_same_as_full = cmp.current_comparable_start_ts == plan.query_start_ts
                 && cmp.current_comparable_end_ts == plan.query_end_ts
                 && cmp.common_tier == effective_tier;
 
@@ -1346,24 +879,30 @@ pub fn query_history_overview_with_plan(
                 .to_traffic_filter(cmp.compare_start_ts, cmp.compare_end_ts);
 
             let cmp_eval_res = (|| -> Result<(CompareSummaryDto, bool), String> {
+                let tier = to_query_tier(cmp.common_tier);
                 let comp_cur_totals = if cur_comp_same_as_full {
                     totals.clone()
                 } else {
-                    query_period_totals(
-                        &tx,
-                        &cur_comp_filter,
-                        cmp.common_tier,
-                        last_hourly,
-                        last_daily,
-                    )?
+                    let mut period = query.period(&cur_comp_filter, tier, false)?;
+                    let totals = std::mem::take(&mut period.totals);
+                    comparable_period = Some(period);
+                    totals
                 };
-                let ref_totals = query_period_totals(
-                    &tx,
-                    &ref_filter,
-                    cmp.common_tier,
-                    last_hourly,
-                    last_daily,
-                )?;
+                // A custom shift can put a chart boundary inside a rolled
+                // hour. Keep the minute series for that reference window.
+                let shifted = tier == QueryTier::Minute
+                    && plan.compare_buckets.iter().flatten().any(|&(start, end)| {
+                        (start != ref_filter.start_ts && start.rem_euclid(3600) != 0)
+                            || (end != ref_filter.end_ts && end.rem_euclid(3600) != 0)
+                    });
+                let reference_query = OverviewQuery {
+                    last_hourly: if shifted { 0 } else { last_hourly },
+                    ..query
+                };
+                let mut reference = reference_query.period(&ref_filter, tier, false)?;
+                let ref_totals = std::mem::take(&mut reference.totals);
+                let ref_raw_points = std::mem::take(&mut reference.points);
+                reference_period = Some(reference);
 
                 // Evaluate coverage on the comparable slices of BOTH periods
                 let cur_comp_cov = if cmp.current_comparable_start_ts == plan.display_start_ts
@@ -1388,14 +927,6 @@ pub fn query_history_overview_with_plan(
                 };
 
                 // Build reference series aligned to current buckets
-                let ref_raw_points = query_series_points(
-                    &tx,
-                    &ref_filter,
-                    cmp.common_tier,
-                    last_hourly,
-                    last_daily,
-                )?;
-
                 let mut ref_concrete_buckets: Vec<(i64, i64)> = Vec::new();
                 let mut ref_concrete_totals: Vec<u64> = Vec::new();
                 let mut ref_slot_indices: Vec<Option<usize>> =
@@ -1661,72 +1192,13 @@ pub fn query_history_overview_with_plan(
         .clamp(1, MAX_HISTORY_PAGE_SIZE);
     let compare_enabled = plan.compare.is_some();
 
-    let build_dim = |dim: DimensionKind, sort: &str| -> Result<RankedDimensionPage, String> {
-        let cur_full = query_dimension_agg_all(
-            &tx,
-            &cur_filter,
-            effective_tier,
-            dim,
-            &req.domain_mode,
-            &req.proxy_mode,
-            last_hourly,
-            last_daily,
-            true,
-        )?;
-
-        let (cur_comp_owned, ref_comp_owned) = if let Some(ref cmp) = plan.compare {
-            if cmp_comparable {
-                let cur_c = if cur_comp_same_as_full {
-                    None
-                } else {
-                    let cf = req.filter.to_traffic_filter(
-                        cmp.current_comparable_start_ts,
-                        cmp.current_comparable_end_ts,
-                    );
-                    Some(query_dimension_agg_all(
-                        &tx,
-                        &cf,
-                        cmp.common_tier,
-                        dim,
-                        &req.domain_mode,
-                        &req.proxy_mode,
-                        last_hourly,
-                        last_daily,
-                        false,
-                    )?)
-                };
-                let rf = req
-                    .filter
-                    .to_traffic_filter(cmp.compare_start_ts, cmp.compare_end_ts);
-                let ref_c = Some(query_dimension_agg_all(
-                    &tx,
-                    &rf,
-                    cmp.common_tier,
-                    dim,
-                    &req.domain_mode,
-                    &req.proxy_mode,
-                    last_hourly,
-                    last_daily,
-                    false,
-                )?);
-                (cur_c, ref_c)
-            } else {
-                (None, None)
-            }
-        } else {
-            (None, None)
-        };
-
-        let cur_comp_ref = if compare_enabled && cmp_comparable {
-            Some(cur_comp_owned.as_ref().unwrap_or(&cur_full))
-        } else {
-            None
-        };
-
-        Ok(build_ranked_dimension_page(
-            &cur_full,
-            cur_comp_ref,
-            ref_comp_owned.as_ref(),
+    let build_dim = |dim: DimensionKind, sort: &str| {
+        let cur_comp =
+            cmp_comparable.then(|| comparable_period.as_ref().unwrap_or(&current).rank(dim));
+        build_ranked_dimension_page(
+            current.rank(dim),
+            cur_comp,
+            reference_period.as_ref().map(|p| p.rank(dim)),
             totals.active_total_bytes,
             compare_enabled,
             cmp_comparable,
@@ -1736,25 +1208,36 @@ pub fn query_history_overview_with_plan(
             None,
             0,
             page_limit,
-        ))
+        )
     };
 
     let apps = build_dim(
         DimensionKind::App,
         req.app_sort.as_deref().unwrap_or("total"),
-    )?;
-    let domains = build_dim(
+    );
+    let mut domains = build_dim(
         DimensionKind::Domain,
         req.domain_sort.as_deref().unwrap_or("total"),
-    )?;
+    );
+    if current.deferred_domain_children {
+        let cur_domains = current.rank(DimensionKind::Domain);
+        query.restore_domain_children(
+            &cur_filter,
+            domains
+                .items
+                .iter_mut()
+                .filter(|item| cur_domains.contains_key(&item.stable_key))
+                .map(|item| (item.id, &mut item.child_count)),
+        )?;
+    }
     let proxies = build_dim(
         DimensionKind::Proxy,
         req.proxy_sort.as_deref().unwrap_or("total"),
-    )?;
+    );
     let rules = build_dim(
         DimensionKind::Rule,
         req.rule_sort.as_deref().unwrap_or("total"),
-    )?;
+    );
 
     drop(tx);
 
@@ -1809,19 +1292,21 @@ pub fn query_history_dimension_page_with_plan(
     let cur_filter = req
         .filter
         .to_traffic_filter(plan.query_start_ts, plan.query_end_ts);
-    let totals = query_period_totals(&tx, &cur_filter, effective_tier, last_hourly, last_daily)?;
-
-    let cur_full = query_dimension_agg_all(
-        &tx,
-        &cur_filter,
-        effective_tier,
-        dim,
-        &req.domain_mode,
-        &req.proxy_mode,
+    let query = OverviewQuery {
+        conn: &tx,
+        domain_mode: &req.domain_mode,
+        proxy_mode: &req.proxy_mode,
         last_hourly,
         last_daily,
-        true,
-    )?;
+    };
+    let scan = |filter: &TrafficFilter, tier, children| {
+        query
+            .scan(filter, to_query_tier(tier), children, Some(dim))
+            .map_err(|e| e.to_string())
+    };
+    let mut period = scan(&cur_filter, effective_tier, true)?;
+    let cur_full = period.take_rank(dim);
+    let totals = period.totals;
 
     let compare_enabled = plan.compare.is_some();
     let mut comparable = false;
@@ -1845,32 +1330,12 @@ pub fn query_history_dimension_page_with_plan(
                         cmp.current_comparable_start_ts,
                         cmp.current_comparable_end_ts,
                     );
-                    Some(query_dimension_agg_all(
-                        &tx,
-                        &cf,
-                        cmp.common_tier,
-                        dim,
-                        &req.domain_mode,
-                        &req.proxy_mode,
-                        last_hourly,
-                        last_daily,
-                        false,
-                    )?)
+                    Some(scan(&cf, cmp.common_tier, false)?.take_rank(dim))
                 };
                 let rf = req
                     .filter
                     .to_traffic_filter(cmp.compare_start_ts, cmp.compare_end_ts);
-                let ref_c = query_dimension_agg_all(
-                    &tx,
-                    &rf,
-                    cmp.common_tier,
-                    dim,
-                    &req.domain_mode,
-                    &req.proxy_mode,
-                    last_hourly,
-                    last_daily,
-                    false,
-                )?;
+                let ref_c = scan(&rf, cmp.common_tier, false)?.take_rank(dim);
 
                 let cur_cov = evaluate_coverage(
                     &tx,
@@ -1924,7 +1389,7 @@ pub fn query_history_dimension_page_with_plan(
         None
     };
 
-    let page = build_ranked_dimension_page(
+    let mut page = build_ranked_dimension_page(
         &cur_full,
         cur_comp_ref,
         ref_comp_owned.as_ref(),
@@ -1938,6 +1403,15 @@ pub fn query_history_dimension_page_with_plan(
         req.offset,
         req.limit,
     );
+    if dim == DimensionKind::Domain && period.deferred_domain_children {
+        query.restore_domain_children(
+            &cur_filter,
+            page.items
+                .iter_mut()
+                .filter(|item| cur_full.contains_key(&item.stable_key))
+                .map(|item| (item.id, &mut item.child_count)),
+        )?;
+    }
     drop(tx);
     Ok(page)
 }
@@ -2273,7 +1747,15 @@ pub fn inspect_bucket_from_sqlite(
     let last_daily = read_meta_i64(&tx, "last_daily_rollup_ts");
 
     let filter = req.filter.to_traffic_filter(req.start_ts, req.end_ts);
-    let totals = query_period_totals(&tx, &filter, tier, last_hourly, last_daily)?;
+    let query = OverviewQuery {
+        conn: &tx,
+        domain_mode: &req.domain_mode,
+        proxy_mode: &req.proxy_mode,
+        last_hourly,
+        last_daily,
+    };
+    let mut period = query.period(&filter, to_query_tier(tier), false)?;
+    let totals = std::mem::take(&mut period.totals);
 
     let (up_bytes, down_bytes) = match filter.effective_scope() {
         TrafficScope::Proxy => (totals.proxy_up, totals.proxy_down),
@@ -2290,73 +1772,17 @@ pub fn inspect_bucket_from_sqlite(
     let total_bytes = up_bytes + down_bytes;
     let denom = total_bytes.max(1) as f64;
 
-    let apps_map = query_dimension_agg_all(
-        &tx,
-        &filter,
-        tier,
-        DimensionKind::App,
-        &req.domain_mode,
-        &req.proxy_mode,
-        last_hourly,
-        last_daily,
-        false,
-    )?;
-    let mut top_apps: Vec<RankItem> = apps_map
-        .into_values()
-        .map(|r| {
-            let tot = r.total();
-            RankItem {
-                id: r.id,
-                key: r.key,
-                name: r.name,
-                sub_label: r.sub_label,
-                target_group: r.target_group,
-                icon_cache: r.icon_cache,
-                up_bytes: r.up_bytes,
-                down_bytes: r.down_bytes,
-                total_bytes: tot,
-                conn_count: r.conn_count,
-                child_count: 0,
-                share: (tot as f64) / denom,
-            }
-        })
-        .collect();
-    top_apps.sort_unstable_by_key(|a| std::cmp::Reverse(a.total_bytes));
-    top_apps.truncate(5);
-
-    let dom_map = query_dimension_agg_all(
-        &tx,
-        &filter,
-        tier,
-        DimensionKind::Domain,
-        &req.domain_mode,
-        &req.proxy_mode,
-        last_hourly,
-        last_daily,
-        false,
-    )?;
-    let mut top_domains: Vec<RankItem> = dom_map
-        .into_values()
-        .map(|r| {
-            let tot = r.total();
-            RankItem {
-                id: r.id,
-                key: r.key,
-                name: r.name,
-                sub_label: r.sub_label,
-                target_group: r.target_group,
-                icon_cache: r.icon_cache,
-                up_bytes: r.up_bytes,
-                down_bytes: r.down_bytes,
-                total_bytes: tot,
-                conn_count: r.conn_count,
-                child_count: 0,
-                share: (tot as f64) / denom,
-            }
-        })
-        .collect();
-    top_domains.sort_unstable_by_key(|a| std::cmp::Reverse(a.total_bytes));
-    top_domains.truncate(5);
+    let mut top = |dim| {
+        let mut rows: Vec<_> = period
+            .take_rank(dim)
+            .into_values()
+            .map(|r| r.into_rank(denom))
+            .collect();
+        crate::collector::second_ring::rank_and_limit(&mut rows, None, 5);
+        rows
+    };
+    let top_apps = top(DimensionKind::App);
+    let top_domains = top(DimensionKind::Domain);
 
     let cov = evaluate_coverage(
         &tx,
@@ -2466,6 +1892,53 @@ mod tests {
             }
             assert_eq!(ids, expected);
         }
+    }
+
+    #[test]
+    fn rank_pages_keep_reference_only_rows_and_comparable_tail() {
+        let rows = |entries: &[(&str, u64)]| -> FxHashMap<String, DimAggRow> {
+            entries
+                .iter()
+                .map(|&(key, up_bytes)| {
+                    (
+                        key.into(),
+                        DimAggRow {
+                            stable_key: key.into(),
+                            key: key.into(),
+                            name: key.into(),
+                            up_bytes,
+                            ..Default::default()
+                        },
+                    )
+                })
+                .collect()
+        };
+        let full = rows(&[("a", 90), ("b", 20)]);
+        let comparable = rows(&[("a", 30), ("b", 10)]);
+        let reference = rows(&[("a", 5), ("c", 40)]);
+        let page = build_ranked_dimension_page(
+            &full,
+            Some(&comparable),
+            Some(&reference),
+            110,
+            true,
+            true,
+            true,
+            None,
+            "delta_asc",
+            None,
+            0,
+            1,
+        );
+        assert_eq!(page.total_count, 3);
+        assert_eq!(page.items[0].key, "c");
+        assert_eq!(page.items[0].delta_bytes, Some(-40));
+        assert_eq!(page.items[0].total_bytes, 0);
+        let tail = page.other.unwrap();
+        assert_eq!(tail.total_bytes, 110);
+        assert_eq!(tail.comparable_current_bytes, Some(40));
+        assert_eq!(tail.compare_total_bytes, Some(5));
+        assert_eq!(tail.delta_bytes, Some(35));
     }
 
     #[test]

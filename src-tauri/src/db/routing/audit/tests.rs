@@ -51,6 +51,32 @@ fn fixture() -> (Connection, ResolvedTimePlan, RoutingAuditRequest) {
 }
 
 #[test]
+fn page_labels_preserve_chain_ties_and_case_insensitive_search() {
+    let (mut conn, plan, mut req) = fixture();
+    conn.execute_batch(
+        "UPDATE dim_apps SET icon_cache='example.png' WHERE id=2;
+        INSERT INTO dim_proxies VALUES(4,'Alpha > Next','Next','Alpha',1);
+        INSERT INTO stats_minute VALUES (3600,2,2,4,1,1,1,0,9999,1);",
+    )
+    .unwrap();
+    req.audit_tab = "match_fallback".into();
+    for search in ["", "ExAmPle App", "GrOuP > ExIt"] {
+        req.search = search.into();
+        let page = query_routing_audit_with_plan(&mut conn, &plan, &req).unwrap();
+        let item = page
+            .match_items
+            .iter()
+            .find(|r| r.domain == "tiny.test")
+            .unwrap();
+        assert_eq!(item.top_app_icon.as_deref(), Some("example.png"));
+        assert_eq!(item.top_app_key, "test");
+        assert_eq!(item.top_chain, "Alpha > Next");
+        assert_eq!(item.top_exit, "Next");
+        assert_eq!(item.match_bytes, 19998);
+    }
+}
+
+#[test]
 fn thresholds_are_opt_in_and_applied_before_paging() {
     let (mut conn, plan, mut req) = fixture();
     let mut list =

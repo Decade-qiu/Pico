@@ -58,6 +58,46 @@ pub fn flush_minute_buckets(
     )
 }
 
+// Only two statement shapes per table. Small tails use the single-row
+// statement so variable frame sizes do not evict hot statements from SQLite.
+fn upsert<const N: usize>(
+    conn: &Connection,
+    table: &str,
+    keys: &str,
+    mut rows: impl ExactSizeIterator<Item = [i64; N]>,
+) -> rusqlite::Result<()> {
+    const BATCH: usize = 32;
+    if rows.len() == 0 {
+        return Ok(());
+    }
+    let values = format!("({})", ["?"; N].join(","));
+    let prepare = |count: usize| {
+        let sql = format!(
+            "INSERT INTO {table} ({keys},up_bytes,down_bytes,conn_count) VALUES {}
+             ON CONFLICT({keys}) DO UPDATE SET
+                up_bytes=up_bytes+excluded.up_bytes, down_bytes=down_bytes+excluded.down_bytes,
+                conn_count=conn_count+excluded.conn_count",
+            vec![values.as_str(); count].join(","),
+        );
+        conn.prepare_cached(&sql)
+    };
+    if rows.len() >= BATCH {
+        let mut statement = prepare(BATCH)?;
+        while rows.len() >= BATCH {
+            statement.execute(rusqlite::params_from_iter(
+                rows.by_ref().take(BATCH).flatten(),
+            ))?;
+        }
+    }
+    if rows.len() > 0 {
+        let mut statement = prepare(1)?;
+        for row in rows {
+            statement.execute(rusqlite::params_from_iter(row))?;
+        }
+    }
+    Ok(())
+}
+
 pub fn flush_minute_buckets_with_coverage(
     conn: &mut Connection,
     buckets: &FxHashMap<BucketKey, BucketValue>,
@@ -79,96 +119,64 @@ pub fn flush_minute_buckets_with_coverage(
     let tx = conn
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(|e| e.to_string())?;
-    if !buckets.is_empty() {
-        let mut stmt = tx
-            .prepare_cached(
-                "INSERT INTO stats_minute
-                 (bucket_ts, app_id, domain_id, proxy_id, rule_id, client_id, protocol, up_bytes, down_bytes, conn_count)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
-                 ON CONFLICT(bucket_ts, app_id, domain_id, proxy_id, rule_id, client_id, protocol)
-                 DO UPDATE SET
-                   up_bytes = up_bytes + excluded.up_bytes,
-                   down_bytes = down_bytes + excluded.down_bytes,
-                   conn_count = conn_count + excluded.conn_count",
-            )
-            .map_err(|e| e.to_string())?;
-
-        for (k, v) in buckets {
-            stmt.execute(params![
+    upsert(
+        &tx,
+        "stats_minute",
+        "bucket_ts,app_id,domain_id,proxy_id,rule_id,client_id,protocol",
+        buckets.iter().map(|(k, v)| {
+            [
                 k.bucket_ts,
-                k.dims.app_id,
-                k.dims.domain_id,
-                k.dims.proxy_id,
-                k.dims.rule_id,
-                k.dims.client_id,
-                i32::from(k.dims.protocol),
+                k.dims.app_id.into(),
+                k.dims.domain_id.into(),
+                k.dims.proxy_id.into(),
+                k.dims.rule_id.into(),
+                k.dims.client_id.into(),
+                k.dims.protocol.into(),
                 v.up_bytes as i64,
                 v.down_bytes as i64,
                 v.conn_count as i64,
-            ])
-            .map_err(|e| e.to_string())?;
-        }
-    }
-
-    if !proc_buckets.is_empty() {
-        let mut stmt = tx
-            .prepare_cached(
-                "INSERT INTO stats_app_process_minute
-                 (bucket_ts, app_id, process_id, proxy_type, up_bytes, down_bytes, conn_count)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
-                 ON CONFLICT(bucket_ts, app_id, process_id, proxy_type)
-                 DO UPDATE SET
-                   up_bytes = up_bytes + excluded.up_bytes,
-                   down_bytes = down_bytes + excluded.down_bytes,
-                   conn_count = conn_count + excluded.conn_count",
-            )
-            .map_err(|e| e.to_string())?;
-
-        for (k, v) in proc_buckets {
-            stmt.execute(params![
+            ]
+        }),
+    )
+    .map_err(|e| e.to_string())?;
+    upsert(
+        &tx,
+        "stats_app_process_minute",
+        "bucket_ts,app_id,process_id,proxy_type",
+        proc_buckets.iter().map(|(k, v)| {
+            [
                 k.bucket_ts,
-                k.app_id,
-                k.process_id,
-                i32::from(k.proxy_type),
+                k.app_id.into(),
+                k.process_id.into(),
+                k.proxy_type.into(),
                 v.up_bytes as i64,
                 v.down_bytes as i64,
                 v.conn_count as i64,
-            ])
-            .map_err(|e| e.to_string())?;
-        }
-    }
-
-    if !proc_fact_buckets.is_empty() {
-        let mut stmt = tx
-            .prepare_cached(
-                "INSERT INTO stats_process_minute
-                 (bucket_ts, app_id, process_id, domain_id, proxy_id, rule_id, client_id, protocol, up_bytes, down_bytes, conn_count)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
-                 ON CONFLICT(bucket_ts, app_id, process_id, domain_id, proxy_id, rule_id, client_id, protocol)
-                 DO UPDATE SET
-                   up_bytes = up_bytes + excluded.up_bytes,
-                   down_bytes = down_bytes + excluded.down_bytes,
-                   conn_count = conn_count + excluded.conn_count",
-            )
-            .map_err(|e| e.to_string())?;
-
-        for (k, v) in proc_fact_buckets {
-            stmt.execute(params![
+            ]
+        }),
+    )
+    .map_err(|e| e.to_string())?;
+    upsert(
+        &tx,
+        "stats_process_minute",
+        "bucket_ts,app_id,process_id,domain_id,proxy_id,rule_id,client_id,protocol",
+        proc_fact_buckets.iter().map(|(k, v)| {
+            [
                 k.bucket_ts,
-                k.dims.app_id,
-                k.process_id,
-                k.dims.domain_id,
-                k.dims.proxy_id,
-                k.dims.rule_id,
-                k.dims.client_id,
-                i32::from(k.dims.protocol),
+                k.dims.app_id.into(),
+                k.process_id.into(),
+                k.dims.domain_id.into(),
+                k.dims.proxy_id.into(),
+                k.dims.rule_id.into(),
+                k.dims.client_id.into(),
+                k.dims.protocol.into(),
                 v.up_bytes as i64,
                 v.down_bytes as i64,
                 v.conn_count as i64,
-            ])
-            .map_err(|e| e.to_string())?;
-        }
-    }
+            ]
+        }),
+    )
+    .map_err(|e| e.to_string())?;
 
     if let Some(sid) = session_id {
         tx.execute(
@@ -189,4 +197,90 @@ pub fn flush_minute_buckets_with_coverage(
         cov.commit_flushed(receipt);
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::flush_minute_buckets;
+    use crate::collector::accumulator::{MinuteAccumulator, ResolvedDims};
+    use crate::db::migrations::run_migrations;
+    use rusqlite::Connection;
+
+    #[test]
+    fn batched_upsert_preserves_totals_across_batch_boundaries_and_conflicts() {
+        let mut conn = Connection::open_in_memory().expect("open in-memory db");
+        run_migrations(&conn).expect("migrations");
+
+        // 70 unique rows exercise 2x 32-row batches plus a 6-row single-statement tail.
+        let mut acc = MinuteAccumulator::default();
+        let ts = 1_700_000_400;
+        for i in 1..=70u32 {
+            acc.record(
+                ts,
+                ResolvedDims {
+                    app_id: 1,
+                    domain_id: i,
+                    proxy_id: 1,
+                    rule_id: 1,
+                    client_id: 1,
+                    protocol: 1,
+                },
+                i,
+                1,
+                u64::from(i) * 10,
+                u64::from(i) * 20,
+                1,
+            );
+        }
+        let (b1, pb1, pfb1) = acc.take_all();
+        flush_minute_buckets(&mut conn, &b1, &pb1, &pfb1, None, ts).expect("first flush");
+        acc.recycle(b1, pb1, pfb1);
+
+        // Flush a second overlapping wave (33 rows: 1 full batch + 1 tail) to verify ON CONFLICT accumulation.
+        for i in 1..=33u32 {
+            acc.record(
+                ts,
+                ResolvedDims {
+                    app_id: 1,
+                    domain_id: i,
+                    proxy_id: 1,
+                    rule_id: 1,
+                    client_id: 1,
+                    protocol: 1,
+                },
+                i,
+                1,
+                5,
+                7,
+                2,
+            );
+        }
+        let (b2, pb2, pfb2) = acc.take_all();
+        flush_minute_buckets(&mut conn, &b2, &pb2, &pfb2, None, ts + 5).expect("second flush");
+
+        let expected_up: i64 = (1..=70i64).map(|i| i * 10).sum::<i64>() + 33 * 5;
+        let expected_down: i64 = (1..=70i64).map(|i| i * 20).sum::<i64>() + 33 * 7;
+        let expected_conns: i64 = 70 + 33 * 2;
+        for table in [
+            "stats_minute",
+            "stats_app_process_minute",
+            "stats_process_minute",
+        ] {
+            let (rows, up, dn, cc): (i64, i64, i64, i64) = conn
+                .query_row(
+                    &format!(
+                        "SELECT COUNT(*), SUM(up_bytes), SUM(down_bytes), SUM(conn_count) FROM {table}"
+                    ),
+                    [],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                )
+                .unwrap();
+            assert_eq!(rows, 70, "{table}");
+            assert_eq!(
+                (up, dn, cc),
+                (expected_up, expected_down, expected_conns),
+                "{table}"
+            );
+        }
+    }
 }

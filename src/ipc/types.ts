@@ -422,7 +422,7 @@ export interface RealtimeWaveTick {
 export interface WaveSubInit {
   subId: number;
   initial: RealtimeWaveTick;
-  history: [number[], number[], number[]];
+  history: [number[], number[], number[]] | null;
 }
 
 export interface LiveConnItem {
@@ -971,7 +971,15 @@ export interface SystemSamples {
   thermal?: Reading<string>;
   swap?: Reading<number>;
   interfaces?: Reading<InterfaceSample[]>;
-  processes?: Reading<{ rows: ProcessRow[]; private: boolean; basis: "footprint" | "rss" }>;
+  processes?: Reading<{
+    rows: ProcessRow[];
+    totalCount: number;
+    matchedCount: number;
+    offset: number;
+    queryRevision?: number;
+    private: boolean;
+    basis: "footprint" | "rss";
+  }>;
   sensors?: Reading<Record<string, number>>;
   ssd?: Reading<Record<string, number>>;
   batteryTemp?: Reading<Record<string, number>>;
@@ -984,6 +992,14 @@ export type NetworkPoint = [number, Record<string, [number, number]>];
 export interface ProcessControl {
   revision: number;
   active: boolean;
+}
+export interface ProcessQuery {
+  revision: number;
+  query: string;
+  sortBy: string;
+  desc: boolean;
+  offset: number;
+  limit: number;
 }
 export interface MonitorFrame {
   processControl: ProcessControl;

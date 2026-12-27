@@ -26,6 +26,7 @@ futures-util = { version = "0.3", default-features = false, features = ["std", "
 url = "2"
 rusqlite = { version = "0.32", features = ["bundled"] }
 rustc-hash = "2"
+hashlink = "0.9"
 psl = "2"
 parking_lot = "0.12"
 tempfile = "3"

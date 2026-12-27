@@ -27,6 +27,12 @@ import {
   resolveVibrancyOn,
   themeSupportsAppearance,
 } from "../src/utils/appearance.ts";
+import {
+  createThrottledBatcher,
+  filterAndSortGroupMembers,
+  groupMatchesFilter,
+  pageLimitForIndex,
+} from "../src/utils/proxies.ts";
 
 test("traffic shares preserve small nonzero exits and distinguish them from 100%", () => {
   assert.equal(formatTrafficShare(0, 0), "0%");
@@ -243,6 +249,9 @@ test("monitor charts deduplicate samples, respect gaps and discard clock reversa
   assert.deepEqual(appendPoint(points, [[10, 4, null]]), [[10, 4, null]]);
   assert.equal(appendPoint(points, [[360000, 5, null]]).length, 1);
   assert.equal(appendPoint([], Array.from({ length: 500 }, (_, i) => [i, 1, 2])).length, 300);
+  const slow = [[1000, 1, null], [6002, 2, null], [11005, 3, null]];
+  assert.deepEqual(appendPoint([], slow, 5800), slow);
+  assert.deepEqual(appendPoint(slow, [[22000, 4, null]], 5800).at(-2), [12005, null, null]);
   assert.equal(memoryPercent({ value: { usedBytes: 0, totalBytes: 100 } }), 0);
   assert.equal(memoryPercent({ state: "denied" }), null);
 });
@@ -432,4 +441,90 @@ test("applyAppearanceToDom batches non-destructive button restyles and skips ide
   applyAppearanceToDom(state, root);
   assert.equal(layoutReads, 1);
   assert.deepEqual(buttons[0].writes, ["translateZ(0)", ""]);
+});
+
+test("throttled proxy delay batcher flushes first update immediately and coalesces bursts", async () => {
+  const flushes = [];
+  const batcher = createThrottledBatcher(40, (entries) => {
+    flushes.push(Object.fromEntries(entries));
+  });
+
+  // Isolated update flushes immediately on the leading edge.
+  batcher.enqueue("HK-01", 42);
+  assert.deepEqual(flushes, [{ "HK-01": 42 }]);
+
+  // Rapid burst within interval coalesces into one trailing batch with latest value per key.
+  batcher.enqueue("JP-01", 90);
+  batcher.enqueue("SG-01", 55);
+  batcher.enqueue("JP-01", 75);
+  assert.equal(flushes.length, 1);
+  assert.equal(batcher.pendingCount(), 2);
+
+  await new Promise((resolve) => setTimeout(resolve, 65));
+  assert.deepEqual(flushes, [{ "HK-01": 42 }, { "JP-01": 75, "SG-01": 55 }]);
+
+  // Clearing cancels queued updates before flush.
+  batcher.enqueue("US-01", 180);
+  batcher.clear();
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  assert.equal(flushes.length, 2);
+});
+
+test("per-group proxy filtering, delay sorting, and pagination preserve active selection", () => {
+  const nodes = {
+    Proxy: { name: "Proxy", nodeType: "Selector", now: "SG-01", all: ["HK-01", "JP-01", "SG-01", "DIRECT"], udp: true },
+    "HK-01": { name: "HK-01", nodeType: "Shadowsocks", all: [], udp: true },
+    "JP-01": { name: "JP-01", nodeType: "Trojan", all: [], udp: true },
+    "SG-01": { name: "SG-01", nodeType: "VMess", all: [], udp: false },
+    DIRECT: { name: "DIRECT", nodeType: "Direct", all: [], udp: true },
+  };
+  const delays = { "HK-01": 120, "JP-01": 45 };
+  const timedOut = { "SG-01": true };
+
+  // Delay sort puts valid latencies first and hides timed-out non-selected nodes while keeping active `now`.
+  const sorted = filterAndSortGroupMembers({
+    group: nodes.Proxy,
+    nodes,
+    needle: "",
+    hideUnavailable: true,
+    favoritesOnly: false,
+    favoriteNodesSet: new Set(),
+    sortMode: "delay_asc",
+    getDelay: (n) => delays[n],
+    isTimedOut: (n) => Boolean(timedOut[n]),
+  });
+  assert.deepEqual(sorted, ["JP-01", "HK-01", "SG-01", "DIRECT"]);
+
+  // Short-circuit group matcher checks protocol and favorites accurately.
+  assert.equal(
+    groupMatchesFilter({
+      group: nodes.Proxy,
+      nodes,
+      needle: "trojan",
+      hideUnavailable: false,
+      favoritesOnly: false,
+      favoriteNodesSet: new Set(),
+      getDelay: (n) => delays[n],
+      isTimedOut: (n) => Boolean(timedOut[n]),
+    }),
+    true
+  );
+  assert.equal(
+    groupMatchesFilter({
+      group: nodes.Proxy,
+      nodes,
+      needle: "wireguard",
+      hideUnavailable: false,
+      favoritesOnly: false,
+      favoriteNodesSet: new Set(),
+      getDelay: (n) => delays[n],
+      isTimedOut: (n) => Boolean(timedOut[n]),
+    }),
+    false
+  );
+
+  // Locating an active node expands page limit to the page covering that index.
+  assert.equal(pageLimitForIndex(10, 48, 48), 48);
+  assert.equal(pageLimitForIndex(48, 48, 48), 96);
+  assert.equal(pageLimitForIndex(143, 48, 48), 144);
 });

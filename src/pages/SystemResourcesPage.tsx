@@ -436,6 +436,7 @@ export default function SystemResourcesPage() {
               active={m.processesWanted()}
               connected={m.connected()}
               onToggle={m.setProcesses}
+              onQueryChange={m.setProcessQuery}
             />
             <section class="res-card res-wide" id="res-network" tabindex="-1">
               <div class="res-row res-heading">

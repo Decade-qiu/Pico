@@ -4,6 +4,7 @@ import type { MonitorInit, MonitorFrame, ConnViewQuery, LiveConnItem, RealtimeWa
 const isTauri = () => typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 
 export async function subscribeRealtimeWave(
+  includeHistory: boolean,
   onTick: (tick: RealtimeWaveTick) => void,
   onInit?: (init: WaveSubInit) => void
 ): Promise<() => void> {
@@ -12,7 +13,7 @@ export async function subscribeRealtimeWave(
   }
   const channel = new Channel<RealtimeWaveTick>();
   channel.onmessage = onTick;
-  const res = await invoke<WaveSubInit>("subscribe_realtime_wave", { onEvent: channel });
+  const res = await invoke<WaveSubInit>("subscribe_realtime_wave", { onEvent: channel, includeHistory });
   onInit?.(res);
   return () => {
     void invoke("unsubscribe_stream", { subId: res.subId });

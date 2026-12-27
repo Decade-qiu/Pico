@@ -2,15 +2,12 @@ import { monitorMetrics, navPages, type Navigation } from "./ipc/types";
 import { takePendingNavigation } from "./ipc/commands";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { batch, createEffect, lazy, Match, onCleanup, onMount, Show, Switch } from "solid-js";
+import { batch, createEffect, createMemo, lazy, Match, onCleanup, onMount, Show, Switch } from "solid-js";
 import { CommandPalette } from "./components/common/CommandPalette";
 import { VibrancySidebar } from "./components/layout/VibrancySidebar";
 import { t } from "./i18n";
 import { subscribeRealtimeWave } from "./ipc/channels";
-import { ConnectionsPage } from "./pages/ConnectionsPage";
 import { OverviewPage } from "./pages/OverviewPage";
-import { ProxiesPage } from "./pages/ProxiesPage";
-import { SettingsPage } from "./pages/SettingsPage";
 import {
   activePage,
   closeCommandPalette,
@@ -29,6 +26,15 @@ import { bumpRefresh, isFixedHistoryRange, livePaused } from "./stores/filterSto
 import { privacyMode, togglePrivacyMode } from "./stores/privacyStore";
 import { profileDrawerOpen } from "./stores/profileStore";
 
+const ConnectionsPage = lazy(() =>
+  import("./pages/ConnectionsPage").then((m) => ({ default: m.ConnectionsPage }))
+);
+const ProxiesPage = lazy(() =>
+  import("./pages/ProxiesPage").then((m) => ({ default: m.ProxiesPage }))
+);
+const SettingsPage = lazy(() =>
+  import("./pages/SettingsPage").then((m) => ({ default: m.SettingsPage }))
+);
 const SystemResourcesPage = lazy(() => import("./pages/SystemResourcesPage"));
 const RoutingAuditPage = lazy(() =>
   import("./pages/RoutingAuditPage").then((m) => ({ default: m.RoutingAuditPage }))
@@ -157,8 +163,9 @@ export function App() {
     }
   });
 
-  // Only keep the Tauri realtime wave IPC channel alive while the window is visible;
-  // hiding the window unsubscribes immediately so WebKit drops to 0% CPU and Rust switches to 30s headless flush.
+  // The sidebar needs the live counters on every page. Only the connections
+  // chart needs the preceding minute and rolling arrays.
+  const needsWave = createMemo(() => activePage() === "connections");
   createEffect(() => {
     if (!windowVisible()) return;
 
@@ -166,13 +173,15 @@ export function App() {
     let disposed = false;
     let receivedLiveTick = false;
 
+    const withHistory = needsWave();
     void subscribeRealtimeWave(
+      withHistory,
       (tick) => {
         if (!disposed) {
           receivedLiveTick = true;
           batch(() => {
             setLatestTick(tick);
-            pushWaveTick(tick.ts, tick.downRate, tick.upRate);
+            if (withHistory) pushWaveTick(tick.ts, tick.downRate, tick.upRate);
           });
         }
       },
@@ -182,7 +191,7 @@ export function App() {
             if (!receivedLiveTick) {
               setLatestTick(init.initial);
             }
-            hydrateWaveHistory(init.history);
+            if (init.history) hydrateWaveHistory(init.history);
           });
         }
       }

@@ -136,6 +136,29 @@ impl MinuteAccumulator {
         )
     }
 
+    /// Reuse typical allocations without pinning buffers from a large spike.
+    pub fn recycle(
+        &mut self,
+        mut buckets: FxHashMap<BucketKey, BucketValue>,
+        mut procs: FxHashMap<AppProcBucketKey, BucketValue>,
+        mut facts: FxHashMap<ProcFactKey, BucketValue>,
+    ) {
+        debug_assert!(self.is_empty());
+        if buckets
+            .capacity()
+            .max(procs.capacity())
+            .max(facts.capacity())
+            <= 4096
+        {
+            buckets.clear();
+            procs.clear();
+            facts.clear();
+            self.buckets = buckets;
+            self.proc_buckets = procs;
+            self.proc_fact_buckets = facts;
+        }
+    }
+
     /// Re-merges buckets taken for a flush that failed (e.g. SQLite lock timeout)
     /// so no bytes or connection counts are lost and the next flush retries cleanly.
     pub fn merge_back(

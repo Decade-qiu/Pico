@@ -44,7 +44,7 @@ pub fn show_or_create_main_window(app: &AppHandle) -> Result<(), String> {
 
     #[cfg(target_os = "macos")]
     crate::system_monitor::platform::observe(&window);
-    app.state::<Arc<AppState>>().monitor.visibility(true);
+    crate::system_monitor::note_panel_foreground(app);
 
     // Hide on close instead of destroying WebView: eliminates the 1-2s blank flash on reopen,
     // emits `pico://window-visible` so the frontend immediately unsubscribes IPC streams
@@ -64,6 +64,7 @@ pub fn show_or_create_main_window(app: &AppHandle) -> Result<(), String> {
         }
         if matches!(event, WindowEvent::Destroyed) {
             state.monitor.cancel_process_grace();
+            state.readers.set_visible(false);
             state.monitor.visibility(false);
         }
         #[cfg(not(target_os = "macos"))]
@@ -71,7 +72,10 @@ pub fn show_or_create_main_window(app: &AppHandle) -> Result<(), String> {
             let visible = win_for_events.is_visible().unwrap_or(false)
                 && !win_for_events.is_minimized().unwrap_or(true);
             if visible {
-                crate::system_monitor::note_panel_foreground(win_for_events.app_handle());
+                // A blur with a still-visible window must not cancel its own grace timer.
+                if state.monitor.visibility(true) {
+                    crate::system_monitor::note_panel_foreground(win_for_events.app_handle());
+                }
                 let _ = win_for_events.emit("pico://window-visible", true);
             } else {
                 let _ = win_for_events.emit("pico://window-visible", false);

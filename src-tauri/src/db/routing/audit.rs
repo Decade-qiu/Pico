@@ -4,6 +4,7 @@
 use super::*;
 use crate::collector::normalizer::{PROXY_TYPE_UNKNOWN, UNKNOWN_RULE};
 use crate::db::query::{TrafficFilter, TrafficScope};
+use crate::state::contains_ascii;
 use std::cmp::{Ordering, Reverse};
 
 const MAX_DETAIL_LIMIT: usize = 50;
@@ -93,6 +94,7 @@ struct Fact<'a> {
     app_key: &'a str,
     app_name: &'a str,
     icon: Option<&'a str>,
+    proxy_id: u32,
     chain: &'a str,
     exit: &'a str,
     entry: &'a str,
@@ -116,19 +118,9 @@ impl Fact<'_> {
                 self.chain,
             ]
             .iter()
-            .any(|s| s.to_ascii_lowercase().contains(needle))
+            .any(|s| contains_ascii(s, needle))
     }
 
-    fn in_scope(&self, scope: TrafficScope) -> bool {
-        match scope {
-            TrafficScope::Proxy => self.proxy == PROXY_TYPE_PROXY,
-            TrafficScope::Direct => self.proxy == PROXY_TYPE_DIRECT,
-            TrafficScope::ProxyAndDirect => {
-                matches!(self.proxy, PROXY_TYPE_PROXY | PROXY_TYPE_DIRECT)
-            }
-            TrafficScope::All => true,
-        }
-    }
     fn unknown_route(&self) -> bool {
         self.rule_type == UNKNOWN_RULE || self.proxy == PROXY_TYPE_UNKNOWN
     }
@@ -189,7 +181,9 @@ impl<'a> Audit<'a> {
                         continue;
                     }
                     for delta in &frame.deltas {
-                        let m = &delta.meta;
+                        let Some(m) = ring.meta(delta.meta_id) else {
+                            continue;
+                        };
                         let bytes = delta.up_bytes + delta.down_bytes;
                         if bytes == 0 || !SecondRingBuffer::matches_filters(m, &filter, scoped) {
                             continue;
@@ -203,6 +197,7 @@ impl<'a> Audit<'a> {
                             app_name: &m.app_name,
                             app_key: &m.app_key,
                             icon: icons.get(&m.app_id).map(String::as_str),
+                            proxy_id: m.proxy_id,
                             chain: &m.chain_full,
                             exit: &m.exit_node,
                             entry: &m.entry_group,
@@ -211,7 +206,7 @@ impl<'a> Audit<'a> {
                             rule: &m.rule_full,
                             protocol: m.protocol,
                             bytes,
-                            connections: delta.conn_count,
+                            connections: u64::from(delta.conn_count),
                         });
                     }
                 }
@@ -257,31 +252,76 @@ impl<'a> Audit<'a> {
                     None if split => conditions.push_str(" AND dr.is_ip=0"),
                     None => {}
                 }
-                // The primary key starts with bucket_ts. In a stitched query the
-                // explicit order also keeps the two tiers in time order.
+                // Preserve bucket order for concurrent splits. Streaming counters
+                // avoids a window-sized SQLite GROUP BY sorter on the other tabs.
                 let order = if split && detail.is_none() {
                     "ORDER BY f.bucket_ts"
                 } else {
                     ""
                 };
+                let search = !self.needle.is_empty();
+                let paths = matches!(detail, Some(AuditDetail::SplitPaths { .. }));
+                let app = search
+                    || self.request.audit_tab == "ip_and_unknown"
+                    || matches!(detail, Some(AuditDetail::UnknownApp));
+                let rule = !split || paths || matches!(detail, Some(AuditDetail::UnknownRouting));
+                let app_join = if app {
+                    "JOIN dim_apps a ON f.app_id=a.id"
+                } else {
+                    ""
+                };
+                let rule_join = if rule {
+                    "JOIN dim_rules r ON r.id=f.rule_id"
+                } else {
+                    ""
+                };
+                let app_key = if app { "a.app_key" } else { "NULL" };
+                let app_name = if search { "a.display_name" } else { "NULL" };
+                let domain = if search || matches!(detail, Some(AuditDetail::SplitDomains { .. })) {
+                    "d.domain"
+                } else {
+                    "NULL"
+                };
+                let rule_type = if rule { "r.rule_type" } else { "NULL" };
+                let rule_full = if paths { "r.rule_full" } else { "NULL" };
+                let chain = if paths || search {
+                    "p.chain_full"
+                } else {
+                    "NULL"
+                };
+                let exit = if search || detail.is_some() {
+                    "p.exit_node"
+                } else {
+                    "NULL"
+                };
+                let entry = if split || search {
+                    "p.entry_group"
+                } else {
+                    "NULL"
+                };
                 let sql = format!(
-                    "SELECT f.bucket_ts, dr.domain, d.domain, dr.is_ip,
-                    a.id, a.app_key, a.display_name, a.icon_cache,
-                    p.chain_full, p.exit_node, p.entry_group, p.proxy_type,
-                    r.rule_type, r.rule_full, f.protocol, f.up_bytes+f.down_bytes, f.conn_count
-                    FROM {} JOIN dim_apps a ON f.app_id=a.id
+                    "SELECT f.bucket_ts, dr.domain, {domain}, dr.is_ip,
+                    f.app_id, {app_key}, {app_name}, f.proxy_id,
+                    {chain}, {exit}, {entry}, p.proxy_type,
+                    {rule_type}, {rule_full}, f.protocol, f.up_bytes+f.down_bytes, f.conn_count
+                    FROM {} {app_join}
                     JOIN dim_domains d ON f.domain_id=d.id JOIN dim_domains dr ON dr.id=d.root_id
-                    JOIN dim_proxies p ON p.id=f.proxy_id JOIN dim_rules r ON r.id=f.rule_id
+                    JOIN dim_proxies p ON p.id=f.proxy_id {rule_join}
                     WHERE {conditions} AND (f.up_bytes>0 OR f.down_bytes>0) {order}",
                     source.sql
                 );
-                let mut stmt = conn.prepare(&sql).map_err(|e| e.to_string())?;
+                let mut stmt = conn.prepare_cached(&sql).map_err(|e| e.to_string())?;
                 let mut rows = stmt
                     .query(params_from_iter(args))
                     .map_err(|e| e.to_string())?;
                 while let Some(row) = rows.next().map_err(|e| e.to_string())? {
                     let field = |idx: usize| row.get_ref(idx).map_err(|e| e.to_string());
-                    let text = |idx: usize| field(idx)?.as_str().map_err(|e| e.to_string());
+                    let text = |idx: usize| {
+                        field(idx)?
+                            .as_str_or_null()
+                            .map(Option::unwrap_or_default)
+                            .map_err(|e| e.to_string())
+                    };
                     consume(Fact {
                         bucket: row.get(0).map_err(|e| e.to_string())?,
                         root: text(1)?,
@@ -290,7 +330,8 @@ impl<'a> Audit<'a> {
                         app_id: row.get(4).map_err(|e| e.to_string())?,
                         app_key: text(5)?,
                         app_name: text(6)?,
-                        icon: field(7)?.as_str_or_null().map_err(|e| e.to_string())?,
+                        icon: None,
+                        proxy_id: row.get(7).map_err(|e| e.to_string())?,
                         chain: text(8)?,
                         exit: text(9)?,
                         entry: text(10)?,
@@ -351,6 +392,7 @@ struct AppTotal {
 }
 #[derive(Default)]
 struct ExitTotal {
+    chain: String,
     exit: String,
     entry: String,
     proxy: u8,
@@ -362,7 +404,7 @@ struct MainRow {
     traffic: Traffic,
     matched: bool,
     apps: FxHashMap<u32, AppTotal>,
-    chains: FxHashMap<String, ExitTotal>,
+    chains: FxHashMap<u32, ExitTotal>,
 }
 
 impl MainRow {
@@ -378,8 +420,9 @@ impl MainRow {
                 bytes: 0,
             })
             .bytes += f.bytes;
-        let exit = counter(&mut self.chains, f.chain);
+        let exit = self.chains.entry(f.proxy_id).or_default();
         if exit.bytes == 0 {
+            exit.chain = f.chain.to_owned();
             exit.exit = f.exit.to_owned();
             exit.entry = f.entry.to_owned();
             exit.proxy = f.proxy;
@@ -387,18 +430,22 @@ impl MainRow {
         exit.bytes += f.bytes;
     }
 
-    fn leaders(self) -> (u32, AppTotal, String, ExitTotal) {
-        let (id, app) = self
-            .apps
-            .into_iter()
-            .max_by_key(|(id, app)| (app.bytes, Reverse(*id)))
-            .unwrap_or_default();
-        let (chain, exit) = self
+    fn app_id(&self) -> u32 {
+        self.apps
+            .iter()
+            .max_by_key(|(id, app)| (app.bytes, Reverse(**id)))
+            .map_or(0, |(id, _)| *id)
+    }
+
+    fn leaders(mut self) -> (u32, AppTotal, ExitTotal) {
+        let id = self.app_id();
+        let app = self.apps.remove(&id).unwrap_or_default();
+        let exit = self
             .chains
-            .into_iter()
-            .max_by(|a, b| a.1.bytes.cmp(&b.1.bytes).then_with(|| b.0.cmp(&a.0)))
+            .into_values()
+            .max_by(|a, b| a.bytes.cmp(&b.bytes).then_with(|| b.chain.cmp(&a.chain)))
             .unwrap_or_default();
-        (id, app, chain, exit)
+        (id, app, exit)
     }
 }
 
@@ -465,6 +512,78 @@ fn traffic_order(a: (&str, u64), b: (&str, u64)) -> Ordering {
 }
 
 impl Audit<'_> {
+    // Resolve only the page's winning apps and chains. Include ties so
+    // the lexical chain tie-break stays identical to the live ring.
+    fn page_labels<'a>(
+        &self,
+        rows: impl Iterator<Item = &'a mut MainRow>,
+        paths: bool,
+    ) -> Result<(), String> {
+        let Source::History(conn) = self.source else {
+            return Ok(());
+        };
+        let mut apps = FxHashMap::<u32, Vec<&mut AppTotal>>::default();
+        let mut chains = FxHashMap::<u32, Vec<&mut ExitTotal>>::default();
+        for row in rows {
+            let id = row.app_id();
+            if let Some(app) = row.apps.get_mut(&id) {
+                apps.entry(id).or_default().push(app);
+            }
+            if paths && self.needle.is_empty() {
+                let max = row
+                    .chains
+                    .values()
+                    .map(|v| v.bytes)
+                    .max()
+                    .unwrap_or_default();
+                for (&id, chain) in &mut row.chains {
+                    if chain.bytes == max {
+                        chains.entry(id).or_default().push(chain);
+                    }
+                }
+            }
+        }
+        if !apps.is_empty() {
+            let mut stmt = conn
+                .prepare_cached(
+                    "SELECT id,app_key,display_name,icon_cache FROM dim_apps
+                     WHERE id IN (SELECT value FROM json_each(?))",
+                )
+                .map_err(|e| e.to_string())?;
+            let ids = serde_json::to_string(&apps.keys().collect::<Vec<_>>())
+                .map_err(|e| e.to_string())?;
+            let mut labels = stmt.query([ids]).map_err(|e| e.to_string())?;
+            while let Some(r) = labels.next().map_err(|e| e.to_string())? {
+                let id: u32 = r.get(0).map_err(|e| e.to_string())?;
+                for app in apps.remove(&id).unwrap_or_default() {
+                    app.key = r.get(1).map_err(|e| e.to_string())?;
+                    app.name = r.get(2).map_err(|e| e.to_string())?;
+                    app.icon = r.get(3).map_err(|e| e.to_string())?;
+                }
+            }
+        }
+        if !chains.is_empty() {
+            let mut stmt = conn
+                .prepare_cached(
+                    "SELECT id,chain_full,exit_node,entry_group FROM dim_proxies
+                     WHERE id IN (SELECT value FROM json_each(?))",
+                )
+                .map_err(|e| e.to_string())?;
+            let ids = serde_json::to_string(&chains.keys().collect::<Vec<_>>())
+                .map_err(|e| e.to_string())?;
+            let mut labels = stmt.query([ids]).map_err(|e| e.to_string())?;
+            while let Some(r) = labels.next().map_err(|e| e.to_string())? {
+                let id: u32 = r.get(0).map_err(|e| e.to_string())?;
+                for chain in chains.remove(&id).unwrap_or_default() {
+                    chain.chain = r.get(1).map_err(|e| e.to_string())?;
+                    chain.exit = r.get(2).map_err(|e| e.to_string())?;
+                    chain.entry = r.get(3).map_err(|e| e.to_string())?;
+                }
+            }
+        }
+        Ok(())
+    }
+
     fn list(&self) -> Result<RoutingAuditResponse, String> {
         let semantics_v2_ts = match self.source {
             Source::Live(..) => None,
@@ -534,7 +653,7 @@ impl Audit<'_> {
                 item.main.matched && self.request.accepts_mix(t.proxy, t.direct)
             })
             .collect();
-        let (visible, total) = page(
+        let (mut visible, total) = page(
             candidates,
             self.request,
             MAX_AUDIT_LIMIT as usize,
@@ -547,6 +666,7 @@ impl Audit<'_> {
                     .then_with(|| traffic_order((&a.0, at.total), (&b.0, bt.total)))
             },
         );
+        self.page_labels(visible.iter_mut().map(|(_, r)| &mut r.main), false)?;
         result.split_items = visible
             .into_iter()
             .map(|(domain, item)| {
@@ -564,7 +684,7 @@ impl Audit<'_> {
                     .collect();
                 entry_groups.sort_unstable();
                 entry_groups.dedup();
-                let (id, app, _, _) = item.main.leaders();
+                let (id, app, _) = item.main.leaders();
                 SplitRouteAuditItemDto {
                     domain,
                     total_bytes,
@@ -602,7 +722,7 @@ impl Audit<'_> {
             .into_iter()
             .filter(|(_, item)| item.main.matched && self.request.accepts(item.main.traffic.total))
             .collect();
-        let (visible, total) = page(
+        let (mut visible, total) = page(
             candidates,
             self.request,
             MAX_AUDIT_LIMIT as usize,
@@ -613,13 +733,14 @@ impl Audit<'_> {
                 )
             },
         );
+        self.page_labels(visible.iter_mut().map(|(_, r)| &mut r.main), true)?;
         result.match_items = visible
             .into_iter()
             .map(|(domain, item)| {
                 let t = &item.main.traffic;
                 let (match_bytes, proxy_bytes, direct_bytes, tcp_bytes, udp_bytes, conn_count) =
                     (t.total, t.proxy, t.direct, t.tcp, t.udp, t.connections);
-                let (id, app, top_chain, exit) = item.main.leaders();
+                let (id, app, exit) = item.main.leaders();
                 MatchFallbackAuditItemDto {
                     ip_class: if item.is_ip {
                         classify_ip_and_prefix(&domain).map(|x| x.1)
@@ -642,7 +763,7 @@ impl Audit<'_> {
                     top_app_name: app.name,
                     top_app_icon: app.icon,
                     top_app_share: app.bytes as f64 / match_bytes as f64,
-                    top_chain,
+                    top_chain: exit.chain,
                     top_exit: exit.exit,
                     top_entry_group: exit.entry,
                 }
@@ -662,7 +783,7 @@ impl Audit<'_> {
             if f.unknown_route() && f.matches(&self.needle) {
                 counter(&mut routes, f.root).add(&f, false);
             }
-            if !f.in_scope(scope) {
+            if !scope.includes(f.proxy) {
                 return;
             }
             grand_total += f.bytes;
@@ -729,7 +850,7 @@ impl Audit<'_> {
             .into_iter()
             .filter(|(key, g)| {
                 if !self.request.accepts(g.main.traffic.total)
-                    || (!g.main.matched && !key.to_ascii_lowercase().contains(&self.needle))
+                    || (!g.main.matched && !contains_ascii(key, &self.needle))
                 {
                     return false;
                 }
@@ -741,7 +862,7 @@ impl Audit<'_> {
                 true
             })
             .collect();
-        let (visible, total) = page(
+        let (mut visible, total) = page(
             candidates,
             self.request,
             MAX_AUDIT_LIMIT as usize,
@@ -756,13 +877,14 @@ impl Audit<'_> {
                     })
             },
         );
+        self.page_labels(visible.iter_mut().map(|(_, r)| &mut r.main), true)?;
         ip.ip_groups = visible
             .into_iter()
             .map(|(prefix, g)| {
                 let t = &g.main.traffic;
                 let (total_bytes, proxy_bytes, direct_bytes, tcp_bytes, udp_bytes, conn_count) =
                     (t.total, t.proxy, t.direct, t.tcp, t.udp, t.connections);
-                let (id, app, top_chain, exit) = g.main.leaders();
+                let (id, app, exit) = g.main.leaders();
                 IpGroupAuditItemDto {
                     prefix,
                     ip_class: g.class,
@@ -774,7 +896,7 @@ impl Audit<'_> {
                     udp_bytes,
                     conn_count,
                     ip_count: g.count as u64,
-                    top_chain,
+                    top_chain: exit.chain,
                     top_exit: exit.exit,
                     top_app_id: Some(id),
                     top_app_name: app.name,

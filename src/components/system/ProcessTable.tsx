@@ -10,10 +10,10 @@ import {
   onMount,
   Show,
 } from "solid-js";
-import type { ProcessRow, SystemSamples } from "../../ipc/types";
+import type { ProcessQuery, ProcessRow, SystemSamples } from "../../ipc/types";
 import { privacyMode } from "../../stores/privacyStore";
 import { formatBytes } from "../../utils/format";
-import { cpuTime, nextSort, processRows, type Sort } from "../../utils/systemMonitor";
+import { cpuTime, nextSort, type Sort } from "../../utils/systemMonitor";
 import { CloseIcon, PauseIcon, PlayIcon, SearchIcon } from "../common/Icons";
 import { label, pct, reason, SectionTitle, SortHeader } from "./common";
 import { timeLabel } from "./Trend";
@@ -32,6 +32,8 @@ const titles: Partial<Record<Column, string>> = {
   written: "bytesWritten",
 };
 const rowHeight = 27;
+const PROCESS_WINDOW_LIMIT = 100;
+const PROCESS_WINDOW_MARGIN = 24;
 
 function cellTitle(row: ProcessRow, key: Column) {
   if (key === "name") return row.executable ? [row.name, row.executable].join("\n") : row.name;
@@ -59,6 +61,7 @@ type Props = {
   active: boolean;
   connected: boolean;
   onToggle: (active: boolean) => void;
+  onQueryChange: (query: Omit<ProcessQuery, "revision">) => void;
 };
 
 export function ProcessTable(props: Props) {
@@ -92,8 +95,10 @@ function ActiveProcesses(props: Props) {
   let scroll!: HTMLDivElement;
   let search!: HTMLInputElement;
   const [query, setQuery] = createSignal("");
+  const [debouncedQuery, setDebouncedQuery] = createSignal("");
   const [mode, setMode] = createSignal<Mode>("cpu");
   const [order, setOrder] = createSignal<Sort<Column>>({ key: "cpu", desc: true });
+  const [windowOffset, setWindowOffset] = createSignal(0);
   const list = createMemo(() => {
     const v = props.sample?.value;
     return v?.private === privacyMode() ? v : undefined;
@@ -105,10 +110,17 @@ function ActiveProcesses(props: Props) {
       return true;
     }),
   );
-  const rows = createMemo(() => processRows(list()?.rows ?? [], query(), order()));
+  const matchedCount = () => list()?.matchedCount ?? list()?.rows.length ?? 0;
+  const totalCount = () => list()?.totalCount ?? list()?.rows.length ?? 0;
+  const rowAt = (index: number) => {
+    const l = list();
+    if (!l) return undefined;
+    const rel = index - (l.offset ?? 0);
+    return rel >= 0 && rel < l.rows.length ? l.rows[rel] : undefined;
+  };
   const virtual = createVirtualizer({
     get count() {
-      return rows().length;
+      return matchedCount();
     },
     getScrollElement: () => scroll,
     estimateSize: () => rowHeight,
@@ -122,14 +134,62 @@ function ActiveProcesses(props: Props) {
     });
   }
   createEffect(() => {
-    privacyMode();
-    setQuery("");
-    switchMode("cpu");
+    const q = query();
+    if (!q) {
+      setDebouncedQuery("");
+      return;
+    }
+    const timer = window.setTimeout(() => setDebouncedQuery(q), 60);
+    onCleanup(() => window.clearTimeout(timer));
   });
   createEffect(() => {
-    query();
+    privacyMode();
+    batch(() => {
+      setQuery("");
+      setDebouncedQuery("");
+      setWindowOffset(0);
+      switchMode("cpu");
+    });
+  });
+  createEffect(() => {
+    debouncedQuery();
     order();
-    scroll.scrollTop = 0;
+    setWindowOffset(0);
+    if (scroll) scroll.scrollTop = 0;
+  });
+  // Shift the Rust-side Top-N / paged window when the user scrolls near its boundary.
+  createEffect(() => {
+    const items = visible();
+    const total = matchedCount();
+    const start = windowOffset();
+    if (total === 0) {
+      if (start !== 0) setWindowOffset(0);
+      return;
+    }
+    const maxOffset = Math.max(0, total - PROCESS_WINDOW_LIMIT);
+    if (start > maxOffset) {
+      setWindowOffset(maxOffset);
+      return;
+    }
+    if (!items.length) return;
+    const first = items[0].index;
+    const last = items[items.length - 1].index;
+    const end = start + PROCESS_WINDOW_LIMIT;
+    if ((first < start + PROCESS_WINDOW_MARGIN && start > 0) || (last >= end - PROCESS_WINDOW_MARGIN && end < total)) {
+      const next = Math.max(0, Math.min(maxOffset, Math.floor(Math.max(0, first - 30) / 20) * 20));
+      if (next !== start) setWindowOffset(next);
+    }
+  });
+  createEffect(() => {
+    if (!props.active || !props.connected) return;
+    const currentOrder = order();
+    props.onQueryChange({
+      query: debouncedQuery(),
+      sortBy: currentOrder.key,
+      desc: currentOrder.desc,
+      offset: windowOffset(),
+      limit: PROCESS_WINDOW_LIMIT,
+    });
   });
   onMount(() => {
     const focusSearch = (event: KeyboardEvent) => {
@@ -202,7 +262,7 @@ function ActiveProcesses(props: Props) {
         </div>
       </SectionTitle>
       <div ref={scroll} class="res-table-wrap res-process-list" tabindex="0">
-        <table aria-label={label("processes")} aria-rowcount={rows().length + 1}>
+        <table aria-label={label("processes")} aria-rowcount={matchedCount() + 1}>
           <colgroup>
             <For each={columns()}>{(key) => <col data-col={key} />}</For>
           </colgroup>
@@ -224,9 +284,20 @@ function ActiveProcesses(props: Props) {
             <tr aria-hidden="true" style={{ height: (visible()[0]?.start ?? 0) + "px" }} />
             <Index each={visible()}>
               {(item) => {
-                const row = () => rows()[item().index];
+                const row = () => rowAt(item().index);
                 return (
-                  <Show when={row()}>
+                  <Show
+                    when={row()}
+                    fallback={
+                      <tr
+                        aria-hidden="true"
+                        data-stripe={item().index % 2 === 1}
+                        style={{ height: rowHeight + "px" }}
+                      >
+                        <td colspan={columns().length} />
+                      </tr>
+                    }
+                  >
                     {(r) => (
                       <tr
                         aria-rowindex={item().index + 2}
@@ -248,7 +319,7 @@ function ActiveProcesses(props: Props) {
             />
           </tbody>
         </table>
-        <Show when={!rows().length}>
+        <Show when={!matchedCount()}>
           <p class="res-empty">{list() ? label("noProcesses") : reason(props.sample)}</p>
         </Show>
       </div>
@@ -257,8 +328,8 @@ function ActiveProcesses(props: Props) {
           {label("rankNote")} · {label("coreNote")} · {label(list()?.basis ?? "rss")}
         </small>
         <small>
-          {query() && rows().length + " / "}
-          {list()?.rows.length ?? 0} · {timeLabel(props.sample?.sampledAtMs)}
+          {query().trim() && matchedCount() + " / "}
+          {totalCount()} · {timeLabel(props.sample?.sampledAtMs)}
         </small>
       </div>
     </>

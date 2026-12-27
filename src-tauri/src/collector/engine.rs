@@ -1,10 +1,10 @@
 use crate::collector::accumulator::{MinuteAccumulator, ResolvedDims};
 use crate::collector::app_resolver::{extract_app_icon_sync, resolve_host_app_meta};
-use crate::collector::closed_ring::LiveConnItem;
+use crate::collector::closed_ring::{ConnIdentity, LiveConnItem};
 use crate::collector::normalizer::{
     classify_proxy_chains, encode_protocol, extract_target_and_root, normalize_rule,
 };
-use crate::collector::second_ring::{SecondDelta, SecondMeta};
+use crate::collector::second_ring::{FrameDeltas, RouteKey, SecondMeta};
 use crate::config::AppSettings;
 use crate::db::coverage::CoverageRecorder;
 use crate::db::dict_cache::{DictCache, LazyDictTx};
@@ -20,12 +20,13 @@ use futures_util::StreamExt;
 use rusqlite::{params, Connection};
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::sync::atomic::Ordering;
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 use std::time::Duration;
 use tauri::AppHandle;
 use tokio::sync::{mpsc, oneshot};
 use tokio_tungstenite::connect_async;
 
+pub(crate) const FOREGROUND_FLUSH_INTERVAL_SEC: i64 = 5;
 const BACKGROUND_FLUSH_INTERVAL_SEC: i64 = 30;
 
 fn connection_settings_changed(prev: &AppSettings, next: &AppSettings) -> bool {
@@ -34,16 +35,7 @@ fn connection_settings_changed(prev: &AppSettings, next: &AppSettings) -> bool {
 
 struct TrackedConn {
     dims: ResolvedDims,
-    meta: Arc<SecondMeta>,
-    raw_process: String,
-    icon_cache: Option<String>,
-    chain_full: String,
-    protocol_label: String,
-    start_ts: i64,
-    last_up: u64,
-    last_down: u64,
-    cur_up_rate: u64,
-    cur_down_rate: u64,
+    item: LiveConnItem,
     last_seen_gen: u64,
 }
 
@@ -56,7 +48,6 @@ struct PendingNewConn {
     meta: Arc<SecondMeta>,
     raw_process: String,
     icon_cache: Option<String>,
-    chain_full: String,
     protocol_label: String,
     upload: u64,
     download: u64,
@@ -95,9 +86,9 @@ fn apply_committed_new_conns(
     is_first_frame: bool,
     tick_ts: i64,
     frame_gen: u64,
-    tracked_map: &mut FxHashMap<String, TrackedConn>,
+    tracked_map: &mut FxHashMap<Arc<str>, TrackedConn>,
     accumulator: &mut MinuteAccumulator,
-    frame_deltas: &mut Vec<SecondDelta>,
+    frame_deltas: &mut FrameDeltas,
     frame_up_rate: &mut u64,
     frame_down_rate: &mut u64,
     today: &mut TodayTotals,
@@ -128,12 +119,7 @@ fn apply_committed_new_conns(
                 1,
             );
             *recorded_to_accumulator = true;
-            frame_deltas.push(SecondDelta {
-                meta: Arc::clone(&pending.meta),
-                up_bytes: d_up,
-                down_bytes: d_down,
-                conn_count: 1,
-            });
+            frame_deltas.record(&pending.meta, d_up, d_down, 1);
             *frame_up_rate += d_up;
             *frame_down_rate += d_down;
             today.record(pending.meta.proxy_type, d_up, d_down);
@@ -145,20 +131,26 @@ fn apply_committed_new_conns(
             }
         }
 
+        let id: Arc<str> = pending.id.into();
         tracked_map.insert(
-            pending.id,
+            id.clone(),
             TrackedConn {
                 dims: pending.dims,
-                meta: pending.meta,
-                raw_process: pending.raw_process,
-                icon_cache: pending.icon_cache,
-                chain_full: pending.chain_full,
-                protocol_label: pending.protocol_label,
-                start_ts: tick_ts,
-                last_up: pending.upload,
-                last_down: pending.download,
-                cur_up_rate: d_up,
-                cur_down_rate: d_down,
+                item: LiveConnItem {
+                    info: Arc::new(ConnIdentity {
+                        id,
+                        meta: pending.meta,
+                        raw_process: pending.raw_process,
+                        icon_cache: pending.icon_cache,
+                        protocol: pending.protocol_label,
+                        start_ts: tick_ts,
+                    }),
+                    up_bytes: pending.upload,
+                    down_bytes: pending.download,
+                    up_rate: d_up,
+                    down_rate: d_down,
+                    closed_ts: None,
+                },
                 last_seen_gen: frame_gen,
             },
         );
@@ -197,6 +189,8 @@ fn try_flush_accumulator(
         Some(coverage),
     ) {
         Ok(()) => {
+            state.last_minute_commit_ts.store(now_ts, Ordering::Release);
+            accumulator.recycle(buckets, proc_buckets, proc_fact_buckets);
             state
                 .accumulator_has_pending
                 .store(false, Ordering::Release);
@@ -270,6 +264,7 @@ fn handle_flush_requests(
         }
         Err(e) => {
             eprintln!("[pico] failed to flush minute buckets on request: {e}");
+            return;
         }
     }
 
@@ -279,7 +274,7 @@ fn handle_flush_requests(
 }
 
 fn collect_protected_domains(
-    tracked_map: Option<&FxHashMap<String, TrackedConn>>,
+    tracked_map: Option<&FxHashMap<Arc<str>, TrackedConn>>,
     accumulator: &MinuteAccumulator,
 ) -> FxHashSet<u32> {
     let mut protected = FxHashSet::default();
@@ -298,8 +293,7 @@ fn run_rollup_cycle(
     coverage: &mut CoverageRecorder,
     db_conn: &mut Connection,
     dict_cache: &mut DictCache,
-    dict_cache_dirty: &mut bool,
-    tracked_map: Option<&FxHashMap<String, TrackedConn>>,
+    tracked_map: Option<&FxHashMap<Arc<str>, TrackedConn>>,
     session_id: Option<i64>,
     now_ts: i64,
     retention_minute_days: u32,
@@ -332,10 +326,7 @@ fn run_rollup_cycle(
     ) {
         Ok(res) => {
             if res.deleted_domains > 0 {
-                if let Err(e) = dict_cache.reload_domains(db_conn) {
-                    eprintln!("[pico] failed to reload domain cache after GC: {e}");
-                    *dict_cache_dirty = true;
-                }
+                dict_cache.invalidate_domains();
             }
             *last_rollup_ts = now_ts;
         }
@@ -345,28 +336,8 @@ fn run_rollup_cycle(
     }
 }
 
-fn build_active_conn_items(tracked_map: &FxHashMap<String, TrackedConn>) -> Vec<LiveConnItem> {
-    tracked_map
-        .iter()
-        .map(|(id, c)| LiveConnItem {
-            id: id.clone(),
-            app_name: c.meta.app_name.clone(),
-            raw_process: c.raw_process.clone(),
-            icon_cache: c.icon_cache.clone(),
-            target: c.meta.domain.clone(),
-            rule: c.meta.rule_full.clone(),
-            exit_node: c.meta.exit_node.clone(),
-            chain: c.chain_full.clone(),
-            is_proxy: c.meta.proxy_type == 1,
-            protocol: c.protocol_label.clone(),
-            up_rate: c.cur_up_rate,
-            down_rate: c.cur_down_rate,
-            up_bytes: c.last_up,
-            down_bytes: c.last_down,
-            start_ts: c.start_ts,
-            closed_ts: None,
-        })
-        .collect()
+fn build_active_conn_items(tracked_map: &FxHashMap<Arc<str>, TrackedConn>) -> Vec<LiveConnItem> {
+    tracked_map.values().map(|c| c.item.clone()).collect()
 }
 
 fn query_today_totals(conn: &Connection, today_start: i64) -> TodayTotals {
@@ -432,8 +403,9 @@ pub fn spawn_collector_loop(app_handle: AppHandle, state: Arc<AppState>) {
             }
         };
         let mut dict_cache_dirty = false;
+        let mut meta_intern: FxHashMap<RouteKey, Weak<SecondMeta>> = FxHashMap::default();
         {
-            state.runtime.write().app_icons = dict_cache.all_app_icons();
+            state.runtime.write().app_icons = Arc::new(dict_cache.all_app_icons());
         }
 
         let mut settings_rx = state.settings_tx.subscribe();
@@ -480,7 +452,6 @@ pub fn spawn_collector_loop(app_handle: AppHandle, state: Arc<AppState>) {
                     &mut coverage,
                     &mut db_conn,
                     &mut dict_cache,
-                    &mut dict_cache_dirty,
                     None,
                     None,
                     now_ts,
@@ -659,7 +630,8 @@ pub fn spawn_collector_loop(app_handle: AppHandle, state: Arc<AppState>) {
             };
             let (_, mut read) = ws_stream.split();
 
-            let mut tracked_map: FxHashMap<String, TrackedConn> = FxHashMap::default();
+            let mut frame_deltas = FrameDeltas::default();
+            let mut tracked_map: FxHashMap<Arc<str>, TrackedConn> = FxHashMap::default();
             let mut frame_gen: u64 = 0;
             let mut is_first_frame = true;
             let mut was_paused = false;
@@ -726,10 +698,11 @@ pub fn spawn_collector_loop(app_handle: AppHandle, state: Arc<AppState>) {
                         let _ = reply_tx.send(items);
                     }
                     _ = state.conn_snapshot_notify.notified() => {
-                        if !state.conn_subs.read().is_empty() {
+                        if state.conn_subs.read().values().any(|sub| sub.query.tab != "closed") {
+                            let snapshot = build_active_conn_items(&tracked_map);
                             {
                                 let mut rt = state.runtime.write();
-                                rt.active_conns = build_active_conn_items(&tracked_map);
+                                rt.active_conns = Arc::new(snapshot);
                                 rt.active_conns_fresh = true;
                             }
                             dispatch_conn_streams(&state);
@@ -744,7 +717,6 @@ pub fn spawn_collector_loop(app_handle: AppHandle, state: Arc<AppState>) {
                                 &mut coverage,
                                 &mut db_conn,
                                 &mut dict_cache,
-                                &mut dict_cache_dirty,
                                 Some(&tracked_map),
                                 session_id,
                                 now,
@@ -759,10 +731,10 @@ pub fn spawn_collector_loop(app_handle: AppHandle, state: Arc<AppState>) {
                     Some((app_key, cache_name)) = icon_rx.recv() => {
                         match dict_cache.update_app_icon(&db_conn, &app_key, &cache_name) {
                             Ok(Some(app_id)) => {
-                                state.runtime.write().app_icons.insert(app_id, cache_name.clone());
+                                Arc::make_mut(&mut state.runtime.write().app_icons).insert(app_id, cache_name.clone());
                                 for tracked in tracked_map.values_mut() {
                                     if tracked.dims.app_id == app_id {
-                                        tracked.icon_cache = Some(cache_name.clone());
+                                        Arc::make_mut(&mut tracked.item.info).icon_cache = Some(cache_name.clone());
                                     }
                                 }
                             }
@@ -833,15 +805,15 @@ pub fn spawn_collector_loop(app_handle: AppHandle, state: Arc<AppState>) {
                                     }
                                 }
                                 for tracked in tracked_map.values_mut() {
-                                    tracked.cur_up_rate = 0;
-                                    tracked.cur_down_rate = 0;
+                                    tracked.item.up_rate = 0;
+                                    tracked.item.down_rate = 0;
                                 }
                                 {
                                     let mut rt = state.runtime.write();
                                     rt.latest_tick.up_rate = 0;
                                     rt.latest_tick.down_rate = 0;
                                     rt.top_live_apps.clear();
-                                    for item in &mut rt.active_conns {
+                                    for item in Arc::make_mut(&mut rt.active_conns) {
                                         item.up_rate = 0;
                                         item.down_rate = 0;
                                     }
@@ -860,8 +832,10 @@ pub fn spawn_collector_loop(app_handle: AppHandle, state: Arc<AppState>) {
                             sync_live_coverage(&state, &coverage);
                         }
 
-                        let payload = msg.into_data();
-                        let Ok(snapshot) = serde_json::from_slice::<ConnectionsSnapshot<'_>>(&payload) else {
+                        // Text frames already contain validated UTF-8. Borrow the payload so
+                        // serde_json needn't revalidate each skipped metadata/chain slice.
+                        let Ok(payload) = msg.to_text() else { continue };
+                        let Ok(snapshot) = serde_json::from_str::<ConnectionsSnapshot<'_>>(payload) else {
                             continue;
                         };
 
@@ -887,9 +861,9 @@ pub fn spawn_collector_loop(app_handle: AppHandle, state: Arc<AppState>) {
                             seen_icon_epoch = cur_icon_epoch;
                             icon_attempted_keys.clear();
                             dict_cache.clear_all_icons();
-                            state.runtime.write().app_icons.clear();
+                            state.runtime.write().app_icons = Arc::default();
                             for tracked in tracked_map.values_mut() {
-                                tracked.icon_cache = None;
+                                Arc::make_mut(&mut tracked.item.info).icon_cache = None;
                             }
                         }
 
@@ -898,6 +872,7 @@ pub fn spawn_collector_loop(app_handle: AppHandle, state: Arc<AppState>) {
                                 Ok(reloaded) => {
                                     dict_cache = reloaded;
                                     dict_cache_dirty = false;
+                                    meta_intern.clear();
                                 }
                                 Err(e) => {
                                     eprintln!("[pico] failed to reload dirty DictCache: {e}");
@@ -908,7 +883,6 @@ pub fn spawn_collector_loop(app_handle: AppHandle, state: Arc<AppState>) {
                         frame_gen = frame_gen.wrapping_add(1);
                         let mut frame_up_rate = 0u64;
                         let mut frame_down_rate = 0u64;
-                        let mut frame_deltas: Vec<SecondDelta> = Vec::new();
                         let mut app_rate_agg: FxHashMap<u32, (Arc<SecondMeta>, u64)> = FxHashMap::default();
                         let mut recorded_to_accumulator = false;
                         let mut dict_resolution_err = false;
@@ -922,36 +896,31 @@ pub fn spawn_collector_loop(app_handle: AppHandle, state: Arc<AppState>) {
                                 if let Some(tracked) = tracked_map.get_mut(entry.id.as_ref()) {
                                     // Fast path: 0 metadata/chains JSON parsing, 0 String clones, 0 dict queries
                                     tracked.last_seen_gen = frame_gen;
-                                    let d_up = entry.upload.saturating_sub(tracked.last_up);
-                                    let d_down = entry.download.saturating_sub(tracked.last_down);
-                                    tracked.last_up = entry.upload;
-                                    tracked.last_down = entry.download;
-                                    tracked.cur_up_rate = d_up;
-                                    tracked.cur_down_rate = d_down;
+                                    let d_up = entry.upload.saturating_sub(tracked.item.up_bytes);
+                                    let d_down = entry.download.saturating_sub(tracked.item.down_bytes);
+                                    tracked.item.up_bytes = entry.upload;
+                                    tracked.item.down_bytes = entry.download;
+                                    tracked.item.up_rate = d_up;
+                                    tracked.item.down_rate = d_down;
 
                                     if !is_first_frame && (d_up > 0 || d_down > 0) {
                                         accumulator.record(
                                             tick_ts,
                                             tracked.dims,
-                                            tracked.meta.process_id,
-                                            tracked.meta.proxy_type,
+                                            tracked.item.info.meta.process_id,
+                                            tracked.item.info.meta.proxy_type,
                                             d_up,
                                             d_down,
                                             0,
                                         );
                                         recorded_to_accumulator = true;
-                                        frame_deltas.push(SecondDelta {
-                                            meta: Arc::clone(&tracked.meta),
-                                            up_bytes: d_up,
-                                            down_bytes: d_down,
-                                            conn_count: 0,
-                                        });
+                                        frame_deltas.record(&tracked.item.info.meta,d_up,d_down,0);
                                         frame_up_rate += d_up;
                                         frame_down_rate += d_down;
-                                        today.record(tracked.meta.proxy_type, d_up, d_down);
+                                        today.record(tracked.item.info.meta.proxy_type, d_up, d_down);
                                         let agg = app_rate_agg
                                             .entry(tracked.dims.app_id)
-                                            .or_insert_with(|| (Arc::clone(&tracked.meta), 0));
+                                            .or_insert_with(|| (Arc::clone(&tracked.item.info.meta), 0));
                                         agg.1 += d_up + d_down;
                                     }
                                 } else {
@@ -1063,27 +1032,49 @@ pub fn spawn_collector_loop(app_handle: AppHandle, state: Arc<AppState>) {
                                         protocol,
                                     };
 
-                                    let process_name = proc_label.to_string();
-                                    let second_meta = Arc::new(SecondMeta {
-                                        app_id: app_meta.id,
-                                        app_key: resolved_app.app_key,
-                                        app_name: app_meta.display_name,
+                                    let route_key: RouteKey = (
+                                        app_meta.id,
                                         process_id,
-                                        process_name,
                                         domain_id,
-                                        domain,
-                                        root_domain,
-                                        is_ip,
                                         proxy_id,
-                                        exit_node,
-                                        entry_group,
-                                        chain_full: chain_full.clone(),
-                                        proxy_type,
                                         rule_id,
-                                        rule_full,
-                                        rule_type,
                                         protocol,
-                                    });
+                                    );
+                                    let second_meta = meta_intern
+                                        .get(&route_key)
+                                        .and_then(Weak::upgrade)
+                                        .unwrap_or_else(|| {
+                                            let process_name = if !metadata.process.trim().is_empty() {
+                                                metadata.process.trim().to_string()
+                                            } else {
+                                                app_meta.display_name.clone()
+                                            };
+                                            let created = Arc::new(SecondMeta {
+                                                app_id: app_meta.id,
+                                                app_key: resolved_app.app_key,
+                                                app_name: app_meta.display_name,
+                                                process_id,
+                                                process_name,
+                                                domain_id,
+                                                domain,
+                                                root_domain,
+                                                is_ip,
+                                                proxy_id,
+                                                exit_node,
+                                                entry_group,
+                                                chain_full,
+                                                proxy_type,
+                                                rule_id,
+                                                rule_full,
+                                                rule_type,
+                                                protocol,
+                                            });
+                                            if meta_intern.len() >= 2048 {
+                                                meta_intern.retain(|_, w| w.strong_count() > 0);
+                                            }
+                                            meta_intern.insert(route_key, Arc::downgrade(&created));
+                                            created
+                                        });
 
                                     pending_new_conns.push(PendingNewConn {
                                         id: entry.id.into_owned(),
@@ -1091,7 +1082,6 @@ pub fn spawn_collector_loop(app_handle: AppHandle, state: Arc<AppState>) {
                                         meta: second_meta,
                                         raw_process: metadata.process,
                                         icon_cache: app_meta.icon_cache,
-                                        chain_full,
                                         protocol_label: metadata.network.to_ascii_uppercase(),
                                         upload: entry.upload,
                                         download: entry.download,
@@ -1139,10 +1129,12 @@ pub fn spawn_collector_loop(app_handle: AppHandle, state: Arc<AppState>) {
                                         Ok(reloaded) => {
                                             dict_cache = reloaded;
                                             dict_cache_dirty = false;
+                                            meta_intern.clear();
                                         }
                                         Err(re) => {
                                             eprintln!("[pico] failed to reload DictCache after rollback: {re}");
                                             dict_cache_dirty = true;
+                                            meta_intern.clear();
                                         }
                                     }
                                 }
@@ -1162,7 +1154,7 @@ pub fn spawn_collector_loop(app_handle: AppHandle, state: Arc<AppState>) {
                         }
 
                         // Only collect IDs for connections that actually disappeared this frame
-                        let mut closed_ids: Vec<String> = Vec::new();
+                        let mut closed_ids: Vec<Arc<str>> = Vec::new();
                         for (id, c) in &tracked_map {
                             if c.last_seen_gen != frame_gen {
                                 closed_ids.push(id.clone());
@@ -1194,44 +1186,27 @@ pub fn spawn_collector_loop(app_handle: AppHandle, state: Arc<AppState>) {
                             find_process_off,
                         };
 
-                        let has_conn_subs = !state.conn_subs.read().is_empty();
+                        let closed: Vec<_> = closed_ids.into_iter().filter_map(|id| {
+                            let mut item = tracked_map.remove(&id)?.item;
+                            item.closed_ts=Some(tick_ts);
+                            item.up_rate=0;
+                            item.down_rate=0;
+                            Some(item)
+                        }).collect();
+                        let deltas=frame_deltas.finish();
+                        let active = state.conn_subs.read().values().any(|sub|sub.query.tab != "closed");
+                        let snapshot = active.then(|| Arc::new(build_active_conn_items(&tracked_map)));
                         {
                             let mut rt = state.runtime.write();
-                            for cid in closed_ids {
-                                if let Some(c) = tracked_map.remove(&cid) {
-                                    rt.closed_ring.push(LiveConnItem {
-                                        id: cid,
-                                        app_name: c.meta.app_name.clone(),
-                                        raw_process: c.raw_process,
-                                        icon_cache: c.icon_cache,
-                                        target: c.meta.domain.clone(),
-                                        rule: c.meta.rule_full.clone(),
-                                        exit_node: c.meta.exit_node.clone(),
-                                        chain: c.chain_full,
-                                        is_proxy: c.meta.proxy_type == 1,
-                                        protocol: c.protocol_label,
-                                        up_rate: 0,
-                                        down_rate: 0,
-                                        up_bytes: c.last_up,
-                                        down_bytes: c.last_down,
-                                        start_ts: c.start_ts,
-                                        closed_ts: Some(tick_ts),
-                                    });
-                                }
+                            for item in closed {rt.closed_ring.push(item);}
+                            if let Some(snapshot) = snapshot {
+                                rt.active_conns = snapshot;
+                            } else if !rt.active_conns.is_empty() {
+                                rt.active_conns = Arc::default();
                             }
-
-                            if has_conn_subs {
-                                rt.active_conns = build_active_conn_items(&tracked_map);
-                                rt.active_conns_fresh = true;
-                            } else {
-                                if !rt.active_conns.is_empty() {
-                                    rt.active_conns.clear();
-                                    rt.active_conns.shrink_to_fit();
-                                }
-                                rt.active_conns_fresh = false;
-                            }
+                            rt.active_conns_fresh=active;
                             rt.latest_tick = wave_tick.clone();
-                            rt.second_ring.push_frame(tick_ts, frame_deltas);
+                            rt.second_ring.push_frame(tick_ts, deltas);
                             rt.top_live_apps = top_apps_vec;
                         }
 
@@ -1247,16 +1222,10 @@ pub fn spawn_collector_loop(app_handle: AppHandle, state: Arc<AppState>) {
                             state.monitor.changed.notify_one();
                         }
 
-                        // Adaptive WAL flush interval: responsive (1-5s) while desktop UI is open,
-                        // 30s batching when running headless in background
-                        // (with immediate sync flush on foreground queries / window reveal / pause / shutdown).
-                        let flush_interval_sec: i64 = if !state.wave_subs.read().is_empty() {
-                            let pref = state.settings.read().overview_refresh_sec;
-                            if pref == 0 {
-                                5
-                            } else {
-                                i64::from(pref.clamp(1, 15))
-                            }
+                        // A one-second graph refresh only reads the ring. Large accumulators
+                        // and explicit requests still bypass the periodic write schedule.
+                        let flush_interval_sec = if state.monitor.is_visible() {
+                            FOREGROUND_FLUSH_INTERVAL_SEC
                         } else {
                             BACKGROUND_FLUSH_INTERVAL_SEC
                         };
@@ -1286,8 +1255,7 @@ fn mark_disconnected(app_handle: &AppHandle, state: &Arc<AppState>) {
         rt.latest_tick.down_rate = 0;
         rt.latest_tick.active_conns = 0;
         rt.latest_tick.ts = chrono::Utc::now().timestamp();
-        rt.active_conns.clear();
-        rt.active_conns.shrink_to_fit();
+        rt.active_conns = Arc::default();
         rt.active_conns_fresh = true;
         rt.top_live_apps.clear();
     }
@@ -1420,9 +1388,9 @@ mod tests {
         .unwrap();
 
         let mut cache = DictCache::load(&conn).unwrap();
-        let mut tracked_map: FxHashMap<String, TrackedConn> = FxHashMap::default();
+        let mut tracked_map: FxHashMap<Arc<str>, TrackedConn> = FxHashMap::default();
         let mut accumulator = MinuteAccumulator::default();
-        let mut frame_deltas = Vec::new();
+        let mut frame_deltas = super::FrameDeltas::default();
         let mut frame_up = 0u64;
         let mut frame_down = 0u64;
         let mut today = TodayTotals {
@@ -1485,7 +1453,6 @@ mod tests {
                 }),
                 raw_process: "Safari".to_string(),
                 icon_cache: None,
-                chain_full: "Proxy > HK-01".to_string(),
                 protocol_label: "TCP".to_string(),
                 upload: 500,
                 download: 1500,
@@ -1529,7 +1496,7 @@ mod tests {
             accumulator.is_empty(),
             "rolled-back conn must not enter accumulator"
         );
-        assert!(frame_deltas.is_empty());
+        assert!(frame_deltas.finish().is_empty());
         assert_eq!((today.proxy_up, today.proxy_down), (0, 0));
 
         // Reload cache and confirm DB has zero dangling rows

@@ -2,7 +2,6 @@ use crate::db::coverage::rollup_and_prune_coverage_in_tx;
 use chrono::{Local, NaiveDate, TimeZone};
 use rusqlite::{params, Connection, TransactionBehavior};
 use rustc_hash::FxHashSet;
-use std::collections::BTreeSet;
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct RollupResult {
@@ -68,7 +67,7 @@ where
     F: Fn(i64) -> (i64, i64),
 {
     let current_hour_start = now_ts - now_ts.rem_euclid(3600);
-    let last_hour_rolled: i64 = conn
+    let mut last_hour_rolled: i64 = conn
         .query_row(
             "SELECT value FROM meta_kv WHERE key = 'last_hourly_rollup_ts'",
             [],
@@ -78,12 +77,26 @@ where
         .and_then(|v| v.parse().ok())
         .unwrap_or(0);
 
-    let tx = conn
-        .transaction_with_behavior(TransactionBehavior::Immediate)
-        .map_err(|e| e.to_string())?;
-
-    // 1. Rollup completed hours from stats_minute -> stats_hour (collapsing subdomains to root_id)
-    if current_hour_start > last_hour_rolled {
+    // Commit each watermark with its data. Seek to the first remaining
+    // bucket so a new installation or a long offline gap costs one step.
+    while last_hour_rolled < current_hour_start {
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|e| e.to_string())?;
+        let first: Option<i64> = tx
+            .query_row(
+                "SELECT MIN(ts) FROM (
+               SELECT MIN(bucket_ts) ts FROM stats_minute WHERE bucket_ts >= ?1
+               UNION ALL SELECT MIN(bucket_ts) FROM stats_process_minute WHERE bucket_ts >= ?1
+               UNION ALL SELECT MIN(bucket_ts) FROM stats_app_process_minute WHERE bucket_ts >= ?1
+             )",
+                [last_hour_rolled],
+                |r| r.get(0),
+            )
+            .map_err(|e| e.to_string())?;
+        let end = first.map_or(current_hour_start, |ts| {
+            (ts - ts.rem_euclid(3600) + 6 * 3600).min(current_hour_start)
+        });
         tx.execute(
             "INSERT INTO stats_hour
              (bucket_ts, app_id, domain_id, proxy_id, rule_id, client_id, protocol, up_bytes, down_bytes, conn_count)
@@ -107,7 +120,7 @@ where
                up_bytes = excluded.up_bytes,
                down_bytes = excluded.down_bytes,
                conn_count = excluded.conn_count",
-            params![last_hour_rolled, current_hour_start],
+            params![last_hour_rolled, end],
         )
         .map_err(|e| e.to_string())?;
 
@@ -130,7 +143,7 @@ where
                up_bytes = excluded.up_bytes,
                down_bytes = excluded.down_bytes,
                conn_count = excluded.conn_count",
-            params![last_hour_rolled, current_hour_start],
+            params![last_hour_rolled, end],
         )
         .map_err(|e| e.to_string())?;
 
@@ -158,16 +171,18 @@ where
                up_bytes = excluded.up_bytes,
                down_bytes = excluded.down_bytes,
                conn_count = excluded.conn_count",
-            params![last_hour_rolled, current_hour_start],
+            params![last_hour_rolled, end],
         )
         .map_err(|e| e.to_string())?;
 
         tx.execute(
             "INSERT INTO meta_kv (key, value) VALUES ('last_hourly_rollup_ts', ?1)
              ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-            params![current_hour_start.to_string()],
+            params![end.to_string()],
         )
         .map_err(|e| e.to_string())?;
+        tx.commit().map_err(|e| e.to_string())?;
+        last_hour_rolled = end;
     }
 
     // 2. Rollup completed local calendar days from stats_hour -> stats_day.
@@ -175,7 +190,7 @@ where
     // so even in half-hour/45-minute timezones (e.g. UTC+5:30) a local day is only rolled once
     // every hourly bucket before its local midnight has been committed to `stats_hour`.
     let (rollup_day_limit, _) = day_bounds(current_hour_start);
-    let last_day_rolled: i64 = tx
+    let mut last_day_rolled: i64 = conn
         .query_row(
             "SELECT value FROM meta_kv WHERE key = 'last_daily_rollup_ts'",
             [],
@@ -185,31 +200,24 @@ where
         .and_then(|v| v.parse().ok())
         .unwrap_or(0);
 
-    if rollup_day_limit > last_day_rolled {
-        let day_windows: BTreeSet<(i64, i64)> = {
-            let mut stmt = tx
-                .prepare(
-                    "SELECT DISTINCT bucket_ts FROM stats_hour
-                     WHERE bucket_ts >= ?1 AND bucket_ts < ?2
-                     ORDER BY bucket_ts ASC",
-                )
-                .map_err(|e| e.to_string())?;
-            let rows = stmt
-                .query_map(params![last_day_rolled, rollup_day_limit], |r| {
-                    r.get::<_, i64>(0)
-                })
-                .map_err(|e| e.to_string())?;
-            let mut set = BTreeSet::new();
-            for hr_ts in rows.flatten() {
-                let (day_start, next_day_start) = day_bounds(hr_ts);
-                if next_day_start > day_start {
-                    set.insert((day_start, next_day_start));
-                }
+    while last_day_rolled < rollup_day_limit {
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|e| e.to_string())?;
+        let first: Option<i64> = tx
+            .query_row(
+                "SELECT MIN(bucket_ts) FROM stats_hour WHERE bucket_ts >= ?1 AND bucket_ts < ?2",
+                params![last_day_rolled, rollup_day_limit],
+                |r| r.get(0),
+            )
+            .map_err(|e| e.to_string())?;
+        let mut end = rollup_day_limit;
+        if let Some(ts) = first {
+            let (day_start, next) = day_bounds(ts);
+            if next <= ts {
+                return Err("invalid rollup day boundary".into());
             }
-            set
-        };
-
-        if !day_windows.is_empty() {
+            end = next.min(end);
             let mut insert_stmt = tx
                 .prepare_cached(
                     "INSERT INTO stats_day
@@ -236,71 +244,72 @@ where
                 )
                 .map_err(|e| e.to_string())?;
 
-            for (day_start, next_day_start) in day_windows {
-                let range_start = day_start.max(last_day_rolled);
-                let range_end = next_day_start.min(rollup_day_limit);
-                if range_start < range_end {
-                    insert_stmt
-                        .execute(params![day_start, range_start, range_end])
-                        .map_err(|e| e.to_string())?;
-                }
-            }
+            insert_stmt
+                .execute(params![day_start, day_start.max(last_day_rolled), end])
+                .map_err(|e| e.to_string())?;
         }
 
         tx.execute(
             "INSERT INTO meta_kv (key, value) VALUES ('last_daily_rollup_ts', ?1)
              ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-            params![rollup_day_limit.to_string()],
+            params![end.to_string()],
         )
         .map_err(|e| e.to_string())?;
+        tx.commit().map_err(|e| e.to_string())?;
+        last_day_rolled = end;
     }
 
     // 3. Prune expired minute & hour buckets + orphan temporary subdomains
     let min_cutoff = now_ts - i64::from(retention_minute_days) * 86400;
     let hr_cutoff = now_ts - i64::from(retention_hour_days) * 86400;
 
-    let deleted_min = tx
-        .execute(
-            "DELETE FROM stats_minute WHERE bucket_ts < ?1",
-            params![min_cutoff],
-        )
+    let mut deleted = 0;
+    for (tier, cutoff, span) in [
+        ("minute", min_cutoff, 6 * 3600),
+        ("hour", hr_cutoff, 7 * 86400),
+    ] {
+        let first_sql = format!(
+            "SELECT MIN(ts) FROM (
+            SELECT MIN(bucket_ts) ts FROM stats_{tier}
+            UNION ALL SELECT MIN(bucket_ts) FROM stats_process_{tier}
+            UNION ALL SELECT MIN(bucket_ts) FROM stats_app_process_{tier})"
+        );
+        loop {
+            let first: Option<i64> = conn
+                .query_row(&first_sql, [], |r| r.get(0))
+                .map_err(|e| e.to_string())?;
+            let Some(ts) = first.filter(|&ts| ts < cutoff) else {
+                break;
+            };
+            let end = (ts + span).min(cutoff);
+            let tx = conn
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .map_err(|e| e.to_string())?;
+            for prefix in ["stats", "stats_process", "stats_app_process"] {
+                let sql = format!("DELETE FROM {prefix}_{tier} WHERE bucket_ts < ?1");
+                let count = tx.execute(&sql, [end]).map_err(|e| e.to_string())?;
+                if tier == "minute" {
+                    deleted += count;
+                }
+            }
+            tx.commit().map_err(|e| e.to_string())?;
+            if end == cutoff {
+                break;
+            }
+        }
+    }
+    let tx = conn
+        .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(|e| e.to_string())?;
-    tx.execute(
-        "DELETE FROM stats_hour WHERE bucket_ts < ?1",
-        params![hr_cutoff],
-    )
-    .map_err(|e| e.to_string())?;
-    tx.execute(
-        "DELETE FROM stats_app_process_minute WHERE bucket_ts < ?1",
-        params![min_cutoff],
-    )
-    .map_err(|e| e.to_string())?;
-    tx.execute(
-        "DELETE FROM stats_app_process_hour WHERE bucket_ts < ?1",
-        params![hr_cutoff],
-    )
-    .map_err(|e| e.to_string())?;
-    let deleted_proc_min = tx
-        .execute(
-            "DELETE FROM stats_process_minute WHERE bucket_ts < ?1",
-            params![min_cutoff],
-        )
-        .map_err(|e| e.to_string())?;
-    tx.execute(
-        "DELETE FROM stats_process_hour WHERE bucket_ts < ?1",
-        params![hr_cutoff],
-    )
-    .map_err(|e| e.to_string())?;
-
     let mut deleted_domains = 0usize;
-    if deleted_min > 0 || deleted_proc_min > 0 {
+    if deleted > 0 {
         let orphan_ids: Vec<u32> = {
             let mut stmt = tx
                 .prepare(
-                    "SELECT id FROM dim_domains
-                     WHERE id != root_id
-                       AND id NOT IN (SELECT DISTINCT domain_id FROM stats_minute)
-                       AND id NOT IN (SELECT DISTINCT domain_id FROM stats_process_minute)",
+                    "SELECT d.id FROM dim_domains d
+                     WHERE d.id != d.root_id
+                       AND NOT EXISTS (SELECT 1 FROM stats_minute WHERE domain_id = d.id)
+                       AND NOT EXISTS (SELECT 1 FROM stats_process_minute WHERE domain_id = d.id)",
                 )
                 .map_err(|e| e.to_string())?;
             let rows = stmt
@@ -324,6 +333,9 @@ where
     rollup_and_prune_coverage_in_tx(&tx, now_ts, day_bounds)?;
 
     tx.commit().map_err(|e| e.to_string())?;
+    // A busy reader may defer checkpointing. GC already committed and the
+    // caller must still invalidate any deleted domain IDs in DictCache.
+    let _ = conn.execute_batch("PRAGMA wal_checkpoint(PASSIVE)");
     Ok(RollupResult { deleted_domains })
 }
 
@@ -357,6 +369,67 @@ mod tests {
             include_entry_groups: vec![],
             include_rules: vec![],
         }
+    }
+
+    #[test]
+    fn retry_after_interrupted_catchup_keeps_committed_hour_watermark() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        run_migrations(&conn).unwrap();
+        conn.execute_batch(
+            "INSERT INTO dim_domains VALUES(1,'test',1,0);
+            INSERT INTO stats_minute VALUES(3600,1,1,1,1,1,1,1,2,1),
+                (43200,1,1,1,1,1,1,3,4,1);
+            CREATE TRIGGER interrupt_rollup BEFORE INSERT ON stats_hour WHEN NEW.bucket_ts=43200
+                BEGIN SELECT RAISE(ABORT,'later slice'); END;",
+        )
+        .unwrap();
+        let run = |c: &mut Connection| {
+            run_periodic_rollup_and_gc(c, 3 * 86400, 7, 90, &FxHashSet::default())
+        };
+        assert!(run(&mut conn).is_err());
+        assert_eq!(
+            crate::db::query::read_meta_i64(&conn, "last_hourly_rollup_ts"),
+            7 * 3600
+        );
+        conn.execute_batch("DROP TRIGGER interrupt_rollup").unwrap();
+        run(&mut conn).unwrap();
+        run(&mut conn).unwrap();
+        for table in ["stats_hour", "stats_day"] {
+            let total: i64 = conn
+                .query_row(
+                    &format!("SELECT SUM(up_bytes+down_bytes) FROM {table}"),
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(total, 10);
+        }
+    }
+
+    #[test]
+    fn orphan_gc_respects_either_retained_minute_table() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        run_migrations(&conn).unwrap();
+        conn.execute_batch(
+            "INSERT INTO dim_domains VALUES (1,'example.org',1,0),
+                (2,'expired.example.org',1,0),(3,'app.example.org',1,0),
+                (4,'process.example.org',1,0);
+             INSERT INTO stats_minute VALUES (3600,1,2,1,1,1,1,1,2,1),
+                (86400,1,3,1,1,1,1,1,2,1);
+             INSERT INTO stats_process_minute VALUES (86400,1,1,4,1,1,1,1,1,2,1);",
+        )
+        .unwrap();
+        let result =
+            run_periodic_rollup_and_gc(&mut conn, 2 * 86400, 1, 90, &FxHashSet::default()).unwrap();
+        assert_eq!(result.deleted_domains, 1);
+        let remaining: Vec<u32> = conn
+            .prepare("SELECT id FROM dim_domains ORDER BY id")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(remaining, [1, 3, 4]);
     }
 
     #[test]
@@ -438,7 +511,7 @@ mod tests {
         );
 
         // Reload domain cache after GC
-        cache.reload_domains(&conn).unwrap();
+        cache.invalidate_domains();
 
         // Re-record traffic for the previously GC'd subdomain and the protected live subdomain
         let new_sub_gc_id = {
