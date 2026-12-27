@@ -44,6 +44,7 @@ struct Panel {
 struct View {
     visible: bool,
     sub: Option<Panel>,
+    process_grace: u64,
 }
 #[derive(Default)]
 pub struct Monitor {
@@ -54,7 +55,6 @@ pub struct Monitor {
     pub next_nav: AtomicU64,
     pub summary: Mutex<String>,
     pub probes: tokio::sync::Mutex<Option<(u64, Instant, Value)>>,
-    process_grace: AtomicU64,
 }
 
 pub const PROCESS_GRACE: Duration = Duration::from_secs(60);
@@ -92,10 +92,38 @@ impl Monitor {
         self.changed.notify_one();
         Ok(json!({"subId":id,"epoch":id,"capabilities":capabilities()}))
     }
+    fn notify_closed(panel: Panel) {
+        let _ = panel
+            .channel
+            .send(json!({"epoch": panel.id, "closed": true}));
+    }
+
+    pub fn foreground(&self) {
+        let mut view = self.view.lock();
+        view.process_grace = view.process_grace.wrapping_add(1);
+        view.visible = true;
+    }
+
+    pub fn hide_background(&self) {
+        let previous = {
+            let mut view = self.view.lock();
+            view.visible = false;
+            view.sub.take()
+        };
+        if let Some(panel) = previous {
+            Self::notify_closed(panel);
+            self.changed.notify_one();
+        }
+    }
+
+    pub fn has_subscription(&self, id: u64) -> bool {
+        self.view.lock().sub.as_ref().is_some_and(|p| p.id == id)
+    }
+
     pub fn set_processes(&self, id: u64, next: ProcessControl) -> Result<(), String> {
         let mut view = self.view.lock();
         let Some(panel) = view.sub.as_mut().filter(|p| p.id == id) else {
-            return Err("hidden".into());
+            return Err("stale".into());
         };
         // Ignore delayed toggle commands, including a Start delivered after Pause.
         if next.revision > panel.processes.revision {
@@ -105,6 +133,7 @@ impl Monitor {
         Ok(())
     }
 
+    #[cfg(test)]
     pub fn pause_processes(&self) {
         let mut view = self.view.lock();
         if let Some(panel) = view.sub.as_mut().filter(|p| p.processes.active) {
@@ -122,15 +151,44 @@ impl Monitor {
     }
 
     pub fn arm_process_grace(&self) -> u64 {
-        self.process_grace.fetch_add(1, Ordering::Relaxed) + 1
+        let mut view = self.view.lock();
+        view.process_grace = view.process_grace.wrapping_add(1);
+        view.process_grace
     }
 
     pub fn cancel_process_grace(&self) {
-        self.process_grace.fetch_add(1, Ordering::Relaxed);
+        let mut view = self.view.lock();
+        view.process_grace = view.process_grace.wrapping_add(1);
     }
 
     pub fn process_grace_is(&self, token: u64) -> bool {
-        self.process_grace.load(Ordering::Relaxed) == token
+        self.view.lock().process_grace == token
+    }
+
+    pub fn expire_process_grace(&self, token: u64, hide: bool) -> bool {
+        let (changed, closed) = {
+            let mut view = self.view.lock();
+            if view.process_grace != token {
+                return false;
+            }
+            if hide {
+                view.visible = false;
+                let previous = view.sub.take();
+                (previous.is_some(), previous)
+            } else if let Some(panel) = view.sub.as_mut().filter(|p| p.processes.active) {
+                panel.processes.active = false;
+                (true, None)
+            } else {
+                (false, None)
+            }
+        };
+        if let Some(panel) = closed {
+            Self::notify_closed(panel);
+        }
+        if changed {
+            self.changed.notify_one();
+        }
+        true
     }
 
     pub fn unsubscribe(&self, id: u64) {
@@ -541,15 +599,14 @@ async fn run(app: Option<AppHandle>, state: Arc<AppState>) {
 
 pub fn note_panel_foreground(app: &AppHandle) {
     let state = app.state::<Arc<AppState>>();
-    state.monitor.cancel_process_grace();
-    state.monitor.visibility(true);
+    state.monitor.foreground();
 }
 
 pub fn note_panel_background(app: &AppHandle, hide_panel: bool) {
     let state = app.state::<Arc<AppState>>();
     if !state.monitor.processes_active() {
         if hide_panel {
-            state.monitor.visibility(false);
+            state.monitor.hide_background();
         }
         return;
     }
@@ -561,16 +618,13 @@ pub fn note_panel_background(app: &AppHandle, hide_panel: bool) {
         if !state.monitor.process_grace_is(token) {
             return;
         }
-        state.monitor.pause_processes();
         let hidden = handle
             .get_webview_window("main")
             .map(|window| {
                 !window.is_visible().unwrap_or(false) || window.is_minimized().unwrap_or(true)
             })
             .unwrap_or(true);
-        if hidden {
-            state.monitor.visibility(false);
-        }
+        state.monitor.expire_process_grace(token, hidden);
     });
 }
 

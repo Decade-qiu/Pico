@@ -37,15 +37,31 @@ export async function subscribeConnectionsView(
   };
 }
 
-export async function subscribeSystemMonitor(onFrame: (frame: MonitorFrame) => void) {
+type MonitorChannelMessage = MonitorFrame | { epoch: number; closed: true };
+
+export async function subscribeSystemMonitor(
+  onFrame: (frame: MonitorFrame) => void,
+  onClosed?: () => void
+) {
   if (!isTauri()) throw new Error("browser");
-  const channel = new Channel<MonitorFrame>();
+  const channel = new Channel<MonitorChannelMessage>();
   let epoch: number | undefined;
-  const pending: MonitorFrame[] = [];
+  const pending: MonitorChannelMessage[] = [];
   let last = -1;
   channel.onmessage = (frame) => {
-    if (epoch === undefined) pending.push(frame);
-    else if (frame.epoch === epoch && frame.seq > last) {
+    if (epoch === undefined) {
+      pending.push(frame);
+      return;
+    }
+    if (frame.epoch !== epoch) return;
+    if ("closed" in frame) {
+      if (frame.closed) {
+        epoch = -1;
+        onClosed?.();
+      }
+      return;
+    }
+    if (frame.seq > last) {
       last = frame.seq;
       onFrame(frame);
     }

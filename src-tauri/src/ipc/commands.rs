@@ -723,6 +723,7 @@ pub fn save_settings(
     settings.favorite_nodes.truncate(200);
     settings.show_tray_speed = settings.monitor.mihomo();
     let login_changed;
+    let window_appearance_changed;
     // `recent_proxy_switches` is backend-owned (recorded by `select_proxy_node`), so preserve
     // the authoritative server copy to avoid overwriting freshly recorded switches with a stale
     // frontend snapshot during concurrent `save_settings` calls.
@@ -733,13 +734,18 @@ pub fn save_settings(
             return Ok(settings);
         }
         login_changed = settings.auto_start != guard.auto_start;
+        window_appearance_changed = guard.appearance_mode != settings.appearance_mode
+            || guard.theme_id != settings.theme_id
+            || guard.vibrancy != settings.vibrancy;
         persist_settings(&state.app_data_dir, &settings)?;
-        crate::appearance::apply_to_app(&app_handle, &settings);
         if guard.controller_url != settings.controller_url || guard.secret != settings.secret {
             state.invalidate_switch_check_on_reconnect();
         }
         *guard = settings.clone();
         let _ = state.settings_tx.send(settings.clone());
+    }
+    if window_appearance_changed {
+        crate::appearance::apply_to_app(&app_handle, &settings);
     }
 
     // Never mutate OS login items / LaunchAgents from debug or isolated dev instances,
@@ -1395,6 +1401,9 @@ pub fn set_process_monitor(
     control: crate::system_monitor::ProcessControl,
 ) -> Result<(), String> {
     require_main(&window)?;
+    if !state.monitor.has_subscription(sub_id) {
+        return Err("stale".into());
+    }
     if control.active
         && (!window.is_focused().unwrap_or(false)
             || !window.is_visible().unwrap_or(false)

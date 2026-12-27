@@ -124,7 +124,6 @@ export function Trend(props: { data: Point[]; seconds: number; kind: "cpu" | "me
     untrack(() => build());
   });
   createEffect(() => {
-    void appearanceEpoch();
     void props.data;
     void props.seconds;
     if (plot) applyData(plot);

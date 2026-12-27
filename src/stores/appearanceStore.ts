@@ -7,6 +7,7 @@ import {
   prefsFromSettings,
   readAppearanceMirror,
   resolveAppearanceState,
+  resolveEffectiveTheme,
   startButtonRestyleObserver,
   systemPrefersDark,
   writeAppearanceMirror,
@@ -24,33 +25,71 @@ const [appearanceEpoch, setAppearanceEpoch] = createSignal(0);
 
 let media: MediaQueryList | null = null;
 let started = false;
+let applied = false;
 
 function currentSystemDark(): boolean {
   return systemPrefersDark(media ?? undefined);
 }
 
-async function syncNativeTheme(mode: AppearancePrefs["mode"]) {
-  if (!isTauri()) return;
-  try {
-    await getCurrentWindow().setTheme(mode === "system" ? null : mode);
-  } catch {
-    // Native chrome is also applied from Rust after settings persist.
-  }
+function samePrefs(a: AppearancePrefs, b: AppearancePrefs): boolean {
+  return (
+    a.mode === b.mode &&
+    a.themeId === b.themeId &&
+    a.accentId === b.accentId &&
+    a.chartPaletteId === b.chartPaletteId &&
+    a.vibrancy === b.vibrancy
+  );
+}
+
+function sameVisualState(a: ResolvedAppearanceState, b: ResolvedAppearanceState): boolean {
+  return (
+    a.appearance === b.appearance &&
+    resolveEffectiveTheme(a.themeId, a.appearance) ===
+      resolveEffectiveTheme(b.themeId, b.appearance) &&
+    a.accentId === b.accentId &&
+    a.chartPaletteId === b.chartPaletteId &&
+    a.vibrancyOn === b.vibrancyOn
+  );
 }
 
 export function applyAppearancePrefs(prefs: AppearancePrefs, persistMirror = true) {
+  const prevPrefs = appearancePrefs();
+  const prevResolved = resolvedAppearance();
   const next = resolveAppearanceState(prefs, currentSystemDark());
-  setAppearancePrefs(prefs);
-  setResolvedAppearance(next);
-  applyAppearanceToDom(next);
-  if (persistMirror) writeAppearanceMirror(prefs);
-  setAppearanceEpoch((n) => n + 1);
-  void syncNativeTheme(prefs.mode);
-  void applyWindowAppearance({
-    appearanceMode: prefs.mode,
-    themeId: prefs.themeId,
-    vibrancy: prefs.vibrancy,
-  }).catch(() => {});
+  const prefsChanged = !samePrefs(prevPrefs, prefs);
+  const visualChanged = !sameVisualState(prevResolved, next);
+  const nativeChanged =
+    prevPrefs.mode !== prefs.mode || prevResolved.vibrancyOn !== next.vibrancyOn;
+
+  if (applied && !prefsChanged && !visualChanged) {
+    return;
+  }
+
+  const firstApply = !applied;
+  applied = true;
+
+  if (prefsChanged) {
+    setAppearancePrefs(prefs);
+  }
+  if (prefsChanged || visualChanged) {
+    setResolvedAppearance(next);
+  }
+  if (firstApply || visualChanged) {
+    applyAppearanceToDom(next);
+  }
+  if (persistMirror && (firstApply || prefsChanged)) {
+    writeAppearanceMirror(prefs);
+  }
+  if (!firstApply && visualChanged) {
+    setAppearanceEpoch((n) => n + 1);
+  }
+  if (firstApply || nativeChanged) {
+    void applyWindowAppearance({
+      appearanceMode: prefs.mode,
+      themeId: prefs.themeId,
+      vibrancy: prefs.vibrancy,
+    }).catch(() => {});
+  }
 }
 
 export function syncAppearanceFromSettings(settings: AppSettings) {

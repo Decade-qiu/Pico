@@ -377,11 +377,14 @@ fn process_control_is_scoped_to_the_visible_subscription() {
         )
         .unwrap();
     monitor.subscribe(2, Channel::new(|_| Ok(()))).unwrap();
-    assert!(monitor.set_processes(1, start).is_err());
+    assert_eq!(monitor.set_processes(1, start), Err("stale".into()));
+    assert!(!monitor.has_subscription(1));
+    assert!(monitor.has_subscription(2));
     assert!(!active());
     monitor.set_processes(2, start).unwrap();
     monitor.unsubscribe(2);
-    assert!(monitor.set_processes(2, start).is_err());
+    assert_eq!(monitor.set_processes(2, start), Err("stale".into()));
+    assert!(!monitor.has_subscription(2));
     assert!(!active());
 }
 
@@ -395,6 +398,91 @@ fn process_grace_token_cancels_a_stale_background_pause() {
     let second = monitor.arm_process_grace();
     assert!(monitor.process_grace_is(second));
     assert!(!monitor.process_grace_is(first));
+}
+
+#[test]
+fn background_hide_and_grace_expiration_notify_closed_and_respect_cancellation() {
+    let monitor = Monitor::default();
+    let (tx1, mut rx1) = mpsc::unbounded_channel();
+    monitor.foreground();
+    monitor
+        .subscribe(
+            1,
+            Channel::new(move |msg| {
+                if let tauri::ipc::InvokeResponseBody::Json(text) = msg {
+                    let _ = tx1.send(serde_json::from_str::<Value>(&text).unwrap());
+                }
+                Ok(())
+            }),
+        )
+        .unwrap();
+    monitor
+        .set_processes(
+            1,
+            ProcessControl {
+                revision: 1,
+                active: true,
+            },
+        )
+        .unwrap();
+
+    // Foreground invalidates a pending grace token atomically so a late background task cannot hide it.
+    let stale_token = monitor.arm_process_grace();
+    monitor.foreground();
+    assert!(!monitor.expire_process_grace(stale_token, true));
+    assert!(monitor.has_subscription(1));
+    assert!(monitor.processes_active());
+    assert!(rx1.try_recv().is_err());
+
+    // Unfocused (not hidden) grace expiration pauses processes without dropping the subscription.
+    let blur_token = monitor.arm_process_grace();
+    assert!(monitor.expire_process_grace(blur_token, false));
+    assert!(monitor.has_subscription(1));
+    assert!(!monitor.processes_active());
+    assert!(rx1.try_recv().is_err());
+
+    // Hidden grace expiration drops the subscription and sends a terminal closed frame.
+    monitor
+        .set_processes(
+            1,
+            ProcessControl {
+                revision: 2,
+                active: true,
+            },
+        )
+        .unwrap();
+    let hide_token = monitor.arm_process_grace();
+    assert!(monitor.expire_process_grace(hide_token, true));
+    assert!(!monitor.has_subscription(1));
+    assert_eq!(
+        monitor.set_processes(
+            1,
+            ProcessControl {
+                revision: 3,
+                active: true,
+            }
+        ),
+        Err("stale".into())
+    );
+    assert_eq!(rx1.try_recv().unwrap(), json!({"epoch": 1, "closed": true}));
+
+    // Immediate hide_background also notifies the frontend channel so no stale sub lingers.
+    let (tx2, mut rx2) = mpsc::unbounded_channel();
+    monitor.foreground();
+    monitor
+        .subscribe(
+            2,
+            Channel::new(move |msg| {
+                if let tauri::ipc::InvokeResponseBody::Json(text) = msg {
+                    let _ = tx2.send(serde_json::from_str::<Value>(&text).unwrap());
+                }
+                Ok(())
+            }),
+        )
+        .unwrap();
+    monitor.hide_background();
+    assert!(!monitor.has_subscription(2));
+    assert_eq!(rx2.try_recv().unwrap(), json!({"epoch": 2, "closed": true}));
 }
 
 #[test]

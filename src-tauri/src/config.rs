@@ -158,6 +158,7 @@ pub fn load_or_init_settings(app_data_dir: &Path) -> (AppSettings, bool) {
                 parsed.monitor = MonitorSettings::legacy();
             }
             parsed.show_tray_speed = parsed.monitor.mihomo();
+            crate::appearance::normalize_settings(&mut parsed);
             return (parsed, false);
         }
     }
@@ -202,6 +203,23 @@ mod tests {
         fs::write(
             settings_file_path(dir.path()),
             r#"{"controllerUrl":"http://127.0.0.1:9090","secret":""}"#,
+        )
+        .unwrap();
+        let (loaded, first_run) = load_or_init_settings(dir.path());
+        assert!(!first_run);
+        assert_eq!(loaded.appearance_mode, "system");
+        assert_eq!(loaded.theme_id, "native");
+        assert_eq!(loaded.accent_id, "blue");
+        assert_eq!(loaded.chart_palette_id, "classic");
+        assert_eq!(loaded.vibrancy, "auto");
+    }
+
+    #[test]
+    fn invalid_appearance_fields_on_disk_are_normalized_on_load() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(
+            settings_file_path(dir.path()),
+            r#"{"controllerUrl":"http://127.0.0.1:9090","secret":"","appearanceMode":"sepia","themeId":"nord","accentId":"gold","chartPaletteId":"rainbow","vibrancy":"maybe"}"#,
         )
         .unwrap();
         let (loaded, first_run) = load_or_init_settings(dir.path());

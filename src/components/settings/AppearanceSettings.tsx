@@ -1,7 +1,12 @@
 import { For, Show } from "solid-js";
 import { t, type I18nKey } from "../../i18n";
-import { appSettings, updateAppSettingsPatch } from "../../stores/appStore";
-import { applyAppearancePrefs, resolvedAppearance } from "../../stores/appearanceStore";
+import type { AppSettings } from "../../ipc/types";
+import { updateAppSettingsPatch } from "../../stores/appStore";
+import {
+  appearancePrefs,
+  applyAppearancePrefs,
+  resolvedAppearance,
+} from "../../stores/appearanceStore";
 import {
   ACCENT_IDS,
   ACCENT_PREVIEW,
@@ -9,12 +14,13 @@ import {
   CHART_PALETTE_IDS,
   CHART_PREVIEW,
   DEFAULT_APPEARANCE,
-  prefsFromSettings,
+  isMacPlatform,
   THEME_IDS,
   THEME_PREVIEW,
   themeSupportsAppearance,
   type AccentId,
   type AppearanceMode,
+  type AppearancePrefs,
   type ChartPaletteId,
   type ThemeId,
   type VibrancyMode,
@@ -55,23 +61,22 @@ const CHART_LABEL: Record<ChartPaletteId, I18nKey> = {
   indigoSand: "appearance.chart.indigoSand",
 };
 
-const isMac =
-  typeof navigator !== "undefined" && /mac/i.test(navigator.platform || navigator.userAgent);
+const isMac = isMacPlatform();
 
-async function patchAppearance(patch: Partial<ReturnType<typeof prefsFromSettings>>) {
-  const next = { ...prefsFromSettings(appSettings()), ...patch };
+async function patchAppearance(patch: Partial<AppearancePrefs>) {
+  const next = { ...appearancePrefs(), ...patch };
   applyAppearancePrefs(next);
-  await updateAppSettingsPatch({
-    appearanceMode: next.mode,
-    themeId: next.themeId,
-    accentId: next.accentId,
-    chartPaletteId: next.chartPaletteId,
-    vibrancy: next.vibrancy,
-  });
+  const settingsPatch: Partial<AppSettings> = {};
+  if (patch.mode !== undefined) settingsPatch.appearanceMode = patch.mode;
+  if (patch.themeId !== undefined) settingsPatch.themeId = patch.themeId;
+  if (patch.accentId !== undefined) settingsPatch.accentId = patch.accentId;
+  if (patch.chartPaletteId !== undefined) settingsPatch.chartPaletteId = patch.chartPaletteId;
+  if (patch.vibrancy !== undefined) settingsPatch.vibrancy = patch.vibrancy;
+  await updateAppSettingsPatch(settingsPatch);
 }
 
 export function AppearanceSettings() {
-  const prefs = () => prefsFromSettings(appSettings());
+  const prefs = appearancePrefs;
   const appearance = () => resolvedAppearance().appearance;
 
   return (
