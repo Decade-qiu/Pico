@@ -38,6 +38,7 @@ pub fn window_theme(settings: &AppSettings) -> Option<Theme> {
     }
 }
 
+#[cfg(any(test, target_os = "macos"))]
 pub fn appearance_is_dark(settings: &AppSettings, system_dark: bool) -> bool {
     match settings.appearance_mode.as_str() {
         "dark" => true,
@@ -46,6 +47,7 @@ pub fn appearance_is_dark(settings: &AppSettings, system_dark: bool) -> bool {
     }
 }
 
+#[cfg(any(test, target_os = "macos"))]
 pub fn effective_theme_id(settings: &AppSettings, appearance_dark: bool) -> &str {
     match settings.theme_id.as_str() {
         "oled" if appearance_dark => "oled",
@@ -55,6 +57,7 @@ pub fn effective_theme_id(settings: &AppSettings, appearance_dark: bool) -> &str
     }
 }
 
+#[cfg(any(test, target_os = "macos"))]
 pub fn vibrancy_enabled(settings: &AppSettings, appearance_dark: bool) -> bool {
     if !cfg!(target_os = "macos") {
         return false;

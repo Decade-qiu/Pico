@@ -152,6 +152,7 @@ pub fn network(rows: &Value, key: Option<&str>) -> Option<(u64, u64)> {
 
 #[repr(C)]
 #[derive(Clone, Copy)]
+#[cfg_attr(not(target_os = "macos"), derive(Default))]
 pub struct Proc {
     pub pid: u64,
     pub start: u64,
@@ -171,6 +172,7 @@ pub struct Proc {
     pub name: [u8; 62],
 }
 
+#[cfg(target_os = "macos")]
 impl Default for Proc {
     fn default() -> Self {
         Self {
@@ -180,15 +182,10 @@ impl Default for Proc {
             bytes: 0,
             read: 0,
             written: 0,
-            #[cfg(target_os = "macos")]
             uid: 0,
-            #[cfg(target_os = "macos")]
             threads: 0,
-            #[cfg(target_os = "macos")]
             has_uid: 0,
-            #[cfg(target_os = "macos")]
             has_info: 0,
-            #[cfg(target_os = "macos")]
             name: [0; 62],
         }
     }

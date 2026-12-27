@@ -156,7 +156,7 @@ impl Monitor {
         Ok(())
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, target_os = "macos"))]
     pub fn pause_processes(&self) {
         let mut view = self.view.lock();
         if let Some(panel) = view.sub.as_mut().filter(|p| p.processes.active) {
