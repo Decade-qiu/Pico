@@ -3,7 +3,8 @@ export type ProxyMode = "exit" | "group";
 export type DimensionKind = "app" | "domain" | "proxy" | "rule";
 export type TrafficScope = "all" | "proxy" | "direct" | "proxy_and_direct";
 export type ProtocolFilter = "all" | "tcp" | "udp";
-export type NavPage = "overview" | "audit" | "connections" | "proxies" | "settings";
+export const navPages = ["overview", "audit", "connections", "proxies", "system", "settings"] as const;
+export type NavPage = typeof navPages[number];
 export type SettingsTab = "connection" | "general" | "storage";
 export type ProxySortMode = "default" | "delay_asc" | "name_asc";
 export type RollingPreset = "1m" | "5m" | "1h" | "24h" | "7d" | "30d";
@@ -472,6 +473,7 @@ export interface AppSettings {
   secret: string;
   autoStart: boolean;
   showTraySpeed: boolean;
+  monitor: MonitorSettings;
   retentionMinuteDays: number;
   retentionHourDays: number;
   language: "zh" | "en";
@@ -884,4 +886,85 @@ export interface RoutingAuditResponse {
   splitItems: SplitRouteAuditItemDto[];
   matchItems: MatchFallbackAuditItemDto[];
   ipUnknown?: IpAndUnknownAuditDto | null;
+}
+
+export const monitorMetrics = ["network", "cpu", "memory", "temperature", "disk"] as const;
+export type Metric = typeof monitorMetrics[number];
+export type TemperatureSource = "cpuMax" | "gpuMax" | "ssd" | "battery";
+export interface MonitorSettings {
+  version: number;
+  showIcon: boolean;
+  enabled: Metric[];
+  order: Metric[];
+  intervalSec: 1 | 2 | 3 | 5;
+  network: { source: "physical" | "mihomo" | "interface"; interfaceKey: string | null; mode: "downloadFirst" | "dominant" | "dual" };
+  memoryMode: "percent" | "used";
+  temperatureSource: TemperatureSource;
+  leftClick: "showMain" | "system" | "popover";
+}
+export function defaultMonitor(): MonitorSettings {
+  return {
+    version: 1, showIcon: true, enabled: [], order: [...monitorMetrics], intervalSec: 2,
+    network: { source: "mihomo", interfaceKey: null, mode: "downloadFirst" },
+    memoryMode: "percent", temperatureSource: "cpuMax", leftClick: "showMain",
+  };
+}
+export interface Navigation { id: number; page: NavPage; metric?: Metric | null }
+export interface SystemCapabilities {
+  platform: string; thermal: boolean; pressure: boolean; graphics: boolean;
+  modules: Record<string, number>; interfaces: string[]; sensors: string[]; sensorState: string;
+}
+export type Reading<T> =
+  | { state: "ok"; value: T; sampledAtMs: number }
+  | { state: "warming" | "unsupported" | "denied" | "stale" | "error"; reason: string; sampledAtMs: number; value?: never };
+export interface InterfaceSample {
+  key: string; id: number; kind: string; status: string; physical: boolean;
+  rx: string; tx: string; down: number | null; up: number | null;
+}
+export interface ProcessRow {
+  name: string;
+  executable?: string;
+  pid?: number;
+  user?: string | null;
+  threads?: number | null;
+  cpu: number | null;
+  cpuMs: number;
+  memory: number;
+  read: number;
+  written: number;
+}
+interface MemorySample {
+  usedBytes: number; totalBytes: number; appEstimateBytes?: number;
+  wiredBytes?: number; compressedBytes?: number; cacheEstimateBytes?: number;
+}
+export interface SystemSamples {
+  cpu?: Reading<{ busyPct: number; userPct?: number; systemPct?: number; idlePct?: number;
+    cores: {id: number; pct: number | null; kind?: string}[]; groups?: {kind: string; count: number}[] }>;
+  memory?: Reading<MemorySample>;
+  pressure?: Reading<string>;
+  thermal?: Reading<string>;
+  swap?: Reading<number>;
+  interfaces?: Reading<InterfaceSample[]>;
+  processes?: Reading<{ rows: ProcessRow[]; private: boolean; basis: "footprint" | "rss" }>;
+  sensors?: Reading<Record<string, number>>;
+  ssd?: Reading<Record<string, number>>;
+  batteryTemp?: Reading<Record<string, number>>;
+  volume?: Reading<{ total: number; available: number; used: number; usedPct: number }>;
+  io?: Reading<InterfaceSample[]>;
+  battery?: Reading<{ percent: number; status: string; health?: string; healthPct?: number; cycles?: number; watts?: number }>;
+}
+export type MonitorPoint = [number, number | null, number | null];
+export type NetworkPoint = [number, Record<string, [number, number]>];
+export interface ProcessControl {
+  revision: number;
+  active: boolean;
+}
+export interface MonitorFrame {
+  processControl: ProcessControl;
+  epoch: number; seq: number; tsMs: number; samples: SystemSamples;
+  history: { full: boolean; cpu: MonitorPoint[]; memory: MonitorPoint[]; network: NetworkPoint[] };
+}
+export interface MonitorInit {
+  subId: number; epoch: number;
+  capabilities: Pick<SystemCapabilities, "platform" | "thermal" | "pressure" | "modules" | "graphics">;
 }

@@ -77,13 +77,15 @@ pub struct TrayRenderCache {
     pub pause: String,
     pub restart: String,
     pub quit: String,
-    pub title: Option<String>,
+    pub system: String,
 }
 
 pub struct TrayHandles {
     pub status_item: tauri::menu::MenuItem<tauri::Wry>,
     pub proxy_item: tauri::menu::MenuItem<tauri::Wry>,
     pub direct_item: tauri::menu::MenuItem<tauri::Wry>,
+    pub summary_item: tauri::menu::MenuItem<tauri::Wry>,
+    pub system_item: tauri::menu::MenuItem<tauri::Wry>,
     pub top_apps_item: tauri::menu::MenuItem<tauri::Wry>,
     pub open_item: tauri::menu::MenuItem<tauri::Wry>,
     pub proxies_item: tauri::menu::MenuItem<tauri::Wry>,
@@ -290,6 +292,7 @@ pub fn classify_switch_connections(
 }
 
 pub struct AppState {
+    pub monitor: crate::system_monitor::Monitor,
     pub app_data_dir: PathBuf,
     pub db_path: PathBuf,
     pub icons_dir: PathBuf,
@@ -334,6 +337,7 @@ impl AppState {
         let (conn_snapshot_req_tx, conn_snapshot_req_rx) = mpsc::unbounded_channel();
 
         Arc::new(Self {
+            monitor: Default::default(),
             app_data_dir,
             db_path,
             icons_dir,

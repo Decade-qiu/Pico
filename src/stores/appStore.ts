@@ -1,7 +1,8 @@
+import { defaultMonitor } from "../ipc/types";
 import { batch, createSignal } from "solid-js";
 import { setLocale, type Locale } from "../i18n";
 import { getSettings, saveSettings } from "../ipc/commands";
-import type { AppSettings, NavPage, RealtimeWaveTick, SettingsTab } from "../ipc/types";
+import type { Metric, AppSettings, NavPage, RealtimeWaveTick, SettingsTab } from "../ipc/types";
 import { setConnSearch, setConnTab } from "./connectionsStore";
 import {
   bumpRefresh,
@@ -70,6 +71,7 @@ const [appSettings, setAppSettings] = createSignal<AppSettings>({
   secret: "",
   autoStart: false,
   showTraySpeed: false,
+  monitor: defaultMonitor(),
   retentionMinuteDays: 7,
   retentionHourDays: 90,
   language: "zh",
@@ -151,3 +153,6 @@ export {
   sidebarCollapsed,
   windowVisible,
 };
+
+export const [systemTarget, setSystemTarget] = createSignal<Metric | undefined>(undefined, { equals: false });
+export const [focusMonitorSettings, setFocusMonitorSettings] = createSignal(false);

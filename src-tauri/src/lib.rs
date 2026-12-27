@@ -6,6 +6,7 @@ mod ipc;
 mod macos;
 mod mihomo;
 mod state;
+mod system_monitor;
 
 use crate::collector::engine::spawn_collector_loop;
 use crate::config::{load_or_init_settings, persist_settings};
@@ -64,6 +65,7 @@ pub fn run() {
                 });
             }
 
+            system_monitor::spawn(app.handle().clone(), Arc::clone(&state));
             spawn_collector_loop(app.handle().clone(), Arc::clone(&state));
 
             let silent_launch = env::args().any(|a| a == "--silent");
@@ -92,6 +94,10 @@ pub fn run() {
             ipc::commands::test_controller_connection,
             ipc::commands::close_connections,
             ipc::commands::discover_controllers,
+            ipc::commands::get_system_capabilities,
+            ipc::commands::set_process_monitor,
+            ipc::commands::take_pending_navigation,
+            ipc::channels::subscribe_system_monitor,
             ipc::commands::get_settings,
             ipc::commands::save_settings,
             ipc::commands::get_proxies_snapshot,

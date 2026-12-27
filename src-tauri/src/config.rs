@@ -1,3 +1,4 @@
+use crate::system_monitor::settings::MonitorSettings;
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::io::Write;
@@ -11,7 +12,7 @@ pub struct RecentProxySwitch {
     pub switched_at: i64,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct AppSettings {
     pub controller_url: String,
@@ -21,8 +22,10 @@ pub struct AppSettings {
     pub secret: String,
     #[serde(default)]
     pub auto_start: bool,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "legacy_tray_speed")]
     pub show_tray_speed: bool,
+    #[serde(default)]
+    pub monitor: MonitorSettings,
     #[serde(default = "default_minute_days")]
     pub retention_minute_days: u32,
     #[serde(default = "default_hour_days")]
@@ -83,6 +86,7 @@ impl Default for AppSettings {
             secret: String::new(),
             auto_start: false,
             show_tray_speed: false,
+            monitor: MonitorSettings::default(),
             retention_minute_days: 7,
             retention_hour_days: 90,
             language: default_language(),
@@ -98,6 +102,12 @@ impl Default for AppSettings {
     }
 }
 
+fn legacy_tray_speed<'de, D: serde::Deserializer<'de>>(d: D) -> Result<bool, D::Error> {
+    Ok(serde_json::Value::deserialize(d)?
+        .as_bool()
+        .unwrap_or(false))
+}
+
 pub fn settings_file_path(app_data_dir: &Path) -> PathBuf {
     app_data_dir.join("settings.json")
 }
@@ -105,7 +115,14 @@ pub fn settings_file_path(app_data_dir: &Path) -> PathBuf {
 pub fn load_or_init_settings(app_data_dir: &Path) -> (AppSettings, bool) {
     let path = settings_file_path(app_data_dir);
     if let Ok(raw) = fs::read_to_string(&path) {
-        if let Ok(parsed) = serde_json::from_str::<AppSettings>(&raw) {
+        if let Ok(mut parsed) = serde_json::from_str::<AppSettings>(&raw) {
+            if parsed.show_tray_speed
+                && serde_json::from_str::<serde_json::Value>(&raw)
+                    .is_ok_and(|v| v.get("monitor").is_none())
+            {
+                parsed.monitor = MonitorSettings::legacy();
+            }
+            parsed.show_tray_speed = parsed.monitor.mihomo();
             return (parsed, false);
         }
     }

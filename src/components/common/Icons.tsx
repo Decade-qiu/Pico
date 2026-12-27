@@ -617,3 +617,21 @@ export function RouteIcon(props: IconProps) {
     </svg>
   );
 }
+
+export function SystemIcon(props: IconProps & { kind?: string }) {
+  const paths: Record<string, string> = {
+    cpu: "M4 4h10v10H4z M7 7h4v4H7z M6 2v2m3-2v2m3-2v2M6 14v2m3-2v2m3-2v2M2 6h2M2 9h2m-2 3h2m10-6h2m-2 3h2m-2 3h2",
+    memory: "M2 4h14v9H2z M5 7v3m3-3v3m3-3v3m3-3v3M5 13v2m3-2v2m3-2v2m3-2v2",
+    network: "M5 3v12m-3-3 3 3 3-3m5 3V3m-3 3 3-3 3 3",
+    temperature: "M7 10V4a2 2 0 1 1 4 0v6a3.5 3.5 0 1 1-4 0M9 8v5m4-8h2m-2 3h1",
+    processes: "M3 4h12M3 9h9M3 14h6",
+    battery: "M2 5h12v8H2zM16 8v2M5 8v2m3-2v2",
+    disk: "M2 10h14v5H2zM2 10l3-7h8l3 7M5 12.5h1m2 0h.5",
+    grip: "M7 4h.2M11 4h.2M7 9h.2M11 9h.2M7 14h.2M11 14h.2",
+    up: "M4 11l5-5 5 5", down: "M4 7l5 5 5-5",
+  };
+  return <svg aria-hidden="true" viewBox="0 0 18 18" class={props.class ?? "size-4 shrink-0"}
+    fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+    <path d={paths[props.kind ?? "cpu"]} />
+  </svg>;
+}

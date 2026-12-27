@@ -234,6 +234,16 @@ export function CommandPalette() {
         },
       },
       {
+        key: "act:system",
+        section: "action",
+        title: t("nav.system"),
+        shortcut: "⌘5",
+        run: () => {
+          setActivePage("system");
+          closeCommandPalette();
+        },
+      },
+      {
         key: "act:connections",
         section: "action",
         title: t("cmd.action.goConnections"),

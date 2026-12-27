@@ -720,12 +720,18 @@ pub fn save_settings(
         !trimmed.is_empty() && seen_favs.insert(trimmed.to_string())
     });
     settings.favorite_nodes.truncate(200);
+    settings.show_tray_speed = settings.monitor.mihomo();
+    let login_changed;
     // `recent_proxy_switches` is backend-owned (recorded by `select_proxy_node`), so preserve
     // the authoritative server copy to avoid overwriting freshly recorded switches with a stale
     // frontend snapshot during concurrent `save_settings` calls.
     {
         let mut guard = state.settings.write();
         settings.recent_proxy_switches = guard.recent_proxy_switches.clone();
+        if settings == *guard {
+            return Ok(settings);
+        }
+        login_changed = settings.auto_start != guard.auto_start;
         persist_settings(&state.app_data_dir, &settings)?;
         if guard.controller_url != settings.controller_url || guard.secret != settings.secret {
             state.invalidate_switch_check_on_reconnect();
@@ -737,7 +743,8 @@ pub fn save_settings(
     // Never mutate OS login items / LaunchAgents from debug or isolated dev instances,
     // otherwise `target/debug/pico` creates a duplicate login item alongside `/Applications/Pico.app`.
     let is_isolated_dev = cfg!(debug_assertions) || std::env::var_os("PICO_DATA_DIR").is_some();
-    if !is_isolated_dev {
+    state.monitor.changed.notify_one();
+    if login_changed && !is_isolated_dev {
         if settings.auto_start {
             if let Err(e) = app_handle.autolaunch().enable() {
                 eprintln!("[pico] failed to enable autolaunch: {e}");
@@ -1346,4 +1353,61 @@ pub async fn refresh_profile_userinfo(
 #[tauri::command]
 pub fn open_clash_client(client_name: String) -> Result<(), String> {
     launch_clash_client(&client_name)
+}
+
+pub(super) fn require_main(window: &tauri::WebviewWindow) -> Result<(), String> {
+    if window.label() == "main" {
+        Ok(())
+    } else {
+        Err("denied".into())
+    }
+}
+#[tauri::command]
+pub fn set_process_monitor(
+    window: tauri::WebviewWindow,
+    state: State<'_, Arc<AppState>>,
+    sub_id: u64,
+    control: crate::system_monitor::ProcessControl,
+) -> Result<(), String> {
+    require_main(&window)?;
+    if control.active
+        && (!window.is_focused().unwrap_or(false)
+            || !window.is_visible().unwrap_or(false)
+            || window.is_minimized().unwrap_or(true))
+    {
+        return Err("hidden".into());
+    }
+    state.monitor.set_processes(sub_id, control)
+}
+
+#[tauri::command]
+pub async fn get_system_capabilities(
+    window: tauri::WebviewWindow,
+    state: State<'_, Arc<AppState>>,
+    retry: bool,
+) -> Result<serde_json::Value, String> {
+    require_main(&window)?;
+    if retry {
+        state.monitor.redetect();
+    }
+    let generation = state.monitor.reset.load(Ordering::Relaxed);
+    let mut cache = state.monitor.probes.lock().await;
+    if let Some((id, time, value)) = cache.as_ref() {
+        if generation == *id && time.elapsed() < Duration::from_secs(60) {
+            return Ok(value.clone());
+        }
+    }
+    let caps = tokio::task::spawn_blocking(move || crate::system_monitor::probe(generation))
+        .await
+        .map_err(|_| "error".to_string())?;
+    *cache = Some((generation, std::time::Instant::now(), caps.clone()));
+    Ok(caps)
+}
+#[tauri::command]
+pub fn take_pending_navigation(
+    window: tauri::WebviewWindow,
+    state: State<'_, Arc<AppState>>,
+) -> Result<Option<serde_json::Value>, String> {
+    require_main(&window)?;
+    Ok(state.monitor.navigation.lock().take())
 }

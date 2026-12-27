@@ -9,9 +9,9 @@ use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Emitter, Manager};
 
-const TRAY_ID: &str = "pico-tray";
+pub(crate) const TRAY_ID: &str = "pico-tray";
 
-fn fmt_bytes_compact(bytes: u64) -> String {
+pub(crate) fn fmt_bytes_compact(bytes: u64) -> String {
     const UNITS: [&str; 5] = ["B", "KB", "MB", "GB", "TB"];
     if bytes == 0 {
         return "0 B".to_string();
@@ -20,6 +20,10 @@ fn fmt_bytes_compact(bytes: u64) -> String {
     let mut idx = 0;
     while val >= 1024.0 && idx < UNITS.len() - 1 {
         val /= 1024.0;
+        idx += 1;
+    }
+    if (val * 10.).round() >= 10240. && idx < UNITS.len() - 1 {
+        val /= 1024.;
         idx += 1;
     }
     if idx == 0 {
@@ -34,27 +38,6 @@ fn display_mode_label(mode: &str) -> &'static str {
         "global" => "Global",
         "direct" => "Direct",
         _ => "Rule",
-    }
-}
-
-fn compute_tray_title(
-    show_speed: bool,
-    connected: bool,
-    is_paused: bool,
-    down_rate: u64,
-    up_rate: u64,
-) -> String {
-    if show_speed && connected && !is_paused {
-        // Fixed-width formatting to minimize macOS status bar jitter & WindowServer redraws
-        if down_rate >= 1024 {
-            format!(" ↓{}/s", fmt_bytes_compact(down_rate))
-        } else if up_rate >= 1024 {
-            format!(" ↑{}/s", fmt_bytes_compact(up_rate))
-        } else {
-            " 0 KB/s".to_string()
-        }
-    } else {
-        String::new()
     }
 }
 
@@ -90,10 +73,19 @@ pub fn setup_native_tray(app: &AppHandle, state: Arc<AppState>) -> Result<(), St
     } else {
         "节点与订阅"
     };
-    let pause_init = if is_en {
-        "Pause Collection"
+    let system_init = if is_en {
+        "Open System Resources"
     } else {
-        "暂停流量采集"
+        "打开系统资源"
+    };
+    let system_item = MenuItem::with_id(app, "open_system", system_init, true, None::<&str>)
+        .map_err(|e| e.to_string())?;
+    let summary_item = MenuItem::with_id(app, "system_summary", "Pico", true, None::<&str>)
+        .map_err(|e| e.to_string())?;
+    let pause_init = if is_en {
+        "Pause Mihomo Collection"
+    } else {
+        "暂停 Mihomo 采集"
     };
     let restart_init = if is_en { "Restart Pico" } else { "重启 Pico" };
     let quit_init = if is_en { "Quit Pico" } else { "退出 Pico" };
@@ -127,9 +119,11 @@ pub fn setup_native_tray(app: &AppHandle, state: Arc<AppState>) -> Result<(), St
             &proxy_item,
             &direct_item,
             &top_apps_item,
+            &summary_item,
             &sep1,
             &open_item,
             &proxies_item,
+            &system_item,
             &pause_item,
             &sep2,
             &restart_item,
@@ -143,6 +137,8 @@ pub fn setup_native_tray(app: &AppHandle, state: Arc<AppState>) -> Result<(), St
         proxy_item,
         direct_item,
         top_apps_item,
+        system_item,
+        summary_item,
         open_item,
         proxies_item,
         pause_item,
@@ -158,7 +154,7 @@ pub fn setup_native_tray(app: &AppHandle, state: Arc<AppState>) -> Result<(), St
             pause: pause_init.to_string(),
             restart: restart_init.to_string(),
             quit: quit_init.to_string(),
-            title: Some(String::new()),
+            system: system_init.into(),
         }),
     });
 
@@ -180,10 +176,22 @@ pub fn setup_native_tray(app: &AppHandle, state: Arc<AppState>) -> Result<(), St
             if let TrayIconEvent::Click {
                 button: MouseButton::Left,
                 button_state: MouseButtonState::Up,
+                position,
+                rect,
                 ..
             } = event
             {
-                let _ = show_or_create_main_window(tray.app_handle());
+                let app = tray.app_handle();
+                let state = app.state::<Arc<AppState>>();
+                let offset = position.x - rect.position.to_physical::<f64>(1.).x;
+                match crate::system_monitor::presentation::click(app, &state, offset) {
+                    Some("popover") => {}
+                    Some("system") => open_main_at_page(app, "system"),
+                    Some(metric) => navigate(app, "system", Some(metric)),
+                    None => {
+                        let _ = show_or_create_main_window(app);
+                    }
+                }
             }
         })
         .on_menu_event(move |app_handle, event| match event.id().as_ref() {
@@ -200,6 +208,7 @@ pub fn setup_native_tray(app: &AppHandle, state: Arc<AppState>) -> Result<(), St
             "open_proxies" => {
                 open_main_at_page(app_handle, "proxies");
             }
+            "open_system" | "system_summary" => open_main_at_page(app_handle, "system"),
             "open_main" => {
                 let _ = show_or_create_main_window(app_handle);
             }
@@ -222,9 +231,16 @@ pub fn setup_native_tray(app: &AppHandle, state: Arc<AppState>) -> Result<(), St
 }
 
 fn open_main_at_page(app_handle: &AppHandle, page: &str) {
-    if show_or_create_main_window(app_handle).is_ok() {
-        if let Some(win) = app_handle.get_webview_window("main") {
-            let _ = win.emit("pico://navigate", page);
+    navigate(app_handle, page, None)
+}
+fn navigate(app: &AppHandle, page: &str, metric: Option<&str>) {
+    let state = app.state::<Arc<AppState>>();
+    let id = state.monitor.next_nav.fetch_add(1, Ordering::Relaxed) + 1;
+    let target = serde_json::json!({"id":id,"page":page,"metric":metric});
+    *state.monitor.navigation.lock() = Some(target.clone());
+    if show_or_create_main_window(app).is_ok() {
+        if let Some(win) = app.get_webview_window("main") {
+            let _ = win.emit("pico://navigate", target);
         }
     }
 }
@@ -247,58 +263,11 @@ fn trigger_graceful_exit_or_restart(app_handle: &AppHandle, state: &Arc<AppState
     });
 }
 
-/// Fast-path 1 Hz update used when live menu bar speed is enabled: skips all 9 NSMenuItem
-/// checks and only calls `tray.set_title` when the formatted speed string actually changes.
-pub fn refresh_tray_title_only(app: &AppHandle, state: &Arc<AppState>) {
-    let show_speed = state.settings.read().show_tray_speed;
-    let is_paused = state.paused.load(Ordering::Relaxed);
-    let (connected, down_rate, up_rate) = {
+pub fn refresh_tray_presentation(_app: &AppHandle, state: &Arc<AppState>) {
+    let (connected, today_proxy_down, today_proxy_up, today_direct_down, today_direct_up, top_apps) = {
         let rt = state.runtime.read();
         (
             rt.latest_tick.connected,
-            rt.latest_tick.down_rate,
-            rt.latest_tick.up_rate,
-        )
-    };
-    let next_title = compute_tray_title(show_speed, connected, is_paused, down_rate, up_rate);
-
-    let title_to_set = {
-        let guard = state.tray_handles.read();
-        let Some(handles) = guard.as_ref() else {
-            return;
-        };
-        let mut cache = handles.render_cache.lock();
-        if cache.title.as_deref() != Some(next_title.as_str()) {
-            cache.title = Some(next_title.clone());
-            Some(next_title)
-        } else {
-            None
-        }
-    };
-
-    if let Some(title) = title_to_set {
-        if let Some(tray) = app.tray_by_id(TRAY_ID) {
-            let _ = tray.set_title(Some(&title));
-        }
-    }
-}
-
-pub fn refresh_tray_presentation(app: &AppHandle, state: &Arc<AppState>) {
-    let (
-        connected,
-        down_rate,
-        up_rate,
-        today_proxy_down,
-        today_proxy_up,
-        today_direct_down,
-        today_direct_up,
-        top_apps,
-    ) = {
-        let rt = state.runtime.read();
-        (
-            rt.latest_tick.connected,
-            rt.latest_tick.down_rate,
-            rt.latest_tick.up_rate,
             rt.latest_tick.today_proxy_down,
             rt.latest_tick.today_proxy_up,
             rt.latest_tick.today_direct_down,
@@ -308,16 +277,16 @@ pub fn refresh_tray_presentation(app: &AppHandle, state: &Arc<AppState>) {
     };
     let current_mode = display_mode_label(&state.backend_mode.read());
     let is_paused = state.paused.load(Ordering::Relaxed);
-    let (show_speed, is_en, privacy_mode) = {
+    let (is_en, privacy_mode) = {
         let cfg = state.settings.read();
-        (cfg.show_tray_speed, cfg.language == "en", cfg.privacy_mode)
+        (cfg.language == "en", cfg.privacy_mode)
     };
 
     let status_text = if is_paused {
         if is_en {
-            "⏸ Collection Paused".to_string()
+            "Mihomo Paused".to_string()
         } else {
-            "⏸ 流量采集已暂停".to_string()
+            "Mihomo 采集已暂停".to_string()
         }
     } else if connected {
         if is_en {
@@ -390,22 +359,29 @@ pub fn refresh_tray_presentation(app: &AppHandle, state: &Arc<AppState>) {
     };
     let pause_text = if is_paused {
         if is_en {
-            "Resume Collection"
+            "Resume Mihomo Collection"
         } else {
-            "恢复流量采集"
+            "恢复 Mihomo 采集"
         }
     } else if is_en {
-        "Pause Collection"
+        "Pause Mihomo Collection"
     } else {
-        "暂停流量采集"
+        "暂停 Mihomo 采集"
     };
     let restart_text = if is_en { "Restart Pico" } else { "重启 Pico" };
     let quit_text = if is_en { "Quit Pico" } else { "退出 Pico" };
-    let next_title = compute_tray_title(show_speed, connected, is_paused, down_rate, up_rate);
+    if state.settings.read().monitor.mihomo() {
+        state.monitor.changed.notify_one();
+    }
+    let system_text = if is_en {
+        "Open System Resources"
+    } else {
+        "打开系统资源"
+    };
 
-    let title_to_set = if let Some(handles) = state.tray_handles.read().as_ref() {
+    if let Some(handles) = state.tray_handles.read().as_ref() {
         let mut pending_updates: Vec<(&tauri::menu::MenuItem<tauri::Wry>, String)> = Vec::new();
-        let title_update = {
+        {
             let mut cache = handles.render_cache.lock();
 
             if cache.status != status_text {
@@ -450,51 +426,13 @@ pub fn refresh_tray_presentation(app: &AppHandle, state: &Arc<AppState>) {
                 pending_updates.push((&handles.quit_item, quit_text.to_string()));
             }
 
-            if cache.title.as_deref() != Some(next_title.as_str()) {
-                cache.title = Some(next_title.clone());
-                Some(next_title)
-            } else {
-                None
+            if cache.system != system_text {
+                cache.system = system_text.into();
+                pending_updates.push((&handles.system_item, system_text.into()));
             }
-        };
-
+        }
         for (item, text) in pending_updates {
             let _ = item.set_text(text);
         }
-        title_update
-    } else {
-        None
-    };
-
-    if let Some(title) = title_to_set {
-        if let Some(tray) = app.tray_by_id(TRAY_ID) {
-            let _ = tray.set_title(Some(&title));
-        }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::compute_tray_title;
-
-    #[test]
-    fn tray_title_handles_pure_upload_and_idle_thresholds() {
-        assert_eq!(compute_tray_title(true, true, false, 0, 0), " 0 KB/s");
-        assert_eq!(compute_tray_title(true, true, false, 600, 600), " 0 KB/s");
-        assert_eq!(
-            compute_tray_title(true, true, false, 0, 2 * 1024 * 1024),
-            " ↑2.0 MB/s"
-        );
-        assert_eq!(
-            compute_tray_title(true, true, false, 200, 5 * 1024 * 1024),
-            " ↑5.0 MB/s"
-        );
-        assert_eq!(
-            compute_tray_title(true, true, false, 3 * 1024 * 1024, 5 * 1024 * 1024),
-            " ↓3.0 MB/s"
-        );
-        assert_eq!(compute_tray_title(true, true, true, 5_000_000, 0), "");
-        assert_eq!(compute_tray_title(false, true, false, 5_000_000, 0), "");
-        assert_eq!(compute_tray_title(true, false, false, 5_000_000, 0), "");
     }
 }
