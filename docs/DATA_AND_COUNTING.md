@@ -1,94 +1,92 @@
 # Data Model & Counting Semantics
 
-This document covers Pico's local SQLite tiered schema, retention/rollup policies, and traffic counting semantics.
+This document covers Pico's local storage, SQLite tiers, and traffic counting rules.
 
----
+## Local Data Directory
 
-## 1. Local Data Directory
+Default locations:
 
-Default storage locations:
 - **macOS**: `~/Library/Application Support/com.qzj.pico/`
 - **Windows**: `%APPDATA%\com.qzj.pico\`
 - **Linux**: `~/.local/share/com.qzj.pico/`
 
-Override at runtime with `PICO_DATA_DIR`. Contents:
-- `data/local.db` (`-wal` / `-shm`): SQLite traffic statistics database
-- `icons/`: Extracted application icon cache (`v2_*.png`)
-- `settings.json`: Controller endpoint, secret, language, refresh cadence, retention policy, privacy mode, appearance preferences (`appearanceMode`, `themeId`, `accentId`, `chartPaletteId`, `vibrancy`), menu bar preferences (`monitor`), and proxy latency/favorite/recent-switch preferences (written atomically via temp-file rename)
+Override with `PICO_DATA_DIR`. The directory contains:
 
----
+- `data/local.db` (`-wal` / `-shm`): traffic statistics
+- `icons/`: extracted application icons (`v2_*.png`)
+- `settings.json`: controller, language, retention, privacy, appearance, menu bar, and proxy preferences
 
-## 2. Tiered SQLite Schema
+## Tiered SQLite Schema
 
-All fact tables use `WITHOUT ROWID` composite primary keys to keep disk footprint minimal:
+Fact tables use `WITHOUT ROWID` composite primary keys.
 
-| Table | Granularity | Dimensions / Purpose | Retention |
+| Table | Granularity | Purpose | Retention |
 | :--- | :--- | :--- | :--- |
-| `stats_minute` | 1 minute | `(bucket_ts, app, domain, proxy, rule, client, protocol)` with full subdomains | Default 7 days (configurable 1–30d) |
-| `stats_hour` | 1 hour | Same dimensions with subdomains collapsed to root domain `root_id` | Default 90 days (configurable 7–365d) |
-| `stats_day` | Local calendar day | Aggregated per true local calendar day (`chrono::Local`, DST & half-hour TZ safe) | Permanent |
-| `stats_app_process_minute` / `_hour` | 1 min / 1 hour | Per-process breakdown `(app_id, process_id, proxy_type)` under each host app | Follows minute/hour retention |
-| `stats_process_minute` / `_hour` | 1 min / 1 hour | Full-dimension process fact table enabling cross-filtering by individual child process | Follows minute/hour retention |
-| `dim_apps`, `dim_processes`, `dim_domains`, `dim_proxies`, `dim_rules`, `dim_clients` | Dimension dictionaries | Integer-encoded lookup tables avoiding repeated string storage (`dim_rules` indexed on `rule_type` in schema v4) | Orphan temporary subdomains GC'd safely after minute expiry |
-| `saved_views` | User presets | Stable-key filter view definitions (`id`, `name`, `group_name`, `tags_json`, `config_json`) | Persistent |
-| `meta_kv` | Metadata & watermarks | Tracks `schema_version` (`4`), rollup watermarks (`last_hourly_rollup_ts`, `last_daily_rollup_ts`), and `routing_semantics_v2_ts` cutoff | Persistent |
+| `stats_minute` | 1 minute | Full dimensions, including subdomains | Default 7 days (1–30d) |
+| `stats_hour` | 1 hour | Same dimensions, subdomains collapsed to root domain | Default 90 days (7–365d) |
+| `stats_day` | Local calendar day | Long-term daily totals | Permanent |
+| `stats_app_process_*` / `stats_process_*` | 1 min / 1 hour | Per-process breakdown and process cross-filtering | Follows minute/hour retention |
+| `dim_*` | Dictionaries | Integer IDs for apps, processes, domains, proxies, rules, clients | Orphan subdomains GC'd after minute expiry |
+| `saved_views` | User presets | Saved filter views | Persistent |
+| `meta_kv` | Metadata | Schema version and rollup watermarks | Persistent |
 
-Automatic rollup and pruning run every 30 minutes in the background (with in-memory domain cache reload whenever orphan subdomains are deleted, while protecting any subdomain still referenced by active connections, unflushed buckets, `stats_minute`, or `stats_process_minute`). Daily rollup waits until every UTC hour preceding a local midnight has been rolled into `stats_hour` and adds deltas on conflict, preserving exact byte conservation across 23h/25h DST transitions, timezone travel, and non-integer UTC offsets (e.g., UTC+5:30). You can also inspect footprint, run `Checkpoint + VACUUM`, reveal the folder in Finder/Explorer, or rebuild the icon cache from **Settings → Data & Storage**.
+Rollup and pruning run every 30 minutes. Daily rollup waits until the local day is complete in `stats_hour`, including DST and non-integer UTC offsets. **Settings → Data & Storage** shows footprint, retention, checkpoint / vacuum, the data folder, and icon-cache rebuild.
 
----
+## Counting Semantics
 
-## 3. Counting Semantics & Common Questions
+### Capture scope
 
-### 3.1 Capture Scope (System Proxy vs. TUN)
-Pico derives **traffic history and application attribution** from Mihomo's `/connections` endpoint.
-- **System proxy mode (e.g., `:7890`)**: Only traffic routed through the Clash proxy port appears in these statistics. Connections going directly out a physical NIC without honoring system proxy settings are not seen by Mihomo.
-- **TUN mode**: Mihomo can also observe TCP/UDP traffic routed through the tunnel. Traffic that bypasses the tunnel and proxy stays outside these totals.
+Traffic history and app attribution come from Mihomo's `/connections` endpoint.
 
-**System Resources** reads the operating system’s interface counters. The default view combines active physical Wi-Fi and Ethernet interfaces. Select a virtual interface separately to inspect its rates without counting the same transfer at two layers. The menu bar can show Mihomo rates, physical rates or a specific interface. These sources can differ. Interface samples stay in memory and never contribute to Proxy or Direct totals.
+- **System proxy**: only traffic that uses the Clash proxy port is counted.
+- **TUN**: Mihomo can also see TCP/UDP traffic routed through the tunnel. Traffic that bypasses both the tunnel and the proxy is not counted.
 
-### 3.2 Domain Attribution & TLS SNI Sniffing
-Target hostname resolution uses the priority order: `metadata.sniffHost` → `metadata.host` → `metadata.destinationIP`.
-- Before IP classification and root-domain extraction, Pico normalizes targets by stripping IPv6 square brackets and trailing `:port` suffixes (e.g., `[2001:db8::1]:443` → `2001:db8::1`, `api.example.com:8443` → `api.example.com`) while preserving bare IPv6 addresses.
-- When an application (or a local forwarder such as ProxyBridge sending traffic to `:7890`) connects to a raw destination IP over TLS, Mihomo's domain sniffer extracts the hostname from the TLS SNI extension (e.g., `*.googleapis.com`). Pico attributes that traffic to the sniffed domain rather than the bare IP; connections without SNI remain recorded under their destination IP.
-- Root domains are extracted via the Public Suffix List (`psl`, e.g., `api.chat.openai.com` → `openai.com`, `p204-imap.mail.icloud.com.cn` → `icloud.com.cn`).
+**System Resources** reads OS interface counters. Those samples stay in memory and never contribute to Proxy or Direct totals.
 
-### 3.3 Proxy / Direct Classification, 3-Way Scope & Protocol Filtering
-- Traffic is classified by the final exit node (`chains[0]`) in the proxy chain:
-  - **Direct (`proxy_type = 0`)**: `DIRECT`, `PASS`, `COMPATIBLE`
-  - **Proxy (`proxy_type = 1`)**: all other non-empty exit nodes
-  - **Reject (`proxy_type = 2`)**: `REJECT`, `REJECT-DROP`, `REJECT-TINYGIF`, `REJECT-NO-DROP`
-  - **Unknown (`proxy_type = 3`)**: missing or empty `chains`, stored as `__UNKNOWN__` rather than falling back to `DIRECT` (tracked from `routing_semantics_v2_ts` in schema v4 onward)
-- The Overview toolbar's filter popover (`TrafficFilterPopover`) combines the **`All | Proxy | Direct`** traffic scope (default: **`Proxy`**) with the **`All | TCP | UDP`** protocol filter, applying both uniformly to the trend curve, interval connection count, drill-downs, and all four dimensional rankings. `REJECT` and `UNKNOWN` bytes are never folded into Direct or Proxy totals (including Today totals), while in the `All` scope ranking share denominators include all matched traffic so percentages stay consistent.
-- In Policy Group mode (`entry_group`), a group only displays a `DIRECT` or `REJECT` badge when every routed connection inside that group shares the same traffic type; mixed groups (routing to both Direct and Proxy exits) omit the badge.
+### Domain attribution
 
-### 3.4 Time-Range Boundaries & Sampling Characteristics
-- Overview's segmented bar provides five rolling presets (`1m`, `5m`, `1h`, `24h`, `7d`) alongside a **Custom** range popover with one-click local calendar shortcuts (`Today`, `Yesterday`, `This Week`, `Last Week`, `This Month`, `Last Month`) and arbitrary past date or `HH:MM` date/time selection (validated in Rust via `validate_custom_range` for future/inverted bounds and DST transitions; `30d` remains reachable via the `⌘K` Command Palette).
-- Custom historical queries automatically pick the finest retained tier (`minute` for spans ≤ `min(retentionMinuteDays, 7)d` within minute retention, `hour` for spans ≤ `min(retentionHourDays, 90)d` within hour retention, and `day` for older or longer spans, coarsening buckets as needed to stay within the 720-bucket chart cap).
-- The in-memory `SecondRingBuffer` holds up to 360 frames. The `1m` chart has 60 slots for per-second rates. The `5m` chart has 60 slots for five-second traffic totals. Its 59 completed buckets stay fixed while the current bucket accumulates bytes until the next five-second boundary.
-- On startup the `1m` and `5m` charts leave intervals before the first buffered sample blank. Totals and rankings can include earlier traffic stored in SQLite. Once the buffer covers the window, the chart and rankings use the same in-memory frames.
-- History views display a clickable binary **Collected / Uncollected** coverage strip aligned to the chart plot area and an inline expandable coverage details panel (`CoverageDetailsPanel`) backed by backend-merged uncollected gap ranges (`CoverageGapDetails`, bounded at 64 items with total count).
-- SQLite queries evaluate half-open intervals `[aligned_start, end_ts)`: the lower bound aligns down to the active tier's bucket floor (minute, hour, or local midnight) so partial leading buckets are never dropped, while `< end_ts` prevents exact boundary timestamps from pulling in the next bucket.
-- Because Mihomo's `/connections` WebSocket pushes 1Hz snapshots of currently live connections, ultra-short connections (`< 1s`) and the final `< 1s` tail before close are inherently unobserved by the API; Pico guarantees zero double-counting via baseline calibration on connect/resume and strictly monotonic per-connection deltas.
+Hostname priority is `metadata.sniffHost` → `metadata.host` → `metadata.destinationIP`. Targets are normalized by stripping IPv6 brackets and trailing ports. TLS SNI can attribute a raw-IP connection to the sniffed hostname. Root domains use the Public Suffix List.
 
-### 3.5 What Is the `MATCH` Rule vs. Unknown Routing?
-`MATCH` is the final catch-all fallback rule in a Clash / Mihomo ruleset. Any connection that does not match an earlier explicit rule (`GeoSite`, `DOMAIN-SUFFIX`, `RULE-SET`, etc.) falls through to `MATCH` and routes to its configured fallback policy group. When Mihomo reports an empty `rule_type`, Pico records it separately as `__UNKNOWN__` (instead of folding it into `MATCH`) so **Routing Audit** can distinguish real `MATCH` fallbacks from missing routing metadata.
+### Proxy / Direct classification
 
-### 3.6 Preventing Local Proxy Loops & Safe Subscription Probes
-Because Clash system proxy often exports `HTTP_PROXY` pointing to `127.0.0.1:7890`, all internal HTTP clients querying the local Mihomo External Controller explicitly enforce `.no_proxy()` so discovery, version checks, proxy queries/switching, delay probes, provider updates, and connection close requests always connect directly to loopback.
+Traffic is classified by the final exit node (`chains[0]`):
 
-For read-only Clash Verge Rev remote profile quota checks (`refresh_profile_userinfo`), Pico inspects only the remote `subscription-userinfo` HTTP response header (trying direct/local-proxy fallback and dropping the body immediately), caches fresher values in memory while Pico runs, and never modifies Clash Verge's `profiles.yaml` or overwrites Mihomo's `/configs`.
+- **Direct**: `DIRECT`, `PASS`, `COMPATIBLE`
+- **Proxy**: any other non-empty exit
+- **Reject**: `REJECT`, `REJECT-DROP`, `REJECT-TINYGIF`, `REJECT-NO-DROP`
+- **Unknown**: missing or empty `chains`, stored as `__UNKNOWN__`
 
-### 3.7 App Attribution & `System / Unknown` (`find-process-mode`)
-When Mihomo omits both `metadata.process` and `metadata.processPath` on a connection, Pico records it under `System / Unknown`. Two common causes explain most `System / Unknown` traffic:
-- **Mihomo `find-process-mode: strict` + rule ordering**: In Mihomo's default `strict` mode, OS process lookup runs lazily only when rule evaluation reaches a `PROCESS-NAME` / `PROCESS-PATH` rule. Any connection that matches an earlier domain or IP rule short-circuits before process lookup, so Mihomo reports empty `process` / `processPath` even for browser traffic. Set `find-process-mode: always` in your Mihomo / Clash Verge Rev config (or place custom domain rules after process rules) for complete per-app attribution.
-- **Mihomo internal connections (`type: Inner`)**: Core-initiated connections such as upstream DoH/DNS probes have no external client socket (`sourceIP: ""`, `sourcePort: "0"`), so no external application process exists to report.
+Overview defaults to **Proxy** scope. `REJECT` and `UNKNOWN` bytes are not folded into Direct or Proxy totals. Protocol filters (`All` / `TCP` / `UDP`) apply to curves, connection counts, and rankings.
 
-### 3.8 Privacy Mode & Export Redaction
-- **Non-destructive UI redaction (`⇧⌘P`)**: Pico saves the Privacy Mode preference in `settings.json`. It deterministically masks application names, child processes, domains, IP addresses and CIDR prefixes (preserving the standard `198.18.0.0/15` Fake-IP pool label), proxy nodes/groups/chains, rules, subscription names, controller/probe URLs, window titles, and macOS menu bar top-app entries without modifying any underlying SQLite records.
-- **System process list** — In Privacy Mode, Rust sends temporary process aliases and omits executable names, PIDs and usernames. System process samples stay out of the traffic database.
-- **Export Preview (`ExportPreviewModal`)**: Exports the top 20 items per dimension in the current sort order as Markdown, CSV, or JSON with an independent redaction toggle. CSV cell serialization (`src/utils/csv.ts`) neutralizes leading spreadsheet formula prefixes (`=`, `+`, `-`, `@`, tab, CR) with a leading apostrophe before RFC 4180 quoting.
+### Time ranges and sampling
 
-### 3.9 Routing Audit & IP Classification (`⌘4`)
-- **IP & Unknown**: Classifies direct IP connections into **Fake-IP** (`198.18.0.0/15`), **Private / Local** (RFC 1918, CGNAT `100.64.0.0/10`, loopback, link-local, multicast, IPv6 ULA/link-local — hidden by default with a toggle), and **Public** IPs, with optional network grouping (`/24` IPv4, `/48` IPv6, `198.18.0.0/15` Fake-IP). Also summarizes `System / Unknown` app traffic and `__UNKNOWN__` rule/exit traffic with on-demand paginated target lists.
-- **MATCH Fallback**: Ranks domains and IPs hitting the `MATCH` rule by matched bytes (excluding `__UNKNOWN__`), showing each target's `MATCH` share, dominant exit, and primary source app.
-- **Split Route**: Detects root domains routed through both Proxy and Direct exits within the selected window (always evaluating both sides regardless of the traffic scope filter), distinguishing concurrent splits (both sides in the same bucket) from temporal splits, with configurable minimum bytes and minor-side share thresholds.
+Overview offers rolling presets (`1m`, `5m`, `1h`, `24h`, `7d`) and a Custom range with calendar shortcuts. `30d` is available from `⌘K`. Queries use the finest retained tier that still covers the span.
+
+The in-memory ring holds up to 360 frames. `1m` charts per-second rates. `5m` charts 5-second totals. History views show a Collected / Uncollected coverage strip.
+
+Mihomo pushes 1 Hz snapshots of live connections, so connections shorter than one second can be missed. Pico avoids double-counting with baseline calibration and monotonic per-connection deltas.
+
+### `MATCH` vs unknown routing
+
+`MATCH` is the final catch-all rule. An empty `rule_type` is stored as `__UNKNOWN__`, not as `MATCH`, so Routing Audit can separate fallback traffic from missing metadata.
+
+### Local proxy loops and subscription probes
+
+Controller HTTP clients use `.no_proxy()` so requests to the local External Controller do not loop through the system proxy. Clash Verge Rev quota refresh reads the `subscription-userinfo` header only and does not modify Clash files or Mihomo `/configs`.
+
+### App attribution and `System / Unknown`
+
+If Mihomo omits both process name and path, Pico records `System / Unknown`. Common causes:
+
+- `find-process-mode: strict` skips process lookup when an earlier domain or IP rule already matched. Set `find-process-mode: always` for complete attribution.
+- Mihomo internal connections (`type: Inner`) have no client process.
+
+### Privacy Mode and export
+
+`⇧⌘P` masks apps, processes, domains, IPs, nodes, rules, subscriptions, and URLs in the UI and tray. SQLite records stay unchanged. Export preview can write Markdown, CSV, or JSON for the top 20 items per dimension. CSV export neutralizes spreadsheet formula prefixes.
+
+### Routing Audit
+
+- **IP & Unknown**: Fake-IP (`198.18.0.0/15`), private / local, and public IPs, with optional `/24` or `/48` grouping. Also lists unknown app or routing attribution.
+- **MATCH Fallback**: domains and IPs that hit `MATCH`, excluding `__UNKNOWN__`.
+- **Split Route**: root domains that used both Proxy and Direct in the selected window.
