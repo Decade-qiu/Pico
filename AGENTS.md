@@ -18,6 +18,7 @@ src-tauri/src/
 ├── macos/       # Hide-on-close window manager, system tray, pico-icon:// protocol
 ├── mihomo/      # REST client, WS URL builder, API models
 ├── system_monitor/ # Local OS samplers, 5-minute trends, panel scheduling and tray metrics
+├── appearance.rs # Native window theme and vibrancy sync
 ├── config.rs    # Atomic settings.json persistence
 └── state.rs     # Shared AppState, LiveRuntimeStore & ProxySwitchCheck
 
@@ -25,10 +26,10 @@ src/
 ├── components/  # charts (uPlot), common (icons, pickers, CommandPalette, CopyRuleMenu, TrafficFilterPopover, TrafficSearchInput), layout, overview (EntityProfileDrawer, RoutingAuditPanel, ...), proxies, system, tables
 ├── i18n/        # zh / en reactive dictionary
 ├── ipc/         # Typed Tauri invoke & channel wrappers
-├── pages/       # OverviewPage, RoutingAuditPage, ConnectionsPage, ProxiesPage, SystemResourcesPage, SettingsPage (Connection / General / Storage)
-├── stores/      # appStore, filterStore, auditStore, profileStore, connectionsStore, proxiesStore, privacyStore, systemMonitorStore
-├── styles/      # app.css (light & dark macOS semantic design tokens)
-└── utils/       # Byte/rate formatters, monotone spline / binary scale, coverage strip, time-range, Clash rule, and CSV helpers
+├── pages/       # OverviewPage, RoutingAuditPage, ConnectionsPage, ProxiesPage, SystemResourcesPage, SettingsPage (Connection / General / Appearance / Storage)
+├── stores/      # appStore, appearanceStore, filterStore, auditStore, profileStore, connectionsStore, proxiesStore, privacyStore, systemMonitorStore
+├── styles/      # app.css (appearance, theme, accent and chart tokens for light & dark)
+└── utils/       # Byte/rate formatters, appearance prefs, chart theme, monotone spline / binary scale, coverage strip, time-range, Clash rule, and CSV helpers
 
 tests/
 ├── overview.test.mjs  # Node tests for traffic, coverage, time ranges, Clash rules, CSV safety and system monitor helpers
@@ -49,7 +50,7 @@ tests/
 - Every `reqwest::Client` targeting the local Mihomo controller must call `.no_proxy()` so requests never loop through the system proxy port.
 
 ### 3. UI, i18n & Cross-Platform Guardrails
-- **Design tokens & icons**: Use CSS variables from [src/styles/app.css](src/styles/app.css) and linear SVG icons from [src/components/common/Icons.tsx](src/components/common/Icons.tsx). Never mix raw system emojis into UI controls. All live-updating numbers must use `tabular-nums` with stable widths to prevent jitter.
+- **Design tokens & icons**: Use CSS variables from [src/styles/app.css](src/styles/app.css) and linear SVG icons from [src/components/common/Icons.tsx](src/components/common/Icons.tsx). Appearance is driven by `html[data-appearance|data-theme|data-accent|data-chart|data-vibrancy]`. Never mix raw system emojis into UI controls. All live-updating numbers must use `tabular-nums` with stable widths to prevent jitter.
 - **Bilingual parity**: Keep both `zh` and `en` dictionaries in sync in [src/i18n/index.ts](src/i18n/index.ts).
 - **Cross-platform builds**: Gate all macOS-only APIs (`window_vibrancy`, `TitleBarStyle`, `plutil`/`sips`/`osascript`) behind `#[cfg(target_os = "macos")]` so CI stays green on macOS, Windows, and Linux.
 - **IPC & capability sync**: When adding or editing Tauri commands or window/event calls, update `src-tauri/src/ipc/commands.rs`, `src-tauri/src/lib.rs` (`generate_handler!`), `src-tauri/capabilities/default.json`, `src/ipc/types.ts`, and `src/ipc/commands.ts` together.

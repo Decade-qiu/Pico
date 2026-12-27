@@ -31,7 +31,7 @@ flowchart LR
     Conns["Connections\n60s Wave · Virtual Table"]
     Proxies["Proxies & Subscriptions\nGroups · Latency · Quota"]
     System["System Resources"]
-    Settings["3-Tab Settings\nConnection · General · Storage"]
+    Settings["4-Tab Settings\nConnection · General · Appearance · Storage"]
   end
 
   OS --> Monitor
@@ -97,7 +97,8 @@ To deliver both **high-resolution live views (`1m` at 1s, `5m` at 5s buckets)** 
 The Rust worker in `system_monitor/` runs independently of the Mihomo collector. It uses a separate Tauri channel and never writes samples to SQLite or changes the traffic collector’s flush schedule.
 
 - **Background** — Rust samples CPU, memory and network interfaces once a second. `history.rs` retains up to 300 points per series for five minutes. The context menu also needs system volume usage and the selected temperature source, even in icon-only mode. Menu refresh settings control presentation, independently of source sampling periods.
-- **Visible System Resources page** — The first frame carries the complete trend window. Later frames carry new points and current readings. Leaving the page or hiding the window stops panel pushes, swap, device I/O, battery details and unselected temperature sources. Process enumeration requires an explicit start and also stops on focus loss.
+- **Visible System Resources page** — The first frame carries the complete trend window. Later frames carry new points and current readings. Leaving the page or hiding the window stops panel pushes, swap, device I/O, battery details and unselected temperature sources, unless the process list is still in its one-minute grace period. Process enumeration requires an explicit start. Switching pages, losing focus, minimizing or hiding starts a one-minute timer; returning within that window keeps the list open and sampling. After one minute away, sampling stops and the list collapses. Pause still stops immediately.
+- **Appearance** — Mode, theme, accent, chart palette and sidebar vibrancy persist in `settings.json`. The frontend applies CSS tokens from those prefs, and the native window theme and vibrancy stay in sync.
 - **Concurrency** — Each source has at most one blocking task in flight. Changing its request invalidates late completions and resets its sampling baseline. On macOS, interface discovery has a separate lock from the thermal and memory pressure callbacks.
 
 See [sampling intervals, hardware support and verification](SYSTEM_MONITOR_SUPPORT.md) for platform details.
