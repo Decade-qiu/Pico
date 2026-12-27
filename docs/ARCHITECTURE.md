@@ -12,7 +12,10 @@ Pico combines a **resident Rust collection engine**, a **tiered local SQLite (WA
 flowchart LR
   Mihomo["Mihomo / Clash Core\nWS /connections · REST API"]
 
+  OS["Local OS counters and sensors"]
   subgraph RustCore["Rust Engine (src-tauri)"]
+    Monitor["System monitor\n5-minute in-memory trends"]
+    Tray["Tray summary and metric columns"]
     Engine["Collector Engine\nDelta calibration · App/Process resolution"]
     Ring1s["SecondRingBuffer\nIn-memory 360s per-second ring"]
     LiveStore["LiveRuntimeStore\nActive conns + closed ring"]
@@ -27,9 +30,15 @@ flowchart LR
     Audit["Routing Audit\nIP/Unknown · MATCH · Split Route"]
     Conns["Connections\n60s Wave · Virtual Table"]
     Proxies["Proxies & Subscriptions\nGroups · Latency · Quota"]
+    System["System Resources"]
     Settings["3-Tab Settings\nConnection · General · Storage"]
   end
 
+  OS --> Monitor
+  Monitor -->|"Visible panel only"| System
+  Monitor --> Tray
+  LiveStore -->|"Optional Mihomo rates"| Tray
+  Settings -->|"Monitor preferences"| Monitor
   Mihomo -->|"1s WS frames"| Engine
   Mihomo <-->|"On-demand REST (.no_proxy)"| ProxyCtrl
   Engine --> Ring1s
@@ -77,11 +86,21 @@ To deliver both **high-resolution live views (`1m` at 1s, `5m` at 5s buckets)** 
 
 ### 2.4 Hide-on-Close & Zero-Render Background Mode (`macos/window.rs` + `macos/tray.rs` + `App.tsx`)
 - **Instant flicker-free reopen**: Closing the main window (`⌘W`) intercepts `WindowEvent::CloseRequested`, hides the window instead of destroying the WebView, and emits `pico://window-visible(false)`. Reopening from the menu bar or Dock is instant (`< 16ms`) with no blank flash.
-- **Complete background suspension**: When hidden, the frontend immediately unsubscribes both `subscribeRealtimeWave` and `subscribeConnectionsView` Tauri channels and halts overview refresh intervals. Once subscriber maps are empty, the Rust engine stops all IPC pushes, skips building `active_conns` snapshots until requested (`conn_snapshot_notify`), and relaxes SQLite WAL flushes from `1–5s` to `30s` batching (flushing immediately on window reveal, pause, foreground SQLite queries, or shutdown), dropping WebKit background CPU to ~`0%`.
+- **Traffic UI suspension**: When hidden, the frontend immediately unsubscribes both `subscribeRealtimeWave` and `subscribeConnectionsView` Tauri channels and halts overview refresh intervals. Once subscriber maps are empty, the Rust engine stops all IPC pushes, skips building `active_conns` snapshots until requested (`conn_snapshot_notify`), and relaxes SQLite WAL flushes from `1–5s` to `30s` batching (flushing immediately on window reveal, pause, foreground SQLite queries, or shutdown).
 - **Non-disruptive settings updates**: Collector WebSocket sessions reconnect only when `controller_url` or `secret` actually changes (`connection_settings_changed`); updating UI preferences (`privacy_mode`, `favorite_nodes`, `language`, refresh cadence, etc.) never tears down the live stream.
-- **Diff-cached menu bar presentation & Privacy Mode**: Native macOS `NSMenuItem` labels are diff-cached (`TrayRenderCache`) and refreshed every `3s` (masking top live app names when `privacy_mode` is enabled), while optional live status bar speed uses a dedicated `1Hz` title-only fast path (`refresh_tray_title_only`) that switches between `↓` download, `↑` upload-only, and idle `0 KB/s` formatting without unnecessary AppKit redraws.
+- **Tray updates** — `macos/tray.rs` refreshes traffic menu items about every three seconds and masks top apps in Privacy Mode. `system_monitor/presentation.rs` owns the system summary and metric columns. It reuses the latest Mihomo tick when selected, respects the configured display interval and skips unchanged renders.
 - **Cold-start & silent launch**: Initial window creation starts hidden and reveals on the first SolidJS paint (`requestAnimationFrame`, with a 450ms Rust fallback). `--silent` login autostart skips window creation until the user opens Pico manually.
 - **Graceful shutdown**: Quitting from the tray signals `shutdown_tx` and waits up to 2s for the collector to flush all in-memory buckets before exiting.
+
+#### Local system monitor
+
+The Rust worker in `system_monitor/` runs independently of the Mihomo collector. It uses a separate Tauri channel and never writes samples to SQLite or changes the traffic collector’s flush schedule.
+
+- **Background** — Rust samples CPU, memory and network interfaces once a second. `history.rs` retains up to 300 points per series for five minutes. The context menu also needs system volume usage and the selected temperature source, even in icon-only mode. Menu refresh settings control presentation, independently of source sampling periods.
+- **Visible System Resources page** — The first frame carries the complete trend window. Later frames carry new points and current readings. Leaving the page or hiding the window stops panel pushes, swap, device I/O, battery details and unselected temperature sources. Process enumeration requires an explicit start and also stops on focus loss.
+- **Concurrency** — Each source has at most one blocking task in flight. Changing its request invalidates late completions and resets its sampling baseline. On macOS, interface discovery has a separate lock from the thermal and memory pressure callbacks.
+
+See [sampling intervals, hardware support and verification](SYSTEM_MONITOR_SUPPORT.md) for platform details.
 
 ### 2.5 On-Demand Proxy Control & Dual-Track Subscriptions (`mihomo/client.rs` + `discovery/profiles.rs`)
 - **Zero background polling**: Policy groups, node latencies, and subscription metadata are fetched strictly on demand (page mount, Hide-on-Close window reopen while on the Proxies view, or manual refresh) with request sequencing to discard stale in-flight responses.
