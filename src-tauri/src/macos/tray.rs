@@ -89,6 +89,7 @@ pub fn setup_native_tray(app: &AppHandle, state: Arc<AppState>) -> Result<(), St
     };
     let restart_init = if is_en { "Restart Pico" } else { "重启 Pico" };
     let quit_init = if is_en { "Quit Pico" } else { "退出 Pico" };
+    let about_init = if is_en { "About Pico" } else { "关于 Pico" };
 
     let status_item = MenuItem::with_id(app, "status", status_init, true, None::<&str>)
         .map_err(|e| e.to_string())?;
@@ -111,6 +112,9 @@ pub fn setup_native_tray(app: &AppHandle, state: Arc<AppState>) -> Result<(), St
         .map_err(|e| e.to_string())?;
     let quit_item = MenuItem::with_id(app, "quit_pico", quit_init, true, Some("CmdOrCtrl+Q"))
         .map_err(|e| e.to_string())?;
+    let sep3 = PredefinedMenuItem::separator(app).map_err(|e| e.to_string())?;
+    let about_item = MenuItem::with_id(app, "about_pico", about_init, true, None::<&str>)
+        .map_err(|e| e.to_string())?;
 
     let menu = Menu::with_items(
         app,
@@ -128,6 +132,8 @@ pub fn setup_native_tray(app: &AppHandle, state: Arc<AppState>) -> Result<(), St
             &sep2,
             &restart_item,
             &quit_item,
+            &sep3,
+            &about_item,
         ],
     )
     .map_err(|e| e.to_string())?;
@@ -144,6 +150,7 @@ pub fn setup_native_tray(app: &AppHandle, state: Arc<AppState>) -> Result<(), St
         pause_item,
         restart_item,
         quit_item,
+        about_item,
         render_cache: Mutex::new(TrayRenderCache {
             status: status_init.to_string(),
             proxy: proxy_init.to_string(),
@@ -154,6 +161,7 @@ pub fn setup_native_tray(app: &AppHandle, state: Arc<AppState>) -> Result<(), St
             pause: pause_init.to_string(),
             restart: restart_init.to_string(),
             quit: quit_init.to_string(),
+            about: about_init.to_string(),
             system: system_init.into(),
         }),
     });
@@ -221,6 +229,10 @@ pub fn setup_native_tray(app: &AppHandle, state: Arc<AppState>) -> Result<(), St
             }
             "quit_pico" => {
                 trigger_graceful_exit_or_restart(app_handle, &state_for_menu, false);
+            }
+            "about_pico" => {
+                let is_en = state_for_menu.settings.read().language == "en";
+                crate::macos::about::show_about_panel(app_handle, is_en);
             }
             _ => {}
         })
@@ -370,6 +382,7 @@ pub fn refresh_tray_presentation(_app: &AppHandle, state: &Arc<AppState>) {
     };
     let restart_text = if is_en { "Restart Pico" } else { "重启 Pico" };
     let quit_text = if is_en { "Quit Pico" } else { "退出 Pico" };
+    let about_text = if is_en { "About Pico" } else { "关于 Pico" };
     if state.settings.read().monitor.mihomo() {
         state.monitor.changed.notify_one();
     }
@@ -424,6 +437,11 @@ pub fn refresh_tray_presentation(_app: &AppHandle, state: &Arc<AppState>) {
                 cache.quit.clear();
                 cache.quit.push_str(quit_text);
                 pending_updates.push((&handles.quit_item, quit_text.to_string()));
+            }
+            if cache.about != about_text {
+                cache.about.clear();
+                cache.about.push_str(about_text);
+                pending_updates.push((&handles.about_item, about_text.to_string()));
             }
 
             if cache.system != system_text {

@@ -1,15 +1,21 @@
 fn main() {
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
         let mut build = cc::Build::new();
-        for (file, feature) in [
-            ("native", None),
-            ("sensors", Some("CARGO_FEATURE_HARDWARE_SENSORS")),
-            ("status", Some("CARGO_FEATURE_NATIVE_METRICS")),
+        for (path, feature) in [
+            ("src/system_monitor/native.m", None),
+            (
+                "src/system_monitor/sensors.m",
+                Some("CARGO_FEATURE_HARDWARE_SENSORS"),
+            ),
+            (
+                "src/system_monitor/status.m",
+                Some("CARGO_FEATURE_NATIVE_METRICS"),
+            ),
+            ("src/macos/about.m", None),
         ] {
             if feature.is_some_and(|name| std::env::var_os(name).is_none()) {
                 continue;
             }
-            let path = format!("src/system_monitor/{file}.m");
             println!("cargo:rerun-if-changed={path}");
             build.file(path);
         }

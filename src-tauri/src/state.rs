@@ -77,6 +77,7 @@ pub struct TrayRenderCache {
     pub pause: String,
     pub restart: String,
     pub quit: String,
+    pub about: String,
     pub system: String,
 }
 
@@ -92,6 +93,7 @@ pub struct TrayHandles {
     pub pause_item: tauri::menu::MenuItem<tauri::Wry>,
     pub restart_item: tauri::menu::MenuItem<tauri::Wry>,
     pub quit_item: tauri::menu::MenuItem<tauri::Wry>,
+    pub about_item: tauri::menu::MenuItem<tauri::Wry>,
     pub render_cache: Mutex<TrayRenderCache>,
 }
 
