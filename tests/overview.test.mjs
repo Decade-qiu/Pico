@@ -18,6 +18,8 @@ import {
   detectChainDivergences,
 } from "../src/utils/clashRule.ts";
 import {
+  applyAppearanceToDom,
+  isMacPlatform,
   normalizeAppearancePrefs,
   resolveAppearance,
   resolveAppearanceState,
@@ -351,15 +353,83 @@ test("appearance prefs fall back to system native defaults and resolve constrain
   assert.equal(themeSupportsAppearance("oled", "light"), false);
   assert.equal(resolveEffectiveTheme("oled", "light"), "native");
   assert.equal(resolveEffectiveTheme("paper", "dark"), "native");
-  assert.equal(resolveVibrancyOn("auto", "oled", "dark"), false);
-  assert.equal(resolveVibrancyOn("on", "oled", "dark"), true);
+  assert.equal(isMacPlatform({ platform: "MacIntel", userAgent: "" }), true);
+  assert.equal(isMacPlatform({ platform: "Win32", userAgent: "Mozilla/5.0 (Windows NT 10.0)" }), false);
+  assert.equal(isMacPlatform({ platform: "Linux x86_64", userAgent: "Mozilla/5.0 (X11; Linux)" }), false);
+  assert.equal(resolveVibrancyOn("auto", "oled", "dark", true), false);
+  assert.equal(resolveVibrancyOn("on", "oled", "dark", true), true);
+  assert.equal(resolveVibrancyOn("auto", "native", "dark", true), true);
+  assert.equal(resolveVibrancyOn("auto", "native", "dark", false), false);
+  assert.equal(resolveVibrancyOn("on", "native", "light", false), false);
   assert.equal(resolveAppearanceState({
     mode: "system",
     themeId: "oled",
     accentId: "blue",
     chartPaletteId: "classic",
     vibrancy: "auto",
-  }, false).appearance, "light");
+  }, false, true).appearance, "light");
+  assert.equal(resolveAppearanceState({
+    mode: "dark",
+    themeId: "native",
+    accentId: "blue",
+    chartPaletteId: "classic",
+    vibrancy: "auto",
+  }, true, false).vibrancyOn, false);
   assert.equal(normalizeAppearancePrefs({ accentId: "sky" }).accentId, "sky");
   assert.equal(normalizeAppearancePrefs({ chartPaletteId: "tealRose" }).chartPaletteId, "tealRose");
+});
+
+test("applyAppearanceToDom batches non-destructive button restyles and skips identical updates", () => {
+  let layoutReads = 0;
+  const makeButton = (initialTransform = "") => {
+    const writes = [];
+    return {
+      isConnected: true,
+      writes,
+      style: {
+        _transform: initialTransform,
+        display: "inline-flex",
+        get transform() {
+          return this._transform;
+        },
+        set transform(v) {
+          writes.push(v);
+          this._transform = v;
+        },
+      },
+    };
+  };
+  const buttons = [makeButton(), makeButton("translateZ(0)")];
+  const root = {
+    dataset: {},
+    style: { colorScheme: "" },
+    get offsetHeight() {
+      layoutReads += 1;
+      return 600;
+    },
+    querySelectorAll() {
+      return buttons;
+    },
+  };
+  const state = resolveAppearanceState(
+    { mode: "dark", themeId: "graphite", accentId: "purple", chartPaletteId: "tealRose", vibrancy: "off" },
+    true,
+    true
+  );
+  applyAppearanceToDom(state, root);
+  assert.equal(root.dataset.appearance, "dark");
+  assert.equal(root.dataset.theme, "graphite");
+  assert.equal(root.dataset.accent, "purple");
+  assert.equal(root.dataset.chart, "tealRose");
+  assert.equal(root.dataset.vibrancy, "off");
+  assert.equal(layoutReads, 1);
+  assert.deepEqual(buttons[0].writes, ["translateZ(0)", ""]);
+  assert.deepEqual(buttons[1].writes, ["scale(1)", "translateZ(0)"]);
+  assert.equal(buttons[0].style.display, "inline-flex");
+  assert.equal(buttons[1].style.display, "inline-flex");
+
+  // Re-applying identical state is a no-op with zero layout flushes.
+  applyAppearanceToDom(state, root);
+  assert.equal(layoutReads, 1);
+  assert.deepEqual(buttons[0].writes, ["translateZ(0)", ""]);
 });

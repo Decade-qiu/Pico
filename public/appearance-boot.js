@@ -10,8 +10,10 @@
     var themeId = prefs.themeId || "native";
     if (themeId === "oled" && appearance !== "dark") themeId = "native";
     if (themeId === "paper" && appearance !== "light") themeId = "native";
+    var isMac =
+      typeof navigator !== "undefined" && /mac/i.test(navigator.platform || navigator.userAgent);
     var vibrancy = prefs.vibrancy || "auto";
-    var vibrancyOn = vibrancy === "on" || (vibrancy !== "off" && themeId !== "oled");
+    var vibrancyOn = isMac && (vibrancy === "on" || (vibrancy !== "off" && themeId !== "oled"));
     var root = document.documentElement;
     root.dataset.appearance = appearance;
     root.dataset.theme = themeId;

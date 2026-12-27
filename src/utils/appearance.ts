@@ -199,11 +199,22 @@ export function resolveEffectiveTheme(
   return themeSupportsAppearance(themeId, appearance) ? themeId : "native";
 }
 
+export function isMacPlatform(
+  nav: Pick<Navigator, "platform" | "userAgent"> | null | undefined = typeof navigator !==
+  "undefined"
+    ? navigator
+    : null
+): boolean {
+  return Boolean(nav && /mac/i.test(nav.platform || nav.userAgent));
+}
+
 export function resolveVibrancyOn(
   vibrancy: VibrancyMode,
   themeId: ThemeId,
-  appearance: ResolvedAppearance
+  appearance: ResolvedAppearance,
+  vibrancySupported = isMacPlatform()
 ): boolean {
+  if (!vibrancySupported) return false;
   if (vibrancy === "on") return true;
   if (vibrancy === "off") return false;
   return resolveEffectiveTheme(themeId, appearance) !== "oled";
@@ -211,13 +222,14 @@ export function resolveVibrancyOn(
 
 export function resolveAppearanceState(
   prefs: AppearancePrefs,
-  systemDark: boolean
+  systemDark: boolean,
+  vibrancySupported = isMacPlatform()
 ): ResolvedAppearanceState {
   const appearance = resolveAppearance(prefs.mode, systemDark);
   return {
     ...prefs,
     appearance,
-    vibrancyOn: resolveVibrancyOn(prefs.vibrancy, prefs.themeId, appearance),
+    vibrancyOn: resolveVibrancyOn(prefs.vibrancy, prefs.themeId, appearance, vibrancySupported),
   };
 }
 
@@ -227,49 +239,80 @@ export function applyAppearanceToDom(
 ): void {
   if (!root) return;
   const themeId = resolveEffectiveTheme(state.themeId, state.appearance);
+  const nextVibrancy = state.vibrancyOn ? "on" : "off";
+  const changed =
+    root.dataset.appearance !== state.appearance ||
+    root.dataset.theme !== themeId ||
+    root.dataset.accent !== state.accentId ||
+    root.dataset.chart !== state.chartPaletteId ||
+    root.dataset.vibrancy !== nextVibrancy ||
+    root.style.colorScheme !== state.appearance;
+  if (!changed) return;
   root.dataset.appearance = state.appearance;
   root.dataset.theme = themeId;
   root.dataset.accent = state.accentId;
   root.dataset.chart = state.chartPaletteId;
-  root.dataset.vibrancy = state.vibrancyOn ? "on" : "off";
+  root.dataset.vibrancy = nextVibrancy;
   root.style.colorScheme = state.appearance;
   scheduleButtonRestyle(root);
 }
 
 let restyleObserver: MutationObserver | null = null;
-let restyleQueued = false;
+let restyleFrame: number | null = null;
+let restyleAllPending = false;
+const pendingRestyleButtons = new Set<HTMLElement>();
 
-function restyleButton(btn: HTMLElement) {
-  const previous = btn.style.display;
-  btn.style.display = "none";
-  void btn.offsetHeight;
-  btn.style.display = previous;
+function restyleButtonList(root: HTMLElement, buttons: Iterable<HTMLElement>) {
+  // WKWebView can keep stale button paints after data-appearance / data-active changes.
+  // Batch transform toggles around a single layout flush so we invalidate button layers
+  // without layout thrashing, focus loss, or breaking CSS transitions.
+  const entries: Array<[HTMLElement, string]> = [];
+  for (const btn of buttons) {
+    if (!btn.isConnected) continue;
+    const previous = btn.style.transform;
+    entries.push([btn, previous]);
+    btn.style.transform = previous === "translateZ(0)" ? "scale(1)" : "translateZ(0)";
+  }
+  if (entries.length === 0) return;
+  void root.offsetHeight;
+  for (const [btn, previous] of entries) {
+    btn.style.transform = previous;
+  }
 }
 
-function restyleButtons(root: HTMLElement) {
-  // WKWebView can keep stale button paints after data-appearance / data-active changes.
-  const tick = String((Number(root.dataset.paintTick || "0") + 1) % 1000);
-  root.dataset.paintTick = tick;
-  root.querySelectorAll("button").forEach((node) => {
-    const btn = node as HTMLElement;
-    btn.dataset.paintTick = tick;
-    restyleButton(btn);
-  });
+function flushButtonRestyle(root: HTMLElement) {
+  restyleFrame = null;
+  const all = restyleAllPending;
+  restyleAllPending = false;
+  if (all) {
+    pendingRestyleButtons.clear();
+    restyleButtonList(root, root.querySelectorAll<HTMLElement>("button"));
+    return;
+  }
+  if (pendingRestyleButtons.size === 0) return;
+  const targets = Array.from(pendingRestyleButtons);
+  pendingRestyleButtons.clear();
+  restyleButtonList(root, targets);
 }
 
 function scheduleButtonRestyle(
-  root: HTMLElement | null = typeof document !== "undefined" ? document.documentElement : null
+  root: HTMLElement | null = typeof document !== "undefined" ? document.documentElement : null,
+  targets?: Iterable<HTMLElement>
 ) {
-  if (!root || restyleQueued) return;
-  restyleQueued = true;
-  const run = () => {
-    restyleQueued = false;
-    restyleButtons(root);
-  };
-  if (typeof queueMicrotask === "function") queueMicrotask(run);
-  else run();
+  if (!root) return;
+  if (targets) {
+    if (!restyleAllPending) {
+      for (const btn of targets) pendingRestyleButtons.add(btn);
+    }
+  } else {
+    restyleAllPending = true;
+    pendingRestyleButtons.clear();
+  }
+  if (restyleFrame !== null) return;
   if (typeof requestAnimationFrame === "function") {
-    requestAnimationFrame(() => restyleButtons(root));
+    restyleFrame = requestAnimationFrame(() => flushButtonRestyle(root));
+  } else {
+    flushButtonRestyle(root);
   }
 }
 
@@ -278,14 +321,22 @@ export function startButtonRestyleObserver(
 ) {
   if (!root || typeof MutationObserver === "undefined" || restyleObserver) return;
   restyleObserver = new MutationObserver((records) => {
+    let restyleAll = false;
+    const dirtyButtons = new Set<HTMLElement>();
     for (const record of records) {
       if (record.type !== "attributes") continue;
       const target = record.target;
       if (!(target instanceof HTMLElement)) continue;
-      if (target === root || target.tagName === "BUTTON") {
-        scheduleButtonRestyle(root);
-        return;
+      if (target === root && record.attributeName !== "data-active") {
+        restyleAll = true;
+      } else if (record.attributeName === "data-active" && target.tagName === "BUTTON") {
+        dirtyButtons.add(target);
       }
+    }
+    if (restyleAll) {
+      scheduleButtonRestyle(root);
+    } else if (dirtyButtons.size > 0) {
+      scheduleButtonRestyle(root, dirtyButtons);
     }
   });
   restyleObserver.observe(root, {

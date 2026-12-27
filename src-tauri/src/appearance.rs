@@ -1,5 +1,8 @@
 use crate::config::AppSettings;
+use parking_lot::Mutex;
 use tauri::{AppHandle, Manager, Theme, WebviewWindow};
+
+static LAST_APPLIED: Mutex<Option<(Option<Theme>, bool)>> = Mutex::new(None);
 
 pub fn normalize_settings(settings: &mut AppSettings) {
     settings.appearance_mode = match settings.appearance_mode.as_str() {
@@ -53,6 +56,9 @@ pub fn effective_theme_id(settings: &AppSettings, appearance_dark: bool) -> &str
 }
 
 pub fn vibrancy_enabled(settings: &AppSettings, appearance_dark: bool) -> bool {
+    if !cfg!(target_os = "macos") {
+        return false;
+    }
     match settings.vibrancy.as_str() {
         "on" => true,
         "off" => false,
@@ -68,6 +74,7 @@ pub fn boot_script(settings: &AppSettings) -> String {
         "chartPaletteId": settings.chart_palette_id,
         "vibrancy": settings.vibrancy,
     });
+    let vibrancy_supported = cfg!(target_os = "macos");
     format!(
         r#"(function(){{
   try {{
@@ -79,8 +86,9 @@ pub fn boot_script(settings: &AppSettings) -> String {
     var themeId = prefs.themeId || "native";
     if (themeId === "oled" && appearance !== "dark") themeId = "native";
     if (themeId === "paper" && appearance !== "light") themeId = "native";
+    var vibrancySupported = {vibrancy_supported};
     var vibrancy = prefs.vibrancy || "auto";
-    var vibrancyOn = vibrancy === "on" || (vibrancy !== "off" && themeId !== "oled");
+    var vibrancyOn = vibrancySupported && (vibrancy === "on" || (vibrancy !== "off" && themeId !== "oled"));
     var root = document.documentElement;
     root.dataset.appearance = appearance;
     root.dataset.theme = themeId;
@@ -93,25 +101,47 @@ pub fn boot_script(settings: &AppSettings) -> String {
     )
 }
 
-pub fn apply_to_window(window: &WebviewWindow, settings: &AppSettings) {
-    let _ = window.set_theme(window_theme(settings));
+fn apply_to_window_inner(window: &WebviewWindow, settings: &AppSettings, force: bool) {
+    let next_theme = window_theme(settings);
+    let mut last = LAST_APPLIED.lock();
+    let prev = *last;
+    let theme_changed = force || prev.is_none_or(|(t, _)| t != next_theme);
+    if theme_changed {
+        let _ = window.set_theme(next_theme);
+    }
+
     #[cfg(target_os = "macos")]
-    apply_macos_chrome(window, settings);
+    let next_vibrancy = {
+        let system_dark = matches!(window.theme(), Ok(Theme::Dark));
+        let appearance_dark = appearance_is_dark(settings, system_dark);
+        let enabled = vibrancy_enabled(settings, appearance_dark);
+        if force || (theme_changed && enabled) || prev.is_none_or(|(_, v)| v != enabled) {
+            apply_macos_vibrancy(window, enabled);
+        }
+        enabled
+    };
+
+    #[cfg(not(target_os = "macos"))]
+    let next_vibrancy = false;
+
+    *last = Some((next_theme, next_vibrancy));
+}
+
+pub fn apply_to_window(window: &WebviewWindow, settings: &AppSettings) {
+    apply_to_window_inner(window, settings, true);
 }
 
 pub fn apply_to_app(app: &AppHandle, settings: &AppSettings) {
     if let Some(window) = app.get_webview_window("main") {
-        apply_to_window(&window, settings);
+        apply_to_window_inner(&window, settings, false);
     }
 }
 
 #[cfg(target_os = "macos")]
-fn apply_macos_chrome(window: &WebviewWindow, settings: &AppSettings) {
+fn apply_macos_vibrancy(window: &WebviewWindow, enabled: bool) {
     use window_vibrancy::{apply_vibrancy, clear_vibrancy, NSVisualEffectMaterial};
-    let system_dark = matches!(window.theme(), Ok(Theme::Dark));
-    let appearance_dark = appearance_is_dark(settings, system_dark);
     let _ = clear_vibrancy(window);
-    if vibrancy_enabled(settings, appearance_dark) {
+    if enabled {
         let _ = apply_vibrancy(window, NSVisualEffectMaterial::Sidebar, None, None);
     }
 }
@@ -155,11 +185,21 @@ mod tests {
         };
         assert!(!vibrancy_enabled(&settings, true));
         settings.vibrancy = "on".into();
-        assert!(vibrancy_enabled(&settings, true));
+        assert_eq!(vibrancy_enabled(&settings, true), cfg!(target_os = "macos"));
         settings.vibrancy = "auto".into();
         settings.appearance_mode = "light".into();
         assert!(!appearance_is_dark(&settings, true));
         assert_eq!(effective_theme_id(&settings, false), "native");
-        assert!(vibrancy_enabled(&settings, false));
+        assert_eq!(
+            vibrancy_enabled(&settings, false),
+            cfg!(target_os = "macos")
+        );
+    }
+
+    #[test]
+    fn boot_script_matches_platform_vibrancy_support() {
+        let script = boot_script(&AppSettings::default());
+        let expected = format!("var vibrancySupported = {};", cfg!(target_os = "macos"));
+        assert!(script.contains(&expected));
     }
 }

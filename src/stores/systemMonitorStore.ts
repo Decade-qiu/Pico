@@ -66,13 +66,13 @@ export const systemMonitor = createRoot((dispose) => {
     });
   }
 
-  function expireGrace() {
+  function expireGrace(force = false) {
     if (!processesWanted()) {
       clearGrace();
       return;
     }
     const focused = typeof document === "undefined" || document.hasFocus();
-    if (visible() && focused) {
+    if (!force && visible() && focused) {
       clearGrace();
       return;
     }
@@ -85,17 +85,26 @@ export const systemMonitor = createRoot((dispose) => {
     if (!processesWanted() || grace.pending()) return;
     graceDeadline = Date.now() + PROCESS_GRACE_MS;
     setGraceActive(true);
-    grace.start(PROCESS_GRACE_MS, expireGrace);
+    grace.start(PROCESS_GRACE_MS, () => expireGrace(false));
   }
 
   function resumeIfWanted() {
     if (!processesWanted() || !visible()) return;
     if (graceDeadline && Date.now() >= graceDeadline) {
-      expireGrace();
+      expireGrace(true);
       return;
     }
     clearGrace();
     if (!processesActive()) setProcesses(true);
+  }
+
+  function handleClosed(id?: number, force = false) {
+    if (!force && (id === undefined || subscription() !== id)) return;
+    batch(() => {
+      clearGrace();
+      clearProcesses();
+      if (visible()) setRetry((v) => v + 1);
+    });
   }
 
   function setProcesses(active: boolean) {
@@ -189,10 +198,24 @@ export const systemMonitor = createRoot((dispose) => {
     setFailure("");
     const connect = async (tries = 0) => {
       try {
-        const result = await subscribeSystemMonitor((next) => {
-          if (!disposed && privacy === privacyMode() && subscribed()) receive(next);
-        });
+        let closed = false;
+        const result = await subscribeSystemMonitor(
+          (next) => {
+            if (!disposed && !closed && privacy === privacyMode() && subscribed()) receive(next);
+          },
+          () => {
+            closed = true;
+            if (!disposed && privacy === privacyMode()) {
+              handleClosed(channel?.subId);
+            }
+          }
+        );
         if (disposed) return result.close();
+        if (closed) {
+          result.close();
+          handleClosed(undefined, true);
+          return;
+        }
         channel = result;
         setSubscription(result.subId);
         setPlatform(result.platform);

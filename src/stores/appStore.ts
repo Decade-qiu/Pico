@@ -103,27 +103,40 @@ export async function loadInitialSettings() {
 }
 
 let settingsPatchQueue: Promise<unknown> = Promise.resolve();
+let settingsPatchDepth = 0;
 
 export function updateAppSettingsPatch(
   patchOrUpdater:
     | Partial<AppSettings>
     | ((prev: AppSettings) => Partial<AppSettings>)
 ): Promise<AppSettings> {
+  settingsPatchDepth += 1;
   const run = async (): Promise<AppSettings> => {
-    const current = appSettings();
-    const patch =
-      typeof patchOrUpdater === "function"
-        ? patchOrUpdater(current)
-        : patchOrUpdater;
-    const merged: AppSettings = { ...current, ...patch };
-    if (patch.language) {
-      setLocale(patch.language as Locale);
+    try {
+      const current = appSettings();
+      const patch =
+        typeof patchOrUpdater === "function"
+          ? patchOrUpdater(current)
+          : patchOrUpdater;
+      const merged: AppSettings = { ...current, ...patch };
+      if (patch.language) {
+        setLocale(patch.language as Locale);
+      }
+      const saved = await saveSettings(merged);
+      setAppSettings(saved);
+      setLocale(saved.language === "en" ? "en" : "zh");
+      if (settingsPatchDepth === 1) {
+        syncAppearanceFromSettings(saved);
+      }
+      return saved;
+    } catch (err) {
+      if (settingsPatchDepth === 1) {
+        syncAppearanceFromSettings(appSettings());
+      }
+      throw err;
+    } finally {
+      settingsPatchDepth -= 1;
     }
-    const saved = await saveSettings(merged);
-    setAppSettings(saved);
-    setLocale(saved.language === "en" ? "en" : "zh");
-    syncAppearanceFromSettings(saved);
-    return saved;
   };
   const next = settingsPatchQueue.then(run, run);
   settingsPatchQueue = next.catch(() => {});
