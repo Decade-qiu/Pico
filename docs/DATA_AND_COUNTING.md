@@ -14,7 +14,7 @@ Default storage locations:
 Override at runtime with `PICO_DATA_DIR`. Contents:
 - `data/local.db` (`-wal` / `-shm`): SQLite traffic statistics database
 - `icons/`: Extracted application icon cache (`v2_*.png`)
-- `settings.json`: Controller endpoint, secret, language, refresh cadence, retention policy, privacy mode, menu bar preferences (`monitor`), and proxy latency/favorite/recent-switch preferences (written atomically via temp-file rename)
+- `settings.json`: Controller endpoint, secret, language, refresh cadence, retention policy, privacy mode, appearance preferences (`appearanceMode`, `themeId`, `accentId`, `chartPaletteId`, `vibrancy`), menu bar preferences (`monitor`), and proxy latency/favorite/recent-switch preferences (written atomically via temp-file rename)
 
 ---
 
