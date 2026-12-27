@@ -23,12 +23,21 @@ export function RealtimeWave(props: RealtimeWaveProps) {
   let containerRef: HTMLDivElement | undefined;
   let plot: uPlot | undefined;
   let latestRaw = props.history;
+  let downBuf = new Float64Array(0);
+  let upBuf = new Float64Array(0);
 
-  const mapData = (raw: [number[], number[], number[]]): uPlot.AlignedData => [
-    raw[0],
-    raw[1].map(toSymlog),
-    raw[2].map(toSymlog),
-  ];
+  const mapData = (raw: [number[], number[], number[]]): uPlot.AlignedData => {
+    const len = raw[0].length;
+    if (downBuf.length !== len) {
+      downBuf = new Float64Array(len);
+      upBuf = new Float64Array(len);
+    }
+    for (let i = 0; i < len; i++) {
+      downBuf[i] = toSymlog(raw[1][i]);
+      upBuf[i] = toSymlog(raw[2][i]);
+    }
+    return [raw[0], downBuf, upBuf];
+  };
 
   onMount(() => {
     const ro = new ResizeObserver((entries) => {

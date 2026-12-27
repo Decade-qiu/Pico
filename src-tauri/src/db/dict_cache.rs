@@ -1,4 +1,5 @@
-use rusqlite::{params, Connection};
+use hashlink::LruCache;
+use rusqlite::{params, Connection, OptionalExtension};
 use rustc_hash::FxHashMap;
 
 #[derive(Debug, Clone)]
@@ -53,24 +54,53 @@ impl Drop for LazyDictTx<'_> {
     }
 }
 
+// Retain only hot dictionary entries. An eviction never deletes persisted
+// dimensions: saved views, old rollups and in-flight samples may still refer to them.
+const DOMAIN_CAP: usize = 8192;
+const PROCESS_CAP: usize = 64;
+
+fn resolve_id(
+    tx: &mut LazyDictTx<'_>,
+    select: &str,
+    lookup: impl rusqlite::Params,
+    insert: &str,
+    values: impl rusqlite::Params,
+) -> Result<(u32, bool), String> {
+    let id = tx
+        .conn
+        .prepare_cached(select)
+        .and_then(|mut stmt| stmt.query_row(lookup, |r| r.get(0)).optional())
+        .map_err(|e| e.to_string())?;
+    if let Some(id) = id {
+        return Ok((id, false));
+    }
+    // All dictionary mutations are serialized on the collector connection.
+    let id = tx
+        .conn_for_write()?
+        .prepare_cached(insert)
+        .and_then(|mut stmt| stmt.query_row(values, |r| r.get(0)))
+        .map_err(|e| e.to_string())?;
+    Ok((id, true))
+}
+
 pub struct DictCache {
     apps_by_key: FxHashMap<String, AppMeta>,
-    processes_by_app_name: FxHashMap<u32, FxHashMap<String, u32>>,
-    domains_by_name: FxHashMap<String, u32>,
-    proxies_by_chain: FxHashMap<String, u32>,
-    rules_by_full: FxHashMap<String, u32>,
-    clients_by_ip: FxHashMap<String, u32>,
+    processes_by_app_name: LruCache<u32, LruCache<String, u32>>,
+    domains_by_name: LruCache<String, u32>,
+    proxies_by_chain: LruCache<String, u32>,
+    rules_by_full: LruCache<String, u32>,
+    clients_by_ip: LruCache<String, u32>,
 }
 
 impl DictCache {
     pub fn load(conn: &Connection) -> Result<Self, String> {
         let mut cache = Self {
             apps_by_key: FxHashMap::default(),
-            processes_by_app_name: FxHashMap::default(),
-            domains_by_name: FxHashMap::default(),
-            proxies_by_chain: FxHashMap::default(),
-            rules_by_full: FxHashMap::default(),
-            clients_by_ip: FxHashMap::default(),
+            processes_by_app_name: LruCache::new(512),
+            domains_by_name: LruCache::new(DOMAIN_CAP),
+            proxies_by_chain: LruCache::new(2048),
+            rules_by_full: LruCache::new(2048),
+            clients_by_ip: LruCache::new(512),
         };
 
         {
@@ -99,92 +129,11 @@ impl DictCache {
             }
         }
 
-        {
-            let mut stmt = conn
-                .prepare("SELECT id, domain FROM dim_domains")
-                .map_err(|e| e.to_string())?;
-            let rows = stmt
-                .query_map([], |r| Ok((r.get::<_, u32>(0)?, r.get::<_, String>(1)?)))
-                .map_err(|e| e.to_string())?;
-            for row in rows.flatten() {
-                cache.domains_by_name.insert(row.1, row.0);
-            }
-        }
-
-        {
-            let mut stmt = conn
-                .prepare("SELECT id, chain_full FROM dim_proxies")
-                .map_err(|e| e.to_string())?;
-            let rows = stmt
-                .query_map([], |r| Ok((r.get::<_, u32>(0)?, r.get::<_, String>(1)?)))
-                .map_err(|e| e.to_string())?;
-            for row in rows.flatten() {
-                cache.proxies_by_chain.insert(row.1, row.0);
-            }
-        }
-
-        {
-            let mut stmt = conn
-                .prepare("SELECT id, rule_full FROM dim_rules")
-                .map_err(|e| e.to_string())?;
-            let rows = stmt
-                .query_map([], |r| Ok((r.get::<_, u32>(0)?, r.get::<_, String>(1)?)))
-                .map_err(|e| e.to_string())?;
-            for row in rows.flatten() {
-                cache.rules_by_full.insert(row.1, row.0);
-            }
-        }
-
-        {
-            let mut stmt = conn
-                .prepare("SELECT id, source_ip FROM dim_clients")
-                .map_err(|e| e.to_string())?;
-            let rows = stmt
-                .query_map([], |r| Ok((r.get::<_, u32>(0)?, r.get::<_, String>(1)?)))
-                .map_err(|e| e.to_string())?;
-            for row in rows.flatten() {
-                cache.clients_by_ip.insert(row.1, row.0);
-            }
-        }
-
-        {
-            let mut stmt = conn
-                .prepare("SELECT id, app_id, process_name FROM dim_processes")
-                .map_err(|e| e.to_string())?;
-            let rows = stmt
-                .query_map([], |r| {
-                    Ok((
-                        r.get::<_, u32>(0)?,
-                        r.get::<_, u32>(1)?,
-                        r.get::<_, String>(2)?,
-                    ))
-                })
-                .map_err(|e| e.to_string())?;
-            for row in rows.flatten() {
-                cache
-                    .processes_by_app_name
-                    .entry(row.1)
-                    .or_default()
-                    .insert(row.2, row.0);
-            }
-        }
-
         Ok(cache)
     }
 
-    pub fn reload_domains(&mut self, conn: &Connection) -> Result<(), String> {
-        let mut fresh = FxHashMap::default();
-        let mut stmt = conn
-            .prepare("SELECT id, domain FROM dim_domains")
-            .map_err(|e| e.to_string())?;
-        let rows = stmt
-            .query_map([], |r| Ok((r.get::<_, u32>(0)?, r.get::<_, String>(1)?)))
-            .map_err(|e| e.to_string())?;
-        for row in rows.flatten() {
-            fresh.insert(row.1, row.0);
-        }
-        self.domains_by_name = fresh;
-        Ok(())
+    pub fn invalidate_domains(&mut self) {
+        self.domains_by_name.clear();
     }
 
     pub fn get_or_insert_process(
@@ -193,36 +142,25 @@ impl DictCache {
         app_id: u32,
         process_name: &str,
     ) -> Result<u32, String> {
-        if let Some(&id) = self
+        if !self.processes_by_app_name.contains_key(&app_id) {
+            self.processes_by_app_name
+                .insert(app_id, LruCache::new(PROCESS_CAP));
+        }
+        let names = self
             .processes_by_app_name
-            .get(&app_id)
-            .and_then(|by_name| by_name.get(process_name))
-        {
+            .get_mut(&app_id)
+            .expect("inserted above");
+        if let Some(&id) = names.get(process_name) {
             return Ok(id);
         }
-        let conn = tx.conn_for_write()?;
-        {
-            let mut stmt = conn
-                .prepare_cached(
-                    "INSERT OR IGNORE INTO dim_processes (app_id, process_name) VALUES (?1, ?2)",
-                )
-                .map_err(|e| e.to_string())?;
-            stmt.execute(params![app_id, process_name])
-                .map_err(|e| e.to_string())?;
-        }
-        let id: u32 = {
-            let mut stmt = conn
-                .prepare_cached(
-                    "SELECT id FROM dim_processes WHERE app_id = ?1 AND process_name = ?2",
-                )
-                .map_err(|e| e.to_string())?;
-            stmt.query_row(params![app_id, process_name], |r| r.get(0))
-                .map_err(|e| e.to_string())?
-        };
-        self.processes_by_app_name
-            .entry(app_id)
-            .or_default()
-            .insert(process_name.to_string(), id);
+        let (id, _) = resolve_id(
+            tx,
+            "SELECT id FROM dim_processes WHERE app_id=?1 AND process_name=?2",
+            params![app_id, process_name],
+            "INSERT INTO dim_processes (app_id,process_name) VALUES (?1,?2) RETURNING id",
+            params![app_id, process_name],
+        )?;
+        names.insert(process_name.to_owned(), id);
         Ok(id)
     }
 
@@ -316,61 +254,25 @@ impl DictCache {
             return Ok(id);
         }
 
-        // Ensure root domain exists first so root_id is always a valid self-reference
-        let root_id = if let Some(&rid) = self.domains_by_name.get(root_domain) {
-            rid
+        let root_id = if domain != root_domain {
+            self.get_or_insert_domain(tx, root_domain, root_domain, is_ip)?
         } else {
-            let conn = tx.conn_for_write()?;
-            {
-                let mut stmt = conn
-                    .prepare_cached(
-                        "INSERT OR IGNORE INTO dim_domains (domain, root_id, is_ip) VALUES (?1, 0, ?2)",
-                    )
-                    .map_err(|e| e.to_string())?;
-                stmt.execute(params![root_domain, i32::from(is_ip)])
-                    .map_err(|e| e.to_string())?;
-            }
-            let rid: u32 = {
-                let mut stmt = conn
-                    .prepare_cached("SELECT id FROM dim_domains WHERE domain = ?1")
-                    .map_err(|e| e.to_string())?;
-                stmt.query_row(params![root_domain], |r| r.get(0))
-                    .map_err(|e| e.to_string())?
-            };
-            {
-                let mut stmt = conn
-                    .prepare_cached(
-                        "UPDATE dim_domains SET root_id = ?1 WHERE id = ?1 AND root_id = 0",
-                    )
-                    .map_err(|e| e.to_string())?;
-                stmt.execute(params![rid]).map_err(|e| e.to_string())?;
-            }
-            self.domains_by_name.insert(root_domain.to_string(), rid);
-            rid
+            0
         };
-
-        if domain == root_domain {
-            return Ok(root_id);
-        }
-
-        let conn = tx.conn_for_write()?;
-        {
-            let mut stmt = conn
-                .prepare_cached(
-                    "INSERT OR IGNORE INTO dim_domains (domain, root_id, is_ip) VALUES (?1, ?2, ?3)",
-                )
-                .map_err(|e| e.to_string())?;
-            stmt.execute(params![domain, root_id, i32::from(is_ip)])
+        let (id, inserted) = resolve_id(
+            tx,
+            "SELECT id FROM dim_domains WHERE domain=?1",
+            [domain],
+            "INSERT INTO dim_domains (domain,root_id,is_ip) VALUES (?1,?2,?3) RETURNING id",
+            params![domain, root_id, is_ip],
+        )?;
+        if root_id == 0 && inserted {
+            tx.conn
+                .prepare_cached("UPDATE dim_domains SET root_id=?1 WHERE id=?1 AND root_id=0")
+                .and_then(|mut stmt| stmt.execute([id]))
                 .map_err(|e| e.to_string())?;
         }
-        let id: u32 = {
-            let mut stmt = conn
-                .prepare_cached("SELECT id FROM dim_domains WHERE domain = ?1")
-                .map_err(|e| e.to_string())?;
-            stmt.query_row(params![domain], |r| r.get(0))
-                .map_err(|e| e.to_string())?
-        };
-        self.domains_by_name.insert(domain.to_string(), id);
+        self.domains_by_name.insert(domain.to_owned(), id);
         Ok(id)
     }
 
@@ -385,29 +287,13 @@ impl DictCache {
         if let Some(&id) = self.proxies_by_chain.get(chain_full) {
             return Ok(id);
         }
-        let conn = tx.conn_for_write()?;
-        {
-            let mut stmt = conn
-                .prepare_cached(
-                    "INSERT OR IGNORE INTO dim_proxies (chain_full, exit_node, entry_group, proxy_type)
-                     VALUES (?1, ?2, ?3, ?4)",
-                )
-                .map_err(|e| e.to_string())?;
-            stmt.execute(params![
-                chain_full,
-                exit_node,
-                entry_group,
-                i32::from(proxy_type)
-            ])
-            .map_err(|e| e.to_string())?;
-        }
-        let id: u32 = {
-            let mut stmt = conn
-                .prepare_cached("SELECT id FROM dim_proxies WHERE chain_full = ?1")
-                .map_err(|e| e.to_string())?;
-            stmt.query_row(params![chain_full], |r| r.get(0))
-                .map_err(|e| e.to_string())?
-        };
+        let (id, _) = resolve_id(
+            tx,
+            "SELECT id FROM dim_proxies WHERE chain_full=?1",
+            [chain_full],
+            "INSERT INTO dim_proxies (chain_full,exit_node,entry_group,proxy_type) VALUES (?,?,?,?) RETURNING id",
+            params![chain_full, exit_node, entry_group, proxy_type],
+        )?;
         self.proxies_by_chain.insert(chain_full.to_string(), id);
         Ok(id)
     }
@@ -422,24 +308,13 @@ impl DictCache {
         if let Some(&id) = self.rules_by_full.get(rule_full) {
             return Ok(id);
         }
-        let conn = tx.conn_for_write()?;
-        {
-            let mut stmt = conn
-                .prepare_cached(
-                    "INSERT OR IGNORE INTO dim_rules (rule_full, rule_type, rule_payload)
-                     VALUES (?1, ?2, ?3)",
-                )
-                .map_err(|e| e.to_string())?;
-            stmt.execute(params![rule_full, rule_type, rule_payload])
-                .map_err(|e| e.to_string())?;
-        }
-        let id: u32 = {
-            let mut stmt = conn
-                .prepare_cached("SELECT id FROM dim_rules WHERE rule_full = ?1")
-                .map_err(|e| e.to_string())?;
-            stmt.query_row(params![rule_full], |r| r.get(0))
-                .map_err(|e| e.to_string())?
-        };
+        let (id, _) = resolve_id(
+            tx,
+            "SELECT id FROM dim_rules WHERE rule_full=?1",
+            [rule_full],
+            "INSERT INTO dim_rules (rule_full,rule_type,rule_payload) VALUES (?,?,?) RETURNING id",
+            params![rule_full, rule_type, rule_payload],
+        )?;
         self.rules_by_full.insert(rule_full.to_string(), id);
         Ok(id)
     }
@@ -457,22 +332,13 @@ impl DictCache {
         if let Some(&id) = self.clients_by_ip.get(ip) {
             return Ok(id);
         }
-        let conn = tx.conn_for_write()?;
-        {
-            let mut stmt = conn
-                .prepare_cached(
-                    "INSERT OR IGNORE INTO dim_clients (source_ip, alias) VALUES (?1, '')",
-                )
-                .map_err(|e| e.to_string())?;
-            stmt.execute(params![ip]).map_err(|e| e.to_string())?;
-        }
-        let id: u32 = {
-            let mut stmt = conn
-                .prepare_cached("SELECT id FROM dim_clients WHERE source_ip = ?1")
-                .map_err(|e| e.to_string())?;
-            stmt.query_row(params![ip], |r| r.get(0))
-                .map_err(|e| e.to_string())?
-        };
+        let (id, _) = resolve_id(
+            tx,
+            "SELECT id FROM dim_clients WHERE source_ip=?1",
+            [ip],
+            "INSERT INTO dim_clients (source_ip,alias) VALUES (?,?) RETURNING id",
+            params![ip, ""],
+        )?;
         self.clients_by_ip.insert(ip.to_string(), id);
         Ok(id)
     }
@@ -546,18 +412,25 @@ mod tests {
         }
 
         // Reloading from SQLite sees all persisted records
-        let reloaded = DictCache::load(&conn).expect("reload dict cache");
+        let mut reloaded = DictCache::load(&conn).expect("reload dict cache");
         assert!(reloaded
             .apps_by_key
             .contains_key("/Applications/Safari.app"));
+        assert!(reloaded.domains_by_name.is_empty());
+        let mut tx = LazyDictTx::new(&conn);
         assert_eq!(
             reloaded
-                .processes_by_app_name
-                .get(&app_id)
-                .and_then(|m| m.get("com.apple.WebKit.Networking")),
-            Some(&proc_id)
+                .get_or_insert_process(&mut tx, app_id, "com.apple.WebKit.Networking")
+                .unwrap(),
+            proc_id
         );
-        assert_eq!(reloaded.domains_by_name.get("www.apple.com"), Some(&dom_id));
+        assert_eq!(
+            reloaded
+                .get_or_insert_domain(&mut tx, "www.apple.com", "apple.com", false)
+                .unwrap(),
+            dom_id
+        );
+        assert!(!tx.active);
     }
 
     #[test]
@@ -600,5 +473,45 @@ mod tests {
             .expect("re-insert after rollback");
         tx2.commit().expect("second commit succeeds");
         assert!(id > 0);
+    }
+
+    #[test]
+    fn lru_eviction_bounds_memory_and_resolves_persisted_ids_without_writes() {
+        let conn = Connection::open_in_memory().expect("open in-memory db");
+        run_migrations(&conn).expect("migrations");
+        let mut cache = DictCache::load(&conn).expect("load dict cache");
+
+        let mut tx = LazyDictTx::new(&conn);
+        let app = cache
+            .get_or_insert_app(&mut tx, "Chrome", "Chrome", None, None, None)
+            .unwrap();
+        let mut first_id = 0;
+        for i in 0..(super::PROCESS_CAP + 20) {
+            let id = cache
+                .get_or_insert_process(&mut tx, app.id, &format!("helper-{i}"))
+                .unwrap();
+            if i == 0 {
+                first_id = id;
+            }
+        }
+        tx.commit().unwrap();
+
+        let proc_cache = cache.processes_by_app_name.get(&app.id).unwrap();
+        assert_eq!(proc_cache.len(), super::PROCESS_CAP);
+        assert!(
+            !proc_cache.contains_key("helper-0"),
+            "oldest process entry should be evicted from in-memory LRU"
+        );
+
+        // Re-querying an evicted entry resolves the exact persisted ID via SELECT only.
+        let mut read_tx = LazyDictTx::new(&conn);
+        let resolved = cache
+            .get_or_insert_process(&mut read_tx, app.id, "helper-0")
+            .unwrap();
+        assert_eq!(resolved, first_id);
+        assert!(
+            !read_tx.active,
+            "resolving an evicted persisted ID must not start a write transaction"
+        );
     }
 }

@@ -11,6 +11,8 @@ use tauri::{Emitter, Manager};
 #[derive(Default)]
 pub struct System {
     denied_swap: bool,
+    proc_scratch: Vec<Proc>,
+    users: HashMap<u32, String>,
 }
 
 extern "C" {
@@ -24,16 +26,8 @@ extern "C" {
     fn pico_battery() -> *mut c_char;
     #[cfg(feature = "hardware-sensors")]
     fn pico_sensors(mask: u32, generation: u64) -> *mut c_char;
-    fn pico_processes(out: *mut Proc, cap: i32) -> i32;
+    fn pico_processes(out: *mut Proc, cap: i32, include_info: bool) -> i32;
     fn pico_application_names() -> *mut c_char;
-    fn pico_process_info(
-        pid: i32,
-        start: u64,
-        out: *mut c_char,
-        size: i32,
-        uid: *mut u32,
-        threads: *mut u32,
-    ) -> bool;
     fn pico_user_name(uid: u32, out: *mut c_char, size: i32) -> bool;
     fn pico_events(enable: bool);
     fn pico_levels(p: *mut i32, t: *mut i32);
@@ -43,7 +37,7 @@ extern "C" {
 }
 
 // All non-null results are strdup'd UTF-8, released before returning to Rust.
-unsafe fn decode(ptr: *mut c_char) -> Sample {
+unsafe fn decode<T: serde::de::DeserializeOwned>(ptr: *mut c_char) -> Result<T, &'static str> {
     if ptr.is_null() {
         return Err("error");
     }
@@ -52,7 +46,7 @@ unsafe fn decode(ptr: *mut c_char) -> Sample {
     result
 }
 pub fn interfaces() -> Result<Vec<Counter>, &'static str> {
-    serde_json::from_value(unsafe { decode(pico_interfaces())? }).map_err(|_| "error")
+    unsafe { decode(pico_interfaces()) }
 }
 #[cfg(not(feature = "hardware-sensors"))]
 pub fn sensors(_: u32, _: u64) -> Sample {
@@ -60,7 +54,7 @@ pub fn sensors(_: u32, _: u64) -> Sample {
 }
 #[cfg(feature = "hardware-sensors")]
 pub fn sensors(mask: u32, generation: u64) -> Sample {
-    let v = unsafe { decode(pico_sensors(mask, generation))? };
+    let v: Value = unsafe { decode(pico_sensors(mask, generation))? };
     if v["denied"] == true {
         return Err("denied");
     }
@@ -97,13 +91,82 @@ pub fn levels() -> (Sample, Sample) {
 }
 
 impl Sampler {
+    pub fn sample_processes(&mut self, private: bool) -> Result<ProcessSnapshot, &'static str> {
+        unsafe {
+            let count = pico_processes(std::ptr::null_mut(), 0, !private);
+            if !(1..=200000).contains(&count) {
+                return Err("denied");
+            }
+            let target = count as usize + 256;
+            let mut rows = std::mem::take(&mut self.os.proc_scratch);
+            if rows.len() < target {
+                rows.resize(target, Proc::default());
+            } else if rows.capacity() > target * 2 && rows.capacity() > 2048 {
+                rows = vec![Proc::default(); target];
+            }
+            let n = pico_processes(rows.as_mut_ptr(), rows.len() as i32, !private);
+            let slice = &rows[..(n.max(0) as usize).min(rows.len())];
+            let now = Instant::now();
+            let app_names: rustc_hash::FxHashMap<u64, String> = if private {
+                Default::default()
+            } else {
+                decode::<HashMap<String, String>>(pico_application_names())
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter_map(|(k, v)| Some((k.parse::<u64>().ok()?, v)))
+                    .collect()
+            };
+            let users = &mut self.os.users;
+            let result = self.processes.read(slice, now, private, |p| {
+                let end = p.name.iter().position(|&b| b == 0).unwrap_or(p.name.len());
+                let raw_name = String::from_utf8_lossy(&p.name[..end]);
+                if p.has_info == 0 && raw_name.is_empty() && !app_names.contains_key(&p.pid) {
+                    return None;
+                }
+                let user = (p.has_uid != 0).then(|| {
+                    users
+                        .entry(p.uid)
+                        .or_insert_with(|| {
+                            let mut user = [0; 256];
+                            if pico_user_name(p.uid, user.as_mut_ptr(), 255) {
+                                CStr::from_ptr(user.as_ptr()).to_string_lossy().into_owned()
+                            } else {
+                                p.uid.to_string()
+                            }
+                        })
+                        .clone()
+                });
+                Some(ProcessInfo {
+                    display_name: app_names.get(&p.pid).cloned(),
+                    name: if raw_name.is_empty() {
+                        format!("PID {}", p.pid)
+                    } else {
+                        raw_name.into_owned()
+                    },
+                    threads: (p.threads > 0).then_some(p.threads),
+                    user,
+                })
+            });
+            self.os.proc_scratch = rows;
+            result
+        }
+    }
+
     pub fn sample(&mut self, src: Source, mode: u32, generation: u64) -> Sample {
         // The ABI accepts caller-owned buffers and checks their element counts before writing.
         unsafe {
             match src {
                 Source::Cpu => {
-                    let mut ticks = vec![[0; 4]; if mode != 0 { 1024 } else { 1 }];
+                    let mut ticks = std::mem::take(&mut self.cpu.scratch);
+                    if ticks.is_empty() {
+                        ticks.resize(if mode != 0 { 1024 } else { 1 }, [0; 4]);
+                    }
                     let n = pico_cpu(mode != 0, ticks.as_mut_ptr(), ticks.len() as u32);
+                    if n == 0 && mode != 0 && ticks.len() < 1024 {
+                        // Topology may have changed since the buffer was primed.
+                        self.cpu.scratch = Vec::new();
+                        return Err("error");
+                    }
                     ticks.truncate(n as usize);
                     self.cpu.read(ticks, mode != 0, || {
                         if mode != 0 {
@@ -139,67 +202,14 @@ impl Sampler {
                     }
                 }
                 Source::Interfaces => self.rates.read(interfaces()?, Instant::now()),
-                Source::Processes => {
-                    let count = pico_processes(std::ptr::null_mut(), 0);
-                    if !(1..=200000).contains(&count) {
-                        return Err("denied");
-                    }
-                    let mut rows = vec![Proc::default(); count as usize + 256];
-                    let n = pico_processes(rows.as_mut_ptr(), rows.len() as i32);
-                    rows.truncate(n as usize);
-                    let now = Instant::now();
-                    let private = mode != 0;
-                    let names = if private {
-                        Value::Null
-                    } else {
-                        decode(pico_application_names()).unwrap_or_default()
-                    };
-                    let mut users = HashMap::new();
-                    self.processes.read(rows, now, private, |pid, start| {
-                        let mut buf = [0; 256];
-                        let (mut uid, mut threads) = (u32::MAX, 0);
-                        if !pico_process_info(
-                            pid as i32,
-                            start,
-                            buf.as_mut_ptr(),
-                            255,
-                            &mut uid,
-                            &mut threads,
-                        ) {
-                            return None;
-                        }
-                        let name = CStr::from_ptr(buf.as_ptr()).to_string_lossy();
-                        let user = (uid != u32::MAX).then(|| {
-                            users
-                                .entry(uid)
-                                .or_insert_with(|| {
-                                    let mut user = [0; 256];
-                                    if pico_user_name(uid, user.as_mut_ptr(), 255) {
-                                        CStr::from_ptr(user.as_ptr()).to_string_lossy().into_owned()
-                                    } else {
-                                        uid.to_string()
-                                    }
-                                })
-                                .clone()
-                        });
-                        Some(ProcessInfo {
-                            display_name: names[pid.to_string()].as_str().map(str::to_owned),
-                            name: if name.is_empty() {
-                                format!("PID {pid}")
-                            } else {
-                                name.into_owned()
-                            },
-                            threads: (threads > 0).then_some(threads),
-                            user,
-                        })
-                    })
-                }
+                Source::Processes => self
+                    .sample_processes(mode != 0)
+                    .map(|snap| snap.to_value(&ProcessQuery::default())),
                 Source::Sensors | Source::Ssd | Source::BatteryTemp => sensors(mode, generation),
                 Source::Battery => filled(decode(pico_battery())?),
                 Source::Volume => volume(decode(pico_volume())?),
                 Source::Io => {
-                    let counters =
-                        serde_json::from_value(decode(pico_io())?).map_err(|_| "error")?;
+                    let counters = decode(pico_io())?;
                     self.rates.read(counters, Instant::now())
                 }
             }

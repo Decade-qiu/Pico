@@ -1,6 +1,6 @@
+use crate::db::history::aggregate::OverviewQuery;
 use crate::db::rollup::local_day_bounds;
 use rusqlite::{params_from_iter, types::Value as SqlValue, Connection, TransactionBehavior};
-use rustc_hash::FxHashMap;
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::Path;
@@ -12,6 +12,17 @@ pub enum TrafficScope {
     Direct,
     /// Explicit "Proxy + Direct" union excluding REJECT (used by Phase 2B billing drill-in)
     ProxyAndDirect,
+}
+
+impl TrafficScope {
+    pub(crate) fn includes(self, proxy_type: u8) -> bool {
+        match self {
+            Self::All => true,
+            Self::Proxy => proxy_type == 1,
+            Self::Direct => proxy_type == 0,
+            Self::ProxyAndDirect => matches!(proxy_type, 0 | 1),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -67,6 +78,14 @@ pub struct TrafficFilter {
 }
 
 impl TrafficFilter {
+    pub(crate) fn domain_joins(&self) -> &'static str {
+        if self.include_domains.is_empty() && self.exclude_domains.is_empty() {
+            ""
+        } else {
+            "JOIN dim_domains d ON f.domain_id=d.id JOIN dim_domains dr ON dr.id=d.root_id"
+        }
+    }
+
     pub fn protocol_code(&self) -> Option<u8> {
         match self.protocol.as_deref().map(str::trim) {
             Some(s) if s.eq_ignore_ascii_case("tcp") => Some(1),
@@ -745,7 +764,7 @@ pub fn query_domain_children(
 
     let mut raw: Vec<(u32, String, u64, u64, u64)> = Vec::new();
     {
-        let mut stmt = tx.prepare(&sql).map_err(|e| e.to_string())?;
+        let mut stmt = tx.prepare_cached(&sql).map_err(|e| e.to_string())?;
         let rows = stmt
             .query_map(params_from_iter(params_filtered), |r| {
                 Ok((
@@ -857,7 +876,7 @@ pub fn query_app_processes(
              LIMIT 500",
             fact_source.sql
         );
-        let mut stmt = tx.prepare(&sql).map_err(|e| e.to_string())?;
+        let mut stmt = tx.prepare_cached(&sql).map_err(|e| e.to_string())?;
         let rows = stmt
             .query_map(params_from_iter(params_filtered), |r| {
                 Ok((
@@ -884,7 +903,7 @@ pub fn query_app_processes(
              LIMIT 500",
             proc_source.sql
         );
-        let mut stmt = tx.prepare(&sql).map_err(|e| e.to_string())?;
+        let mut stmt = tx.prepare_cached(&sql).map_err(|e| e.to_string())?;
         let rows = stmt
             .query_map(
                 [
@@ -980,137 +999,44 @@ pub(crate) fn query_overview_snapshot_at(
         retention_minute_days,
         retention_hour_days,
     );
-    let fact_source = build_fact_source(
-        tier,
-        filter.start_ts,
-        filter.end_ts,
-        last_hourly_rollup_ts,
-        last_daily_rollup_ts,
-        filter.has_process_filter(),
-    );
-    let base_joins = format!(
-        "FROM {}
-         JOIN dim_proxies p ON f.proxy_id = p.id
-         JOIN dim_domains d ON f.domain_id = d.id
-         JOIN dim_domains dr ON d.root_id = dr.id",
-        fact_source.sql
-    );
-
-    // 1. Summary totals (always returns both proxy and direct totals for scope context)
-    let scope = filter.effective_scope();
-    let scope_code: i64 = match scope {
-        TrafficScope::All => 0,
-        TrafficScope::Proxy => 1,
-        TrafficScope::Direct => 2,
-        TrafficScope::ProxyAndDirect => 3,
+    let overview_query = OverviewQuery {
+        conn: &tx,
+        domain_mode,
+        proxy_mode,
+        last_hourly: last_hourly_rollup_ts,
+        last_daily: last_daily_rollup_ts,
     };
-    let (where_summary, params_summary) = build_where(
-        filter,
-        fact_source.effective_start_ts,
-        fact_source.effective_end_ts,
-        false,
-    );
-    let summary_sql = format!(
-        "SELECT
-           COALESCE(SUM(CASE WHEN p.proxy_type = 1 THEN f.up_bytes ELSE 0 END), 0),
-           COALESCE(SUM(CASE WHEN p.proxy_type = 1 THEN f.down_bytes ELSE 0 END), 0),
-           COALESCE(SUM(CASE WHEN p.proxy_type = 0 THEN f.up_bytes ELSE 0 END), 0),
-           COALESCE(SUM(CASE WHEN p.proxy_type = 0 THEN f.down_bytes ELSE 0 END), 0),
-           COALESCE(SUM(CASE WHEN (? = 0 OR (? = 1 AND p.proxy_type = 1) OR (? = 2 AND p.proxy_type = 0) OR (? = 3 AND p.proxy_type IN (0, 1))) THEN f.conn_count ELSE 0 END), 0),
-           COALESCE(SUM(f.up_bytes + f.down_bytes), 0)
-         {base_joins}
-         WHERE {where_summary}"
-    );
-    let mut summary_all_params = vec![
-        SqlValue::Integer(scope_code),
-        SqlValue::Integer(scope_code),
-        SqlValue::Integer(scope_code),
-        SqlValue::Integer(scope_code),
-    ];
-    summary_all_params.extend(params_summary);
-
-    let (proxy_up, proxy_down, direct_up, direct_down, total_conns, all_total_bytes) = tx
-        .query_row(&summary_sql, params_from_iter(summary_all_params), |r| {
-            Ok((
-                r.get::<_, i64>(0)? as u64,
-                r.get::<_, i64>(1)? as u64,
-                r.get::<_, i64>(2)? as u64,
-                r.get::<_, i64>(3)? as u64,
-                r.get::<_, i64>(4)? as u64,
-                r.get::<_, i64>(5)? as u64,
-            ))
-        })
-        .map_err(|e| e.to_string())?;
-
-    // Filtered WHERE for series and 4 leaderboards
-    let (where_filtered, params_filtered) = build_where(
-        filter,
-        fact_source.effective_start_ts,
-        fact_source.effective_end_ts,
-        true,
-    );
-    let active_total_bytes = match scope {
-        TrafficScope::Proxy => proxy_up + proxy_down,
-        TrafficScope::Direct => direct_up + direct_down,
-        TrafficScope::ProxyAndDirect => proxy_up + proxy_down + direct_up + direct_down,
-        TrafficScope::All => all_total_bytes,
-    };
-    let denom = (active_total_bytes.max(1)) as f64;
-
-    // 2. Time series aligned to step_sec (daily buckets use DST-aware local calendar days)
-    let mut raw_points: std::collections::BTreeMap<i64, (u64, u64)> =
-        std::collections::BTreeMap::new();
-    if step_sec == 86400 {
-        let series_sql = format!(
-            "SELECT f.bucket_ts,
-                    SUM(f.down_bytes),
-                    SUM(f.up_bytes)
-             {base_joins}
-             WHERE {where_filtered}
-             GROUP BY f.bucket_ts
-             ORDER BY f.bucket_ts ASC"
-        );
-        let mut stmt = tx.prepare(&series_sql).map_err(|e| e.to_string())?;
-        let rows = stmt
-            .query_map(params_from_iter(params_filtered.clone()), |r| {
-                Ok((
-                    r.get::<_, i64>(0)?,
-                    r.get::<_, i64>(1)? as u64,
-                    r.get::<_, i64>(2)? as u64,
-                ))
-            })
-            .map_err(|e| e.to_string())?;
-        for pt in rows.flatten() {
-            let (day_ts, _) = local_day_bounds(pt.0);
-            let entry = raw_points.entry(day_ts).or_insert((0, 0));
-            entry.0 += pt.1;
-            entry.1 += pt.2;
-        }
-    } else {
-        let series_sql = format!(
-            "SELECT (f.bucket_ts - (f.bucket_ts % {step_sec})) AS b_ts,
-                    SUM(f.down_bytes),
-                    SUM(f.up_bytes)
-             {base_joins}
-             WHERE {where_filtered}
-             GROUP BY b_ts
-             ORDER BY b_ts ASC"
-        );
-        let mut stmt = tx.prepare(&series_sql).map_err(|e| e.to_string())?;
-        let rows = stmt
-            .query_map(params_from_iter(params_filtered.clone()), |r| {
-                Ok((
-                    r.get::<_, i64>(0)?,
-                    r.get::<_, i64>(1)? as u64,
-                    r.get::<_, i64>(2)? as u64,
-                ))
-            })
-            .map_err(|e| e.to_string())?;
-        for pt in rows.flatten() {
-            raw_points.insert(pt.0, (pt.1, pt.2));
-        }
+    let mut period = overview_query.period(filter, tier, true)?;
+    let deferred_domain_children = period.deferred_domain_children;
+    let raw_points_src = std::mem::take(&mut period.points);
+    let crate::db::history::PeriodTotalsDto {
+        proxy_up,
+        proxy_down,
+        direct_up,
+        direct_down,
+        total_conns,
+        ..
+    } = period.totals;
+    let [top_apps, mut top_domains, top_proxies, top_rules] = period.live_ranks(filter);
+    if deferred_domain_children {
+        overview_query.restore_domain_children(
+            filter,
+            top_domains.iter_mut().map(|r| (r.id, &mut r.child_count)),
+        )?;
     }
-
+    drop(tx);
+    let mut raw_points = std::collections::BTreeMap::new();
+    for (ts, (down, up)) in raw_points_src {
+        let bucket = if step_sec == 86400 {
+            local_day_bounds(ts).0
+        } else {
+            ts - ts.rem_euclid(step_sec)
+        };
+        let entry = raw_points.entry(bucket).or_insert((0u64, 0u64));
+        entry.0 += down;
+        entry.1 += up;
+    }
+    let effective_end_ts = filter.end_ts.max(filter.start_ts + 1);
     let earliest_non_zero = raw_points
         .iter()
         .find(|(_, (dn, up))| *dn > 0 || *up > 0)
@@ -1121,7 +1047,7 @@ pub(crate) fn query_overview_snapshot_at(
     let mut up_col = Vec::new();
     if step_sec == 86400 {
         let (aligned_start, _) = local_day_bounds(filter.start_ts);
-        let last_sec = (fact_source.effective_end_ts - 1).max(aligned_start);
+        let last_sec = (effective_end_ts - 1).max(aligned_start);
         let (aligned_end, _) = local_day_bounds(last_sec);
         let mut cur = aligned_start;
         while cur <= aligned_end && ts_col.len() < 20_000 {
@@ -1137,7 +1063,7 @@ pub(crate) fn query_overview_snapshot_at(
         }
     } else {
         let aligned_start = filter.start_ts - filter.start_ts.rem_euclid(step_sec);
-        let last_sec = (fact_source.effective_end_ts - 1).max(aligned_start);
+        let last_sec = (effective_end_ts - 1).max(aligned_start);
         let aligned_end = last_sec - last_sec.rem_euclid(step_sec);
         let cap = (((aligned_end - aligned_start) / step_sec).max(1) + 1) as usize;
         ts_col.reserve(cap.min(20_000));
@@ -1153,298 +1079,6 @@ pub(crate) fn query_overview_snapshot_at(
             cur += step_sec;
         }
     }
-
-    // Pre-fetch distinct sub-process counts per app in this time & scope window
-    let mut app_proc_meta: FxHashMap<u32, (u64, Option<String>)> = FxHashMap::default();
-    if tier != QueryTier::Day {
-        if filter.has_non_app_dim_filter() {
-            let pfact = build_fact_source(
-                tier,
-                filter.start_ts,
-                filter.end_ts,
-                last_hourly_rollup_ts,
-                0,
-                true,
-            );
-            let (p_where, p_params) = build_where(
-                filter,
-                pfact.effective_start_ts,
-                pfact.effective_end_ts,
-                true,
-            );
-            let proc_cnt_sql = format!(
-                "SELECT f.app_id, COUNT(DISTINCT f.process_id), MIN(dp.process_name)
-                 FROM {}
-                 JOIN dim_proxies p ON f.proxy_id = p.id
-                 JOIN dim_domains d ON f.domain_id = d.id
-                 JOIN dim_domains dr ON d.root_id = dr.id
-                 JOIN dim_processes dp ON f.process_id = dp.id
-                 WHERE {p_where}
-                 GROUP BY f.app_id",
-                pfact.sql
-            );
-            if let Ok(mut stmt) = tx.prepare(&proc_cnt_sql) {
-                if let Ok(rows) = stmt.query_map(params_from_iter(p_params), |r| {
-                    Ok((
-                        r.get::<_, u32>(0)?,
-                        r.get::<_, i64>(1)? as u64,
-                        r.get::<_, Option<String>>(2)?,
-                    ))
-                }) {
-                    for row in rows.flatten() {
-                        app_proc_meta.insert(row.0, (row.1, row.2));
-                    }
-                }
-            }
-        } else {
-            const PCOLS: &str = "bucket_ts, app_id, process_id, proxy_type";
-            let proc_source = build_app_proc_source(
-                tier,
-                filter.start_ts,
-                filter.end_ts,
-                last_hourly_rollup_ts,
-                None,
-                "pf",
-                PCOLS,
-            );
-            let proc_scope_clause = match scope {
-                TrafficScope::Proxy => "AND pf.proxy_type = 1",
-                TrafficScope::Direct => "AND pf.proxy_type = 0",
-                TrafficScope::ProxyAndDirect => "AND pf.proxy_type IN (0, 1)",
-                TrafficScope::All => "",
-            };
-            let proc_cnt_sql = format!(
-                "SELECT pf.app_id, COUNT(DISTINCT pf.process_id), MIN(dp.process_name)
-                 FROM {}
-                 JOIN dim_processes dp ON pf.process_id = dp.id
-                 WHERE pf.bucket_ts >= ?1 AND pf.bucket_ts < ?2 {proc_scope_clause}
-                 GROUP BY pf.app_id",
-                proc_source.sql
-            );
-            if let Ok(mut stmt) = tx.prepare(&proc_cnt_sql) {
-                if let Ok(rows) = stmt.query_map(
-                    [proc_source.effective_start_ts, proc_source.effective_end_ts],
-                    |r| {
-                        Ok((
-                            r.get::<_, u32>(0)?,
-                            r.get::<_, i64>(1)? as u64,
-                            r.get::<_, Option<String>>(2)?,
-                        ))
-                    },
-                ) {
-                    for row in rows.flatten() {
-                        app_proc_meta.insert(row.0, (row.1, row.2));
-                    }
-                }
-            }
-        }
-    }
-
-    // 3. Top Apps
-    let apps_order = rank_order(filter.sorts.app.as_deref());
-    let apps_sql = format!(
-        "SELECT a.id, a.app_key, a.display_name, a.icon_cache,
-                SUM(f.up_bytes) AS up_b, SUM(f.down_bytes) AS dn_b, SUM(f.conn_count) AS cc
-         {base_joins}
-         JOIN dim_apps a ON f.app_id = a.id
-         WHERE {where_filtered}
-         GROUP BY a.id
-         ORDER BY {apps_order}, a.display_name ASC
-         LIMIT {LIVE_RANK_LIMIT}"
-    );
-    let top_apps = {
-        let mut stmt = tx.prepare(&apps_sql).map_err(|e| e.to_string())?;
-        let rows = stmt
-            .query_map(params_from_iter(params_filtered.clone()), |r| {
-                let id: u32 = r.get(0)?;
-                let name: String = r.get(2)?;
-                let up = r.get::<_, i64>(4)? as u64;
-                let dn = r.get::<_, i64>(5)? as u64;
-                let tot = up + dn;
-                let child_count = match app_proc_meta.get(&id) {
-                    Some((cnt, _)) if *cnt > 1 => *cnt,
-                    Some((1, Some(pname))) if !pname.eq_ignore_ascii_case(&name) => 1,
-                    _ => 0,
-                };
-                Ok(RankItem {
-                    id,
-                    key: r.get(1)?,
-                    name,
-                    sub_label: None,
-                    target_group: None,
-                    icon_cache: r.get(3)?,
-                    up_bytes: up,
-                    down_bytes: dn,
-                    total_bytes: tot,
-                    conn_count: r.get::<_, i64>(6)? as u64,
-                    child_count,
-                    share: (tot as f64) / denom,
-                })
-            })
-            .map_err(|e| e.to_string())?;
-        rows.flatten().collect()
-    };
-
-    // 4. Top Domains (root vs full subdomain switch via pure integer d.root_id vs d.id)
-    let dom_target = if domain_mode == "full" { "d" } else { "dr" };
-    let domains_order = rank_order(filter.sorts.domain.as_deref());
-    let domains_sql = format!(
-        "SELECT {dom_target}.id, {dom_target}.domain,
-                SUM(f.up_bytes) AS up_b, SUM(f.down_bytes) AS dn_b, SUM(f.conn_count) AS cc,
-                COUNT(DISTINCT d.id) AS sub_cnt,
-                MAX(CASE WHEN d.domain != dr.domain THEN 1 ELSE 0 END) AS has_diff_sub
-         {base_joins}
-         WHERE {where_filtered}
-         GROUP BY {dom_target}.id
-         ORDER BY {domains_order}, {dom_target}.domain ASC
-         LIMIT {LIVE_RANK_LIMIT}"
-    );
-    let top_domains = {
-        let mut stmt = tx.prepare(&domains_sql).map_err(|e| e.to_string())?;
-        let rows = stmt
-            .query_map(params_from_iter(params_filtered.clone()), |r| {
-                let dom: String = r.get(1)?;
-                let up = r.get::<_, i64>(2)? as u64;
-                let dn = r.get::<_, i64>(3)? as u64;
-                let tot = up + dn;
-                let sub_cnt = r.get::<_, i64>(5)? as u64;
-                let has_diff_sub = r.get::<_, i64>(6)?;
-                let child_count = if domain_mode == "full" {
-                    0
-                } else if sub_cnt > 1 || has_diff_sub == 1 {
-                    sub_cnt
-                } else {
-                    0
-                };
-                Ok(RankItem {
-                    id: r.get(0)?,
-                    key: dom.clone(),
-                    name: dom,
-                    sub_label: None,
-                    target_group: None,
-                    icon_cache: None,
-                    up_bytes: up,
-                    down_bytes: dn,
-                    total_bytes: tot,
-                    conn_count: r.get::<_, i64>(4)? as u64,
-                    child_count,
-                    share: (tot as f64) / denom,
-                })
-            })
-            .map_err(|e| e.to_string())?;
-        rows.flatten().collect()
-    };
-
-    // 5. Top Proxies (exit_node vs entry_group switch)
-    let proxy_col = if proxy_mode == "group" {
-        "p.entry_group"
-    } else {
-        "p.exit_node"
-    };
-    let proxies_order = rank_order(filter.sorts.proxy.as_deref());
-    let proxies_sql = format!(
-        "SELECT MIN(p.id), {proxy_col}, MIN(p.proxy_type), MAX(p.proxy_type),
-                SUM(f.up_bytes) AS up_b, SUM(f.down_bytes) AS dn_b, SUM(f.conn_count) AS cc
-         {base_joins}
-         WHERE {where_filtered}
-         GROUP BY {proxy_col}
-         ORDER BY {proxies_order}, {proxy_col} ASC
-         LIMIT {LIVE_RANK_LIMIT}"
-    );
-    let top_proxies = {
-        let mut stmt = tx.prepare(&proxies_sql).map_err(|e| e.to_string())?;
-        let rows = stmt
-            .query_map(params_from_iter(params_filtered.clone()), |r| {
-                let name: String = r.get(1)?;
-                let min_ptype: i32 = r.get(2)?;
-                let max_ptype: i32 = r.get(3)?;
-                let up = r.get::<_, i64>(4)? as u64;
-                let dn = r.get::<_, i64>(5)? as u64;
-                let tot = up + dn;
-                let badge = if min_ptype == max_ptype {
-                    match min_ptype {
-                        0 => Some("DIRECT".to_string()),
-                        2 => Some("REJECT".to_string()),
-                        3 => Some("UNKNOWN".to_string()),
-                        _ => None,
-                    }
-                } else {
-                    None
-                };
-                Ok(RankItem {
-                    id: r.get(0)?,
-                    key: name.clone(),
-                    name,
-                    sub_label: badge,
-                    target_group: None,
-                    icon_cache: None,
-                    up_bytes: up,
-                    down_bytes: dn,
-                    total_bytes: tot,
-                    conn_count: r.get::<_, i64>(6)? as u64,
-                    child_count: 0,
-                    share: (tot as f64) / denom,
-                })
-            })
-            .map_err(|e| e.to_string())?;
-        rows.flatten().collect()
-    };
-
-    // 6. Top Rules (including target policy group(s) routed to by each rule)
-    let rules_order = rank_order(filter.sorts.rule.as_deref());
-    let rules_sql = format!(
-        "SELECT r.id, r.rule_full, r.rule_type,
-                SUM(f.up_bytes) AS up_b, SUM(f.down_bytes) AS dn_b, SUM(f.conn_count) AS cc,
-                GROUP_CONCAT(DISTINCT p.entry_group) AS target_groups
-         {base_joins}
-         JOIN dim_rules r ON f.rule_id = r.id
-         WHERE {where_filtered}
-         GROUP BY r.id
-         ORDER BY {rules_order}, r.rule_full ASC
-         LIMIT {LIVE_RANK_LIMIT}"
-    );
-    let top_rules = {
-        let mut stmt = tx.prepare(&rules_sql).map_err(|e| e.to_string())?;
-        let rows = stmt
-            .query_map(params_from_iter(params_filtered), |r| {
-                let full: String = r.get(1)?;
-                let rtype: String = r.get(2)?;
-                let up = r.get::<_, i64>(3)? as u64;
-                let dn = r.get::<_, i64>(4)? as u64;
-                let tot = up + dn;
-                let groups_raw: Option<String> = r.get(6)?;
-                let target_group = groups_raw.and_then(|s| {
-                    let parts: Vec<&str> = s
-                        .split(',')
-                        .map(str::trim)
-                        .filter(|p| !p.is_empty())
-                        .collect();
-                    if parts.is_empty() {
-                        None
-                    } else {
-                        Some(parts.join(" · "))
-                    }
-                });
-                Ok(RankItem {
-                    id: r.get(0)?,
-                    key: full.clone(),
-                    name: full,
-                    sub_label: Some(rtype),
-                    target_group,
-                    icon_cache: None,
-                    up_bytes: up,
-                    down_bytes: dn,
-                    total_bytes: tot,
-                    conn_count: r.get::<_, i64>(5)? as u64,
-                    child_count: 0,
-                    share: (tot as f64) / denom,
-                })
-            })
-            .map_err(|e| e.to_string())?;
-        rows.flatten().collect()
-    };
-
-    drop(tx);
 
     Ok(OverviewSnapshot {
         proxy_up,

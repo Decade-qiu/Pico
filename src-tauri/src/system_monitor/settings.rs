@@ -76,6 +76,13 @@ fn metrics(v: &Value, complete: bool) -> Vec<String> {
     out
 }
 impl MonitorSettings {
+    pub fn display_interval(&self) -> u64 {
+        if self.enabled.is_empty() {
+            5
+        } else {
+            self.interval_sec
+        }
+    }
     pub fn has(&self, id: &str) -> bool {
         self.enabled.iter().any(|m| m == id)
     }

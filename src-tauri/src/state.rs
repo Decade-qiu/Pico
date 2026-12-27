@@ -58,11 +58,11 @@ pub struct ConnViewSub {
 #[derive(Default)]
 pub struct LiveRuntimeStore {
     pub latest_tick: RealtimeWaveTick,
-    pub active_conns: Vec<LiveConnItem>,
+    pub active_conns: Arc<Vec<LiveConnItem>>,
     pub active_conns_fresh: bool,
     pub closed_ring: ClosedRingBuffer,
     pub second_ring: SecondRingBuffer,
-    pub app_icons: FxHashMap<u32, String>,
+    pub app_icons: Arc<FxHashMap<u32, String>>,
     pub top_live_apps: Vec<(String, u64)>,
 }
 
@@ -159,7 +159,11 @@ impl ProxySwitchCheck {
             return Err("switch_check_invalid".into());
         }
         let report = classify_switch_connections(self, live, now);
-        let mut stale: FxHashSet<_> = report.stale_connections.into_iter().map(|c| c.id).collect();
+        let mut stale: FxHashSet<_> = report
+            .stale_connections
+            .into_iter()
+            .map(|c| c.info.id.to_string())
+            .collect();
         // Reject the entire selection if any connection disappeared or changed route.
         if ids.iter().any(|id| !stale.remove(id)) {
             return Err("switch_check_invalid".into());
@@ -200,7 +204,7 @@ pub fn build_proxy_switch_check(
 ) -> ProxySwitchCheck {
     let mut matched: Vec<LiveConnItem> = pre_snapshot
         .into_iter()
-        .filter(|c| chain_has_segment(&c.chain, &group))
+        .filter(|c| chain_has_segment(&c.info.meta.chain_full, &group))
         .collect();
     let pre_total_matched = matched.len();
     let truncated = pre_total_matched > SWITCH_CHECK_MAX_CONNS;
@@ -208,7 +212,8 @@ pub fn build_proxy_switch_check(
         matched.sort_unstable_by_key(|c| std::cmp::Reverse(c.up_bytes + c.down_bytes));
         matched.truncate(SWITCH_CHECK_MAX_CONNS);
     }
-    let pre_conn_ids: FxHashSet<String> = matched.into_iter().map(|c| c.id).collect();
+    let pre_conn_ids: FxHashSet<String> =
+        matched.into_iter().map(|c| c.info.id.to_string()).collect();
     ProxySwitchCheck {
         id,
         group,
@@ -236,15 +241,15 @@ pub fn classify_switch_connections(
     let mut newly_observed = Vec::new();
 
     for conn in live_conns {
-        if !chain_has_segment(&conn.chain, &check.group) {
+        if !chain_has_segment(&conn.info.meta.chain_full, &check.group) {
             continue;
         }
-        let in_pre = check.pre_conn_ids.contains(&conn.id);
-        let routed_to_new = chain_has_segment(&conn.chain, &check.to_node);
+        let in_pre = check.pre_conn_ids.contains(conn.info.id.as_ref());
+        let routed_to_new = chain_has_segment(&conn.info.meta.chain_full, &check.to_node);
         let routed_to_old = check
             .from_node
             .as_deref()
-            .is_some_and(|from| chain_has_segment(&conn.chain, from));
+            .is_some_and(|from| chain_has_segment(&conn.info.meta.chain_full, from));
 
         if in_pre {
             if !same_target && (routed_to_old || !routed_to_new) {
@@ -252,9 +257,9 @@ pub fn classify_switch_connections(
             }
         } else if !same_target
             && ((check.truncated
-                && conn.start_ts < check.switched_at
+                && conn.info.start_ts < check.switched_at
                 && (routed_to_old || !routed_to_new))
-                || (conn.start_ts <= check.switched_at && routed_to_old && !routed_to_new))
+                || (conn.info.start_ts <= check.switched_at && routed_to_old && !routed_to_new))
         {
             // Connections missed by the pre-switch snapshot (either due to the 2,000-entry cap or
             // established in the brief window between pre-snapshot and HTTP switch completion)
@@ -295,6 +300,7 @@ pub struct AppState {
     pub monitor: crate::system_monitor::Monitor,
     pub app_data_dir: PathBuf,
     pub db_path: PathBuf,
+    pub readers: Arc<crate::db::ReaderPool>,
     pub icons_dir: PathBuf,
     pub settings: RwLock<AppSettings>,
     pub settings_tx: watch::Sender<AppSettings>,
@@ -313,6 +319,7 @@ pub struct AppState {
     pub switch_check: RwLock<Option<ProxySwitchCheck>>,
     pub flush_req_tx: mpsc::UnboundedSender<Option<oneshot::Sender<()>>>,
     pub flush_req_rx: Mutex<Option<mpsc::UnboundedReceiver<Option<oneshot::Sender<()>>>>>,
+    pub last_minute_commit_ts: AtomicI64,
     pub accumulator_has_pending: AtomicBool,
     pub accumulator_oldest_bucket_ts: AtomicI64,
     pub live_coverage: RwLock<LiveCoverageSnapshot>,
@@ -327,6 +334,11 @@ pub struct AppState {
 }
 
 impl AppState {
+    pub fn live_snapshot(&self) -> (SecondRingBuffer, Arc<FxHashMap<u32, String>>) {
+        let rt = self.runtime.read();
+        (rt.second_ring.clone(), rt.app_icons.clone())
+    }
+
     pub fn new(app_data_dir: PathBuf, initial_settings: AppSettings) -> Arc<Self> {
         let db_path = crate::db::default_db_path(&app_data_dir);
         let icons_dir = app_data_dir.join("icons");
@@ -339,6 +351,7 @@ impl AppState {
         Arc::new(Self {
             monitor: Default::default(),
             app_data_dir,
+            readers: crate::db::ReaderPool::new(db_path.clone()),
             db_path,
             icons_dir,
             settings: RwLock::new(initial_settings),
@@ -357,6 +370,7 @@ impl AppState {
             switch_check: RwLock::new(None),
             flush_req_tx,
             flush_req_rx: Mutex::new(Some(flush_req_rx)),
+            last_minute_commit_ts: AtomicI64::new(0),
             accumulator_has_pending: AtomicBool::new(false),
             accumulator_oldest_bucket_ts: AtomicI64::new(i64::MAX),
             live_coverage: RwLock::new(LiveCoverageSnapshot::default()),
@@ -412,11 +426,8 @@ impl AppState {
             return true;
         }
         let (tx, rx) = oneshot::channel();
-        if self.flush_req_tx.send(Some(tx)).is_ok() {
-            tokio::time::timeout(timeout, rx).await.is_ok()
-        } else {
-            true
-        }
+        self.flush_req_tx.send(Some(tx)).is_ok()
+            && matches!(tokio::time::timeout(timeout, rx).await, Ok(Ok(())))
     }
 
     /// Skips flushing entirely when querying a pure past window that has no dependency on
@@ -435,65 +446,75 @@ impl AppState {
 
     pub fn filter_and_sort_conns(&self, query: &ConnViewQuery) -> Vec<LiveConnItem> {
         let rt = self.runtime.read();
-        let needle = query.search.trim().to_ascii_lowercase();
-
-        let source_iter: Box<dyn Iterator<Item = &LiveConnItem> + '_> = if query.tab == "closed" {
-            Box::new(rt.closed_ring.iter())
+        if query.tab == "closed" {
+            let recent = rt.closed_ring.clone();
+            drop(rt);
+            select_connections(recent.iter(), query)
         } else {
-            Box::new(rt.active_conns.iter())
-        };
-
-        let proto_filter = query
-            .protocol
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| s.eq_ignore_ascii_case("tcp") || s.eq_ignore_ascii_case("udp"));
-
-        let mut list: Vec<LiveConnItem> = source_iter
-            .filter(|item| {
-                if query.only_proxy && !item.is_proxy {
-                    return false;
-                }
-                if let Some(proto) = proto_filter {
-                    if !item.protocol.eq_ignore_ascii_case(proto) {
-                        return false;
-                    }
-                }
-                if !needle.is_empty() {
-                    let matched = item.app_name.to_ascii_lowercase().contains(&needle)
-                        || item.raw_process.to_ascii_lowercase().contains(&needle)
-                        || item.chain.to_ascii_lowercase().contains(&needle)
-                        || item.target.to_ascii_lowercase().contains(&needle)
-                        || item.exit_node.to_ascii_lowercase().contains(&needle)
-                        || item.rule.to_ascii_lowercase().contains(&needle);
-                    if !matched {
-                        return false;
-                    }
-                }
-                true
-            })
-            .cloned()
-            .collect();
-
-        list.sort_unstable_by(|a, b| {
-            let ord = match query.sort_by.as_str() {
-                "total" => (a.up_bytes + a.down_bytes).cmp(&(b.up_bytes + b.down_bytes)),
-                "time" => a.start_ts.cmp(&b.start_ts),
-                _ => (a.up_rate + a.down_rate).cmp(&(b.up_rate + b.down_rate)),
-            };
-            if query.desc {
-                ord.reverse()
-            } else {
-                ord
-            }
-        });
-
-        let cap = query.limit.clamp(10, 1000);
-        if list.len() > cap {
-            list.truncate(cap);
+            let active = rt.active_conns.clone();
+            drop(rt);
+            select_connections(active.iter(), query)
         }
-        list
     }
+}
+
+pub(crate) fn contains_ascii(value: &str, needle: &str) -> bool {
+    needle.is_empty()
+        || value
+            .as_bytes()
+            .windows(needle.len())
+            .any(|w| w.eq_ignore_ascii_case(needle.as_bytes()))
+}
+
+fn select_connections<'a>(
+    source: impl Iterator<Item = &'a LiveConnItem>,
+    query: &ConnViewQuery,
+) -> Vec<LiveConnItem> {
+    let needle = query.search.trim();
+    let protocol = query
+        .protocol
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| s.eq_ignore_ascii_case("tcp") || s.eq_ignore_ascii_case("udp"));
+    let mut list: Vec<_> = source
+        .filter(|item| {
+            let info = &item.info;
+            let meta = &info.meta;
+            if query.only_proxy && meta.proxy_type != 1
+                || protocol.is_some_and(|p| !info.protocol.eq_ignore_ascii_case(p))
+            {
+                return false;
+            }
+            needle.is_empty()
+                || [
+                    &meta.app_name,
+                    &info.raw_process,
+                    &meta.chain_full,
+                    &meta.domain,
+                    &meta.exit_node,
+                    &meta.rule_full,
+                ]
+                .iter()
+                .any(|s| contains_ascii(s, needle))
+        })
+        .collect();
+    let order = |a: &&LiveConnItem, b: &&LiveConnItem| {
+        let ord = match query.sort_by.as_str() {
+            "total" => (a.up_bytes + a.down_bytes).cmp(&(b.up_bytes + b.down_bytes)),
+            "time" => a.info.start_ts.cmp(&b.info.start_ts),
+            _ => (a.up_rate + a.down_rate).cmp(&(b.up_rate + b.down_rate)),
+        };
+        let ord = if query.desc { ord.reverse() } else { ord };
+        ord.then_with(|| b.closed_ts.cmp(&a.closed_ts))
+            .then_with(|| a.info.id.cmp(&b.info.id))
+    };
+    let cap = query.limit.clamp(10, 1000);
+    if list.len() > cap {
+        list.select_nth_unstable_by(cap, order);
+        list.truncate(cap);
+    }
+    list.sort_unstable_by(order);
+    list.into_iter().cloned().collect()
 }
 
 #[cfg(test)]
@@ -509,21 +530,26 @@ mod tests {
         start_ts: i64,
     ) -> LiveConnItem {
         LiveConnItem {
-            id: id.to_string(),
-            app_name: "Chrome".to_string(),
-            raw_process: "Chrome".to_string(),
-            icon_cache: None,
-            target: "example.com".to_string(),
-            rule: "MATCH".to_string(),
-            exit_node: exit_node.to_string(),
-            chain: chain.to_string(),
-            is_proxy: exit_node != "DIRECT",
-            protocol: "TCP".to_string(),
+            info: Arc::new(crate::collector::closed_ring::ConnIdentity {
+                id: id.into(),
+                meta: Arc::new(crate::collector::second_ring::SecondMeta {
+                    app_name: "Chrome".into(),
+                    domain: "example.com".into(),
+                    rule_full: "MATCH".into(),
+                    exit_node: exit_node.into(),
+                    chain_full: chain.into(),
+                    proxy_type: u8::from(exit_node != "DIRECT"),
+                    ..Default::default()
+                }),
+                protocol: "TCP".into(),
+                raw_process: "Chrome".into(),
+                icon_cache: None,
+                start_ts,
+            }),
             up_rate: 0,
             down_rate: 0,
             up_bytes,
             down_bytes,
-            start_ts,
             closed_ts: None,
         }
     }
@@ -625,9 +651,9 @@ mod tests {
         let report = classify_switch_connections(&check, live_after, switched_at + 5);
         assert_eq!(report.status, "active");
         assert_eq!(report.stale_total_count, 1);
-        assert_eq!(report.stale_connections[0].id, "c-old-1");
+        assert_eq!(report.stale_connections[0].info.id.as_ref(), "c-old-1");
         assert_eq!(report.new_total_count, 1);
-        assert_eq!(report.new_connections[0].id, "c-new-1");
+        assert_eq!(report.new_connections[0].info.id.as_ref(), "c-new-1");
         assert!(!report.truncated);
     }
 
@@ -710,14 +736,74 @@ mod tests {
 
         let report = classify_switch_connections(&check, live_after, switched_at + 3);
         assert_eq!(report.stale_total_count, 1);
-        assert_eq!(report.stale_connections[0].id, "c-window-old");
+        assert_eq!(report.stale_connections[0].info.id.as_ref(), "c-window-old");
         assert_eq!(report.new_total_count, 2);
         let new_ids: Vec<&str> = report
             .new_connections
             .iter()
-            .map(|c| c.id.as_str())
+            .map(|c| c.info.id.as_ref())
             .collect();
         assert!(new_ids.contains(&"c-same-sec-new"));
         assert!(new_ids.contains(&"c-after-old"));
+    }
+
+    #[test]
+    fn select_connections_filters_case_insensitively_and_truncates_top_k() {
+        let mut items = Vec::new();
+        for i in 0..40u64 {
+            let mut item = make_live_conn(
+                &format!("c-{i:02}"),
+                if i % 2 == 0 {
+                    "Proxy > 香港-01"
+                } else {
+                    "DIRECT"
+                },
+                if i % 2 == 0 { "香港-01" } else { "DIRECT" },
+                i * 10,
+                i * 100,
+                1_700_000_000 + i as i64,
+            );
+            item.up_rate = i;
+            item.down_rate = i * 5;
+            if i == 15 {
+                let mut info = (*item.info).clone();
+                info.protocol = "UDP".into();
+                item.info = Arc::new(info);
+            }
+            items.push(item);
+        }
+
+        // Top-10 proxy items matching UTF-8 exit node sorted by rate descending
+        let top = select_connections(
+            items.iter(),
+            &ConnViewQuery {
+                tab: "active".into(),
+                only_proxy: true,
+                protocol: Some("tcp".into()),
+                search: "香港".into(),
+                sort_by: "rate".into(),
+                desc: true,
+                limit: 10,
+            },
+        );
+        assert_eq!(top.len(), 10);
+        assert_eq!(top[0].info.id.as_ref(), "c-38");
+        assert_eq!(top[9].info.id.as_ref(), "c-20");
+
+        // Case-insensitive ASCII search matches domain & filters protocol
+        let udp_only = select_connections(
+            items.iter(),
+            &ConnViewQuery {
+                tab: "active".into(),
+                only_proxy: false,
+                protocol: Some("UDP".into()),
+                search: "ExAmPlE.CoM".into(),
+                sort_by: "total".into(),
+                desc: true,
+                limit: 10,
+            },
+        );
+        assert_eq!(udp_only.len(), 1);
+        assert_eq!(udp_only[0].info.id.as_ref(), "c-15");
     }
 }

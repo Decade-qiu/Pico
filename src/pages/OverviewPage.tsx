@@ -4,6 +4,7 @@ import {
   createResource,
   createSignal,
   For,
+  Index,
   type JSX,
   onCleanup,
   onMount,
@@ -87,6 +88,7 @@ import {
   isOpenCalendarRange,
   livePaused,
   manualRefresh,
+  manualRefreshTick,
   overviewOrigin,
   protocolFilter,
   proxyMode,
@@ -172,11 +174,28 @@ const RANK_LIMIT = 100;
 // IPC returns fresh objects on every tick. Preserve row identity for Solid's keyed
 // lists without mutating the immutable snapshots used by export and comparison.
 function createRankRows(source: () => DeltaRankItem[]) {
+  const batchSize = 24;
+  const [limit, setLimit] = createSignal(batchSize);
   const [rows, setRows] = createStore<DeltaRankItem[]>([]);
   createEffect(() => {
-    setRows(reconcile(source().map((row) => ({ ...row })), { key: "stableKey" }));
+    // The scroll panels have variable-height expanded children. Keep them mounted
+    // while bounding the initial DOM and the amount of keyed reconciliation.
+    const next = source().slice(0, limit());
+    setRows(reconcile(next.map((row) => ({ ...row })), { key: "stableKey" }));
   });
-  return rows;
+  const remaining = () => Math.min(batchSize, source().length - limit());
+  const More = () => (
+    <Show when={remaining() > 0}>
+      <button type="button"
+        class="w-full py-2 text-xs font-medium cursor-pointer tabular-nums hover:bg-[var(--surface-subtle)]"
+        style={{ color: "var(--accent)" }}
+        onClick={() => setLimit((n) => n + batchSize)}
+      >
+        {t("rank.showMore").replace("{n}", String(remaining()))}
+      </button>
+    </Show>
+  );
+  return { rows, More };
 }
 
 function rankCount(items: RankItem[] | undefined, total: number) {
@@ -641,22 +660,46 @@ export function OverviewPage() {
     }
   });
 
-  // If a main response was dropped while hidden on a fixed/paused view, refresh once when visible again.
+  // Keep exact accepted bounds for newly opened rows. Already open rows
+  // refresh on explicit changes and at most once every ten seconds on ticks.
+  const drillSelection = createMemo(() => [
+    rangeIntent(), zoomRange(), compareConfig(), activeDimensionFilter(), frozenAnchorTs(), manualRefreshTick(),
+  ]);
+  type DrillContext = { filter: TrafficFilter; halfOpen: boolean; day: boolean };
+  let latestDrill: (DrillContext & { selection: ReturnType<typeof drillSelection> }) | undefined;
+  let lastDrillUpdate = 0;
+  const [drillTick, setDrillTick] = createSignal(0);
   createEffect(() => {
-    if (windowVisible() && activePage() === "overview" && pendingRefreshOnShow) {
+    if (!windowVisible()) {
+      // On show, wait for the new rolling bounds before restarting open drill-downs.
+      if (!isFixedHistoryRange() && !livePaused()) latestDrill = undefined;
+    } else if (activePage() === "overview" && pendingRefreshOnShow) {
       pendingRefreshOnShow = false;
-      if (isFixedHistoryRange() || livePaused()) {
-        bumpRefresh();
-      }
+      if (isFixedHistoryRange() || livePaused()) bumpRefresh();
     }
   });
+
+  function acceptDrillSnapshot(selection: ReturnType<typeof drillSelection>, ctx: DrillContext) {
+    const now = performance.now();
+    const refresh = latestDrill?.selection !== selection || latestDrill.day !== ctx.day ||
+      now - lastDrillUpdate >= 10_000;
+    latestDrill = { ...ctx, selection };
+    if (refresh) {
+      lastDrillUpdate = now;
+      setDrillTick((tick) => tick + 1);
+    }
+  }
+  function drilldownContext() {
+    drillTick();
+    return windowVisible() && latestDrill?.selection === drillSelection() ? latestDrill : undefined;
+  }
 
   // Primary data fetch effect (strictly discards stale or hidden-window responses)
   createEffect(() => {
     const liveMode = isLiveRingMode();
     const pMode = proxyMode();
-    const tick = refreshTick();
-    void tick;
+    refreshTick();
+    const selection = drillSelection();
 
     if (liveMode) {
       const filter = {
@@ -667,7 +710,7 @@ export function OverviewPage() {
       setLoading(true);
       setQueryError(null);
 
-      void getOverviewSnapshot(filter, "root", pMode)
+      void getOverviewSnapshot(filter, "root", pMode, untrack(isAutoTicking))
         .then((snap) => {
           if (seq !== mainReqSeq) return;
           if (!windowVisible() || activePage() !== "overview") {
@@ -678,6 +721,7 @@ export function OverviewPage() {
           }
           pendingRefreshOnShow = false;
           setLiveSnap(snap);
+          acceptDrillSnapshot(selection, { filter, halfOpen: false, day: false });
           setQueryError(null);
           setLoading(false);
           setIsAutoTicking(false);
@@ -729,6 +773,16 @@ export function OverviewPage() {
         }
         pendingRefreshOnShow = false;
         setHistorySnap(snap);
+        const range = snap.range;
+        acceptDrillSnapshot(selection, {
+          filter: {
+            ...filter,
+            startTs: range.effectiveStartTs,
+            endTs: range.isFixedHistory ? range.effectiveEndTs : range.cutoffTs + 1,
+          },
+          halfOpen: true,
+          day: range.dataTier === "day",
+        });
 
         const syncDim = (
           dim: DimensionKind,
@@ -810,30 +864,12 @@ export function OverviewPage() {
     fetchSortedDimension(dim, next);
   };
 
-  // Resolved TrafficFilter for child drill-downs (uses exact active snapshot bounds, never re-clocks!)
-  const drilldownContext = createMemo<{ filter: TrafficFilter; halfOpen: boolean }>(() => {
-    if (isLiveRingMode()) {
-      return { filter: activeLiveTrafficFilter(), halfOpen: false };
-    }
-    const snap = historySnap();
-    const dimFilter = activeDimensionFilter();
-    const startTs = snap?.range.effectiveStartTs ?? Math.floor(Date.now() / 1000) - 3600;
-    const endTs = snap
-      ? snap.range.isFixedHistory
-        ? snap.range.effectiveEndTs
-        : snap.range.cutoffTs + 1
-      : Math.floor(Date.now() / 1000) + 1;
-    return {
-      filter: { startTs, endTs, ...dimFilter },
-      halfOpen: true,
-    };
-  });
-
   const [appProcesses] = createResource(
     () => {
       const id = expandedAppId();
-      if (id === null || (!isLiveRingMode() && historySnap()?.range.dataTier === "day")) return null;
+      if (id === null) return null;
       const ctx = drilldownContext();
+      if (!ctx || ctx.day) return null;
       return { filter: { ...ctx.filter, sorts: { app: appSort() } }, halfOpen: ctx.halfOpen, appId: id };
     },
     ({ filter, halfOpen, appId }) => getAppProcesses(filter, appId, halfOpen)
@@ -844,27 +880,25 @@ export function OverviewPage() {
       const root = expandedRootDomain();
       if (!root) return null;
       const ctx = drilldownContext();
+      if (!ctx) return null;
       return { filter: { ...ctx.filter, sorts: { domain: domainSort() } }, halfOpen: ctx.halfOpen, root };
     },
     ({ filter, halfOpen, root }) => getDomainChildren(filter, root, halfOpen)
   );
 
-  // Single-source auto-refresh (0% background CPU when hidden; fixed history never auto-refreshes;
-  // open ranges with compare ON refresh on minute boundaries; midnight rollover re-resolves open calendar ranges)
+  const isFixedMode = createMemo(
+    () => isFixedHistoryRange() || (!isLiveRingMode() && Boolean(historySnap()?.range.isFixedHistory))
+  );
+  const refreshSeconds = createMemo(() => {
+    const pref = appSettings().overviewRefreshSec;
+    if (isLiveRingMode()) return rollingPreset() === "1m" ? 1 : pref;
+    if (!pref || pref <= 0) return 0;
+    return Math.max(pref, compareMode() === "off" ? 5 : 60);
+  });
+
   createEffect(() => {
-    const fixed =
-      isFixedHistoryRange() || (!isLiveRingMode() && Boolean(historySnap()?.range.isFixedHistory));
-    if (livePaused() || !windowVisible() || fixed) return;
-
-    const prefSec = appSettings().overviewRefreshSec;
-    const live1m = isLiveRingMode() && rollingPreset() === "1m";
-    let effectiveSec = live1m ? 1 : prefSec;
-    if (!effectiveSec || effectiveSec <= 0) return;
-
-    // Heavy comparison on open ranges updates at minute boundary rather than every 1s
-    if (!isLiveRingMode() && compareMode() !== "off") {
-      effectiveSec = Math.max(effectiveSec, 60);
-    }
+    const effectiveSec = refreshSeconds();
+    if (livePaused() || !windowVisible() || isFixedMode() || effectiveSec <= 0) return;
 
     let lastDateStr = formatLocalDateInput(new Date());
     const timer = window.setInterval(() => {
@@ -1187,6 +1221,7 @@ export function OverviewPage() {
   const appRows = createRankRows(visibleApps);
   const domainRows = createRankRows(visibleDomains);
   const proxyRows = createRankRows(visibleProxies);
+  const positiveProxies = createMemo(() => visibleProxies().filter((p) => p.totalBytes > 0));
   const ruleRows = createRankRows(visibleRules);
 
   const sortedAppProcesses = createMemo(() =>
@@ -1236,20 +1271,19 @@ export function OverviewPage() {
     );
   });
 
-  const chipState = (kind: FilterChip["kind"], value: string): "include" | "exclude" | null => {
-    const found = chips().find((c) => c.kind === kind && c.value === value);
-    return found ? found.mode ?? "include" : null;
-  };
-
-  const isFixedMode = createMemo(
-    () => isFixedHistoryRange() || (!isLiveRingMode() && Boolean(historySnap()?.range.isFixedHistory))
-  );
+  const chipIndex = createMemo(() => {
+    const index = new Map<string, "include" | "exclude">();
+    for (const chip of chips()) index.set(`${chip.kind}:${chip.value}`, chip.mode ?? "include");
+    return index;
+  });
+  const chipState = (kind: FilterChip["kind"], value: string) =>
+    chipIndex().get(`${kind}:${value}`) ?? null;
 
   const isLiveActive = () =>
     !isFixedMode() &&
     !livePaused() &&
     latestTick().connected &&
-    (appSettings().overviewRefreshSec > 0 || (isLiveRingMode() && rollingPreset() === "1m"));
+    refreshSeconds() > 0;
 
   // Show unified second strip only when non-rolling range, zoom, compare, filters, billing origin, or coverage notice exist
   const hasCoverageNotice = createMemo(() => {
@@ -1386,13 +1420,7 @@ export function OverviewPage() {
               onClick={() => toggleLivePaused(historySnap()?.range.cutoffTs)}
               title={
                 isLiveActive()
-                  ? `${t("filter.liveTooltip")} (${
-                      isLiveRingMode() && rollingPreset() === "1m"
-                        ? "1s"
-                        : compareMode() !== "off"
-                        ? "60s"
-                        : `${appSettings().overviewRefreshSec}s`
-                    })`
+                  ? `${t("filter.liveTooltip")} (${refreshSeconds()}s)`
                   : t("filter.pausedTooltip")
               }
               class="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[10.5px] font-medium cursor-pointer transition-colors"
@@ -2031,9 +2059,9 @@ export function OverviewPage() {
                 style={{ background: "var(--rank-track)" }}
               >
                 <div
-                  class="h-full rounded-full transition-all duration-300"
+                  class="h-full origin-left rounded-full"
                   style={{
-                    width: `${Math.min(100, proxyPct())}%`,
+                    transform: `scaleX(${Math.min(100, proxyPct()) / 100})`,
                     background: "var(--accent)",
                   }}
                 />
@@ -2191,7 +2219,7 @@ export function OverviewPage() {
                 }
               >
                 <div class="divide-y" style={{ "border-color": "var(--separator-subtle)" }}>
-                  <For each={appRows}>
+                  <For each={appRows.rows}>
                     {(item, idx) => {
                       const expanded = () => expandedAppId() === item.id;
                       const state = () => chipState("app", item.key);
@@ -2378,9 +2406,9 @@ export function OverviewPage() {
                                   style={{ background: "var(--rank-track)" }}
                                 >
                                   <div
-                                    class="h-full rounded-full transition-all duration-300"
+                                    class="h-full origin-left rounded-full"
                                     style={{
-                                      width: `${pct()}%`,
+                                      transform: `scaleX(${pct() / 100})`,
                                       background: color(),
                                       opacity: state() === "include" ? 1 : 0.85,
                                     }}
@@ -2546,6 +2574,7 @@ export function OverviewPage() {
                     }}
                   </For>
 
+                  <appRows.More />
                   <RemainingTraffic page={appDim()} />
                 </div>
               </Show>
@@ -2591,7 +2620,7 @@ export function OverviewPage() {
                 }
               >
                 <div class="divide-y" style={{ "border-color": "var(--separator-subtle)" }}>
-                  <For each={domainRows}>
+                  <For each={domainRows.rows}>
                     {(item, idx) => {
                       const expanded = () => expandedRootDomain() === item.key;
                       const state = () => chipState("domain", item.key);
@@ -2761,9 +2790,9 @@ export function OverviewPage() {
                                 style={{ background: "var(--rank-track)" }}
                               >
                                 <div
-                                  class="h-full rounded-full transition-all duration-300"
+                                  class="h-full origin-left rounded-full"
                                   style={{
-                                    width: `${pct()}%`,
+                                    transform: `scaleX(${pct() / 100})`,
                                     background: color(),
                                     opacity: state() === "include" ? 1 : 0.85,
                                   }}
@@ -2921,6 +2950,7 @@ export function OverviewPage() {
                     }}
                   </For>
 
+                  <domainRows.More />
                   <RemainingTraffic page={domainDim()} />
                 </div>
               </Show>
@@ -2989,7 +3019,7 @@ export function OverviewPage() {
                 class="flex-1 overflow-y-auto no-scrollbar divide-y"
                 style={{ "border-color": "var(--separator-subtle)" }}
               >
-                <For each={ruleRows}>
+                <For each={ruleRows.rows}>
                   {(item, idx) => {
                     const state = () => chipState("rule", item.key);
                     const matchRule = () => isMatchRule(item);
@@ -3141,9 +3171,9 @@ export function OverviewPage() {
                           style={{ background: "var(--rank-track)" }}
                         >
                           <div
-                            class="h-full rounded-full transition-all duration-300"
+                            class="h-full origin-left rounded-full"
                             style={{
-                              width: `${pct()}%`,
+                              transform: `scaleX(${pct() / 100})`,
                               background: color(),
                               opacity: state() === "include" ? 1 : 0.85,
                             }}
@@ -3154,6 +3184,7 @@ export function OverviewPage() {
                   }}
                 </For>
 
+                <ruleRows.More />
                 <RemainingTraffic page={ruleDim()} />
               </div>
             </Show>
@@ -3226,12 +3257,12 @@ export function OverviewPage() {
                   class="w-full h-2.5 rounded-full overflow-hidden flex gap-[2px]"
                   style={{ background: "var(--rank-track)" }}
                 >
-                  <For each={proxyRows.filter((p) => p.totalBytes > 0)}>
+                  <Index each={positiveProxies()}>
                     {(item, idx) => {
                       const pDisplay = () =>
                         proxyMode() === "exit"
-                          ? maskProxyNode(item.name)
-                          : maskProxyGroup(item.name);
+                          ? maskProxyNode(item().name)
+                          : maskProxyGroup(item().name);
                       return (
                         <button
                           type="button"
@@ -3239,29 +3270,29 @@ export function OverviewPage() {
                             const kind = proxyMode() === "exit" ? "exitNode" : "entryGroup";
                             toggleChip({
                               kind,
-                              value: item.key,
-                              stableKey: item.key,
-                              label: item.name,
+                              value: item().key,
+                              stableKey: item().key,
+                              label: item().name,
                             });
                           }}
-                          title={`${pDisplay()}: ${formatBytes(item.totalBytes)} (${(
-                            item.share * 100
+                          title={`${pDisplay()}: ${formatBytes(item().totalBytes)} (${(
+                            item().share * 100
                           ).toFixed(1)}%)`}
-                          class="h-full first:rounded-l-full last:rounded-r-full transition-all duration-300 cursor-pointer hover:opacity-85"
+                          class="h-full first:rounded-l-full last:rounded-r-full cursor-pointer hover:opacity-85"
                           style={{
-                            width: `${Math.max(1.2, item.share * 100)}%`,
-                            background: barColorFor(idx()),
+                            width: `${Math.max(1.2, item().share * 100)}%`,
+                            background: barColorFor(idx),
                           }}
                         />
                       );
                     }}
-                  </For>
+                  </Index>
                 </div>
               </div>
 
               <div class="flex-1 overflow-y-auto no-scrollbar px-3.5 pb-3">
                 <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
-                  <For each={proxyRows}>
+                  <For each={proxyRows.rows}>
                     {(item, idx) => {
                       const kind = () =>
                         proxyMode() === "exit" ? "exitNode" : ("entryGroup" as const);
@@ -3378,9 +3409,9 @@ export function OverviewPage() {
                             style={{ background: "var(--rank-track)" }}
                           >
                             <div
-                              class="h-full rounded-full transition-all duration-300"
+                              class="h-full origin-left rounded-full"
                               style={{
-                                width: `${pct()}%`,
+                                transform: `scaleX(${pct() / 100})`,
                                 background: color(),
                               }}
                             />
@@ -3390,6 +3421,7 @@ export function OverviewPage() {
                     }}
                   </For>
                 </div>
+                <proxyRows.More />
                 <RemainingTraffic page={proxyDim()} />
               </div>
             </Show>

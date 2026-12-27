@@ -2595,6 +2595,7 @@ dependencies = [
  "cc",
  "chrono",
  "futures-util",
+ "hashlink",
  "parking_lot",
  "psl",
  "reqwest 0.12.28",

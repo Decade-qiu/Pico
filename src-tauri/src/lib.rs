@@ -97,6 +97,7 @@ pub fn run() {
             ipc::commands::discover_controllers,
             ipc::commands::get_system_capabilities,
             ipc::commands::set_process_monitor,
+            ipc::commands::set_process_query,
             ipc::commands::take_pending_navigation,
             ipc::channels::subscribe_system_monitor,
             ipc::commands::get_settings,

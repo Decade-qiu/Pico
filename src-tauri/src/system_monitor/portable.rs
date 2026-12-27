@@ -19,6 +19,40 @@ pub fn levels() -> (Sample, Sample) {
 }
 
 impl Sampler {
+    pub fn sample_processes(&mut self, private: bool) -> Result<ProcessSnapshot, &'static str> {
+        use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate};
+        let sys = &mut self.os.sys;
+        sys.refresh_processes_specifics(
+            ProcessesToUpdate::All,
+            true,
+            ProcessRefreshKind::nothing()
+                .without_tasks()
+                .with_cpu()
+                .with_memory()
+                .with_disk_usage(),
+        );
+        let rows: Vec<Proc> = sys
+            .processes()
+            .iter()
+            .map(|(pid, p)| Proc {
+                pid: pid.as_u32() as u64,
+                start: p.start_time(),
+                cpu: p.accumulated_cpu_time().saturating_mul(1000000),
+                bytes: p.memory(),
+                read: p.disk_usage().total_read_bytes,
+                written: p.disk_usage().total_written_bytes,
+            })
+            .collect();
+        self.processes
+            .read(&rows, Instant::now(), private, |proc_row| {
+                let p = sys.process(Pid::from_u32(proc_row.pid as u32))?;
+                (p.start_time() == proc_row.start).then(|| ProcessInfo {
+                    name: p.name().to_string_lossy().into_owned(),
+                    ..Default::default()
+                })
+            })
+    }
+
     pub fn sample(&mut self, src: Source, mode: u32, generation: u64) -> Sample {
         let sys = &mut self.os.sys;
         match src {
@@ -99,38 +133,9 @@ impl Sampler {
                 }
                 Ok(json!({"totalBytes":sys.total_memory(),"usedBytes":sys.used_memory()}))
             }
-            Source::Processes => {
-                use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate};
-                sys.refresh_processes_specifics(
-                    ProcessesToUpdate::All,
-                    true,
-                    ProcessRefreshKind::nothing()
-                        .without_tasks()
-                        .with_cpu()
-                        .with_memory()
-                        .with_disk_usage(),
-                );
-                let rows = sys
-                    .processes()
-                    .iter()
-                    .map(|(pid, p)| Proc {
-                        pid: pid.as_u32() as u64,
-                        start: p.start_time(),
-                        cpu: p.accumulated_cpu_time().saturating_mul(1000000),
-                        bytes: p.memory(),
-                        read: p.disk_usage().total_read_bytes,
-                        written: p.disk_usage().total_written_bytes,
-                    })
-                    .collect();
-                self.processes
-                    .read(rows, Instant::now(), mode != 0, |pid, start| {
-                        let p = sys.process(Pid::from_u32(pid as u32))?;
-                        (p.start_time() == start).then(|| ProcessInfo {
-                            name: p.name().to_string_lossy().into_owned(),
-                            ..Default::default()
-                        })
-                    })
-            }
+            Source::Processes => self
+                .sample_processes(mode != 0)
+                .map(|snap| snap.to_value(&ProcessQuery::default())),
             Source::Interfaces => self.rates.read(interfaces()?, Instant::now()),
             Source::Sensors | Source::Ssd | Source::BatteryTemp => sensors(mode, generation),
             Source::Volume => {

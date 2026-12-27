@@ -17,12 +17,26 @@ typedef struct {
     uint8_t bytes[32];
 } Packet;
 _Static_assert(sizeof(Packet) == 80 && offsetof(Packet, bytes) == 48, "SMC ABI");
-static BOOL call(io_connect_t port, Packet *in, Packet *out) {
-    size_t size = sizeof(Packet);
-    return IOConnectCallStructMethod(port, 2, in, sizeof(Packet), out, &size) == KERN_SUCCESS &&
-           size == sizeof(Packet) && !out->result;
+// Access is serialized by pico_sensors. Missing keys are normal, while
+// transport failures invalidate the user client and must be retried.
+static io_connect_t port;
+static BOOL disconnected;
+static void closeSMC(void) {
+    if (port) {
+        IOServiceClose(port);
+        port = 0;
+    }
 }
-static NSNumber *readKey(io_connect_t port, NSString *key, BOOL rpm, NSMutableDictionary *cache) {
+static BOOL call(Packet *in, Packet *out) {
+    size_t size = sizeof(Packet);
+    if (disconnected || IOConnectCallStructMethod(port, 2, in, sizeof(Packet), out, &size) != KERN_SUCCESS ||
+        size != sizeof(Packet)) {
+        disconnected = YES;
+        return NO;
+    }
+    return !out->result;
+}
+static NSNumber *readKey(NSString *key, BOOL rpm, NSMutableDictionary *cache) {
     Packet in = {}, out = {};
     if (key.length != 4)
         return nil;
@@ -32,13 +46,13 @@ static NSNumber *readKey(io_connect_t port, NSString *key, BOOL rpm, NSMutableDi
         [meta getBytes:&in.info length:sizeof(in.info)];
     else {
         in.command = 9;
-        if (!call(port, &in, &out))
+        if (!call(&in, &out))
             return nil;
         in.info = out.info;
         cache[key] = [NSData dataWithBytes:&in.info length:sizeof(in.info)];
     }
     in.command = 5;
-    if (in.info.size > 32 || !call(port, &in, &out))
+    if (in.info.size > 32 || !call(&in, &out))
         return nil;
     if ([key isEqual:@"FNum"])
         return in.info.size == 1 && in.info.type == 'ui8 ' ? @(out.bytes[0]) : nil;
@@ -84,12 +98,15 @@ char *pico_sensors(unsigned mask, uint64_t generation) {
         static NSMutableDictionary *meta, *known;
         static uint64_t cached;
         @synchronized([NSProcessInfo class]) {
+            static NSDictionary *keys;
+            static dispatch_once_t once;
+            dispatch_once(&once, ^{ keys = profile(); });
             if (!meta || cached != generation) {
+                closeSMC();
                 meta = [NSMutableDictionary dictionary];
                 known = [NSMutableDictionary dictionary];
                 cached = generation;
             }
-            NSDictionary *keys = profile();
             NSMutableDictionary *values = [NSMutableDictionary dictionary];
             if (!keys)
                 return pico_json(values);
@@ -116,15 +133,19 @@ char *pico_sensors(unsigned mask, uint64_t generation) {
             }
             if (!(mask & 23))
                 return pico_json(values);
-            io_service_t service =
-                IOServiceGetMatchingService(MACH_PORT_NULL, IOServiceMatching("AppleSMC"));
-            if (!service)
-                return pico_json(values);
-            io_connect_t port = 0;
-            kern_return_t code = IOServiceOpen(service, mach_task_self(), 0, &port);
-            IOObjectRelease(service);
-            if (code != KERN_SUCCESS)
-                return pico_json(values.count ? values : @{@"denied" : @YES});
+            if (!port) {
+                io_service_t service =
+                    IOServiceGetMatchingService(MACH_PORT_NULL, IOServiceMatching("AppleSMC"));
+                if (!service)
+                    return pico_json(values);
+                kern_return_t code = IOServiceOpen(service, mach_task_self(), 0, &port);
+                IOObjectRelease(service);
+                if (code != KERN_SUCCESS) {
+                    port = 0;
+                    return pico_json(values.count ? values : @{@"denied" : @YES});
+                }
+                disconnected = NO;
+            }
             // A known key can return a temporary invalid value after wake. Allow
             // the scheduler to retry it without polling unknown hardware.
             BOOL foundKey = NO;
@@ -134,7 +155,7 @@ char *pico_sensors(unsigned mask, uint64_t generation) {
                     NSArray *candidates = known[name] ?: [keys[name] componentsSeparatedByString:@" "];
                     NSMutableArray *available = [NSMutableArray array];
                     for (NSString *key in candidates) {
-                        NSNumber *value = readKey(port, key, NO, meta);
+                        NSNumber *value = readKey(key, NO, meta);
                         if (meta[key])
                             [available addObject:key];
                         if (value && [value doubleValue] > [values[name] doubleValue])
@@ -146,17 +167,19 @@ char *pico_sensors(unsigned mask, uint64_t generation) {
                 bit <<= 1;
             }
             if (mask & 16) {
-                int n = [readKey(port, @"FNum", YES, meta) intValue];
+                int n = [readKey(@"FNum", YES, meta) intValue];
                 foundKey |= n > 0;
                 for (int i = 0; i < MIN(n, 10); i++) {
-                    NSNumber *rpm = readKey(port, [NSString stringWithFormat:@"F%dAc", i], YES, meta);
+                    NSNumber *rpm = readKey([NSString stringWithFormat:@"F%dAc", i], YES, meta);
                     if (rpm)
                         values[[NSString stringWithFormat:@"fan%d", i + 1]] = rpm;
                 }
             }
-            IOServiceClose(port);
-            if (foundKey && !values.count)
+            if (disconnected || (foundKey && !values.count)) {
+                closeSMC();
+                meta = nil;
                 return pico_json(@{@"retry" : @YES});
+            }
             return pico_json(values);
         }
     }

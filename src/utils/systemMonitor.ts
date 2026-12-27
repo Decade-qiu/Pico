@@ -9,7 +9,7 @@ import type {
 
 export type Point = MonitorPoint;
 
-export function appendPoint(data: Point[], point: Point[]): Point[] {
+export function appendPoint(data: Point[], point: Point[], maxGapMs = 1800): Point[] {
   if (!point.length) return data;
   const next = data.slice();
   for (const p of point) {
@@ -17,7 +17,7 @@ export function appendPoint(data: Point[], point: Point[]): Point[] {
     if (previous !== undefined) {
       if (p[0] === previous) continue;
       if (p[0] < previous) next.length = 0;
-      if (p[0] - previous > 1800) next.push([previous + 1000, null, null]);
+      if (p[0] - previous > maxGapMs) next.push([previous + 1000, null, null]);
     }
     next.push(p);
   }
@@ -49,13 +49,14 @@ export function reorder(items: Metric[], from: Metric, to: Metric) {
   return copy;
 }
 
-export function networkSeries(rows: NetworkPoint[], key: string) {
+export function networkSeries(rows: NetworkPoint[], key: string, maxGapMs = 1800) {
   return appendPoint(
     [],
     rows.map(([ts, rates]) => {
       const values = rates[key];
       return [ts, values?.[0] ?? null, values?.[1] ?? null];
     }),
+    maxGapMs,
   );
 }
 

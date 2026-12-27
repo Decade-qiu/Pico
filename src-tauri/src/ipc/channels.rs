@@ -11,7 +11,7 @@ use tauri::State;
 pub struct WaveSubInit {
     pub sub_id: u64,
     pub initial: RealtimeWaveTick,
-    pub history: (Vec<i64>, Vec<u64>, Vec<u64>),
+    pub history: Option<(Vec<i64>, Vec<u64>, Vec<u64>)>,
 }
 
 fn compute_wave_history_end_ts(initial: &RealtimeWaveTick, paused: bool, now_ts: i64) -> i64 {
@@ -30,6 +30,7 @@ fn compute_wave_history_end_ts(initial: &RealtimeWaveTick, paused: bool, now_ts:
 pub fn subscribe_realtime_wave(
     state: State<'_, Arc<AppState>>,
     on_event: Channel<RealtimeWaveTick>,
+    include_history: Option<bool>,
 ) -> WaveSubInit {
     let id = state.next_sub_id.fetch_add(1, Ordering::Relaxed);
     // Register before reading runtime state so no live tick can be missed between snapshotting
@@ -41,11 +42,13 @@ pub fn subscribe_realtime_wave(
         let rt = state.runtime.read();
         let initial = rt.latest_tick.clone();
         let end_ts = compute_wave_history_end_ts(&initial, paused, now_ts);
-        let history = rt.second_ring.recent_rate_series(end_ts, 60);
+        let ring = rt.second_ring.clone();
+        drop(rt);
+        let history = include_history
+            .unwrap_or(true)
+            .then(|| ring.recent_rate_series(end_ts, 60));
         (initial, history)
     };
-    // Flush any minute buckets buffered during headless 30s batching as soon as UI subscribes
-    state.trigger_flush_async();
     WaveSubInit {
         sub_id: id,
         initial,

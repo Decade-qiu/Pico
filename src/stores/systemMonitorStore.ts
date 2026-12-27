@@ -1,7 +1,7 @@
 import { batch, createEffect, createMemo, createRoot, createSignal, onCleanup } from "solid-js";
 import { subscribeSystemMonitor } from "../ipc/channels";
-import { setProcessMonitor } from "../ipc/commands";
-import type { MonitorFrame, NetworkPoint, ProcessControl, SystemSamples } from "../ipc/types";
+import { setProcessMonitor, setProcessQuery } from "../ipc/commands";
+import type { MonitorFrame, NetworkPoint, ProcessControl, ProcessQuery, SystemSamples } from "../ipc/types";
 import {
   appendPoint,
   createExclusiveTimeout,
@@ -12,9 +12,7 @@ import {
 import { activePage, windowVisible } from "./appStore";
 import { privacyMode } from "./privacyStore";
 
-// Keep the most recent frame while changing pages. The IPC subscription stays
-// up through the process-list grace period; the first frame on reconnect
-// replaces all trends.
+// Only a visible, unfocused panel gets process grace. A reconnect replaces all trends.
 export const systemMonitor = createRoot((dispose) => {
   import.meta.hot?.dispose(() => {
     grace.clear();
@@ -30,18 +28,20 @@ export const systemMonitor = createRoot((dispose) => {
   const [interfaces, setInterfaces] = createSignal<NetworkPoint[]>([]);
   const [key, setKey] = createSignal("");
   // Only the expanded network chart subscribes to this projection.
-  const network = () => networkSeries(interfaces(), key());
+  // History includes tray samples up to five seconds apart.
+  const trayGapMs = 5800;
+  const network = () => networkSeries(interfaces(), key(), trayGapMs);
   const [subscription, setSubscription] = createSignal<number>();
   const [processesActive, setProcessesActive] = createSignal(false);
   const [processesWanted, setProcessesWanted] = createSignal(false);
   const [graceActive, setGraceActive] = createSignal(false);
   let revision = 0;
+  let queryRevision = 0;
+  let lastQuery: Omit<ProcessQuery, "revision"> | undefined;
   let graceDeadline = 0;
   const grace = createExclusiveTimeout();
   const visible = () => activePage() === "system" && windowVisible();
-  // Memo so leaving the page or starting the list does not retrigger subscribe:
-  // Solid would otherwise re-run on either signal even when the OR stays true.
-  const subscribed = createMemo(() => visible() || processesWanted());
+  const subscribed = createMemo(visible);
 
   function clearGrace() {
     grace.clear();
@@ -52,7 +52,27 @@ export const systemMonitor = createRoot((dispose) => {
   function clearProcesses() {
     setProcessesWanted(false);
     setProcessesActive(false);
+    lastQuery = undefined;
     setSamples((prev) => (prev?.processes ? { ...prev, processes: undefined } : prev));
+  }
+
+  function updateProcessQuery(next: Omit<ProcessQuery, "revision">, force = false) {
+    if (
+      !force &&
+      lastQuery &&
+      lastQuery.query === next.query &&
+      lastQuery.sortBy === next.sortBy &&
+      lastQuery.desc === next.desc &&
+      lastQuery.offset === next.offset &&
+      lastQuery.limit === next.limit
+    ) {
+      return;
+    }
+    lastQuery = { ...next };
+    const id = subscription();
+    if (id === undefined || !processesWanted()) return;
+    const payload: ProcessQuery = { ...next, revision: ++queryRevision };
+    void setProcessQuery(id, payload).catch(() => {});
   }
 
   function pauseNative() {
@@ -115,7 +135,13 @@ export const systemMonitor = createRoot((dispose) => {
       setProcessesWanted(true);
       setProcessesActive(true);
       clearGrace();
-      void setProcessMonitor(id, control).catch((e) => {
+      void setProcessMonitor(id, control)
+        .then(() => {
+          if (subscription() === id && lastQuery) {
+            updateProcessQuery(lastQuery, true);
+          }
+        })
+        .catch((e) => {
         if (subscription() !== id || control.revision !== revision) return;
         // Focus can lag visibility when returning from the background. Keep the
         // opened list and retry on the next focus instead of collapsing it.
@@ -167,8 +193,8 @@ export const systemMonitor = createRoot((dispose) => {
       if (key() && next.interfaces?.value && !next.interfaces.value.some((r) => r.key === key())) {
         setKey("");
       }
-      setCpu((prev) => appendPoint(history.full ? [] : prev, history.cpu));
-      setMemory((prev) => appendPoint(history.full ? [] : prev, history.memory));
+      setCpu((prev) => appendPoint(history.full ? [] : prev, history.cpu, trayGapMs));
+      setMemory((prev) => appendPoint(history.full ? [] : prev, history.memory, trayGapMs));
       setInterfaces((prev) => {
         const first = history.network[0]?.[0];
         const reset = history.full || (first !== undefined && first < (prev.at(-1)?.[0] ?? 0));
@@ -180,8 +206,7 @@ export const systemMonitor = createRoot((dispose) => {
   }
 
   createEffect(() => {
-    if (visible()) resumeIfWanted();
-    else startGrace();
+    if (visible() && document.hasFocus()) resumeIfWanted();
   });
 
   createEffect(() => {
@@ -191,6 +216,7 @@ export const systemMonitor = createRoot((dispose) => {
     clearGrace();
     clearProcesses();
     revision = 0;
+    queryRevision = 0;
     if (!alive) return;
     let disposed = false;
     let timer: number | undefined;
@@ -254,6 +280,7 @@ export const systemMonitor = createRoot((dispose) => {
     processesActive,
     processesWanted,
     setProcesses,
+    setProcessQuery: updateProcessQuery,
     connected: () => subscription() !== undefined,
     ready: () => Boolean(platform() && snapshot()),
     cpu,

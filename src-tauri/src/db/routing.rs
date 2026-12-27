@@ -816,17 +816,18 @@ pub fn query_entity_profile_with_plan(
             filter.end_ts,
             last_hourly,
             last_daily,
-            false,
+            filter.has_process_filter(),
         );
         let base_joins = format!(
-            "FROM {}
-             JOIN dim_apps a ON f.app_id = a.id
-             JOIN dim_domains d ON f.domain_id = d.id
-             JOIN dim_domains dr ON d.root_id = dr.id
-             JOIN dim_proxies p ON f.proxy_id = p.id
-             JOIN dim_rules r ON f.rule_id = r.id",
-            fact_source.sql
+            "FROM {} JOIN dim_proxies p ON f.proxy_id=p.id {}",
+            fact_source.sql,
+            filter.domain_joins()
         );
+        let related_domains = if filter.domain_joins().is_empty() {
+            "JOIN dim_domains d ON f.domain_id=d.id JOIN dim_domains dr ON d.root_id=dr.id"
+        } else {
+            ""
+        };
         let (where_sql, params_sql) = build_where(
             &filter,
             fact_source.effective_start_ts,
@@ -843,7 +844,7 @@ pub fn query_entity_profile_with_plan(
              GROUP BY f.bucket_ts, p.exit_node, p.proxy_type, f.protocol"
         );
         {
-            let mut stmt = tx.prepare(&drift_sql).map_err(|e| e.to_string())?;
+            let mut stmt = tx.prepare_cached(&drift_sql).map_err(|e| e.to_string())?;
             let rows = stmt
                 .query_map(params_from_iter(params_sql.clone()), |r| {
                     Ok((
@@ -876,7 +877,7 @@ pub fn query_entity_profile_with_plan(
                     SUM(CASE WHEN f.protocol = 1 THEN f.up_bytes + f.down_bytes ELSE 0 END),
                     SUM(CASE WHEN f.protocol = 2 THEN f.up_bytes + f.down_bytes ELSE 0 END),
                     SUM(f.conn_count)
-             {base_joins}
+             {base_joins} JOIN dim_rules r ON f.rule_id=r.id
              WHERE {where_sql}
              GROUP BY r.rule_full, r.rule_type, p.chain_full, p.entry_group, p.exit_node, p.proxy_type
              ORDER BY (SUM(f.up_bytes) + SUM(f.down_bytes)) DESC, r.rule_full ASC
@@ -884,7 +885,7 @@ pub fn query_entity_profile_with_plan(
         );
         {
             let denom = totals.total_bytes.max(1) as f64;
-            let mut stmt = tx.prepare(&routes_sql).map_err(|e| e.to_string())?;
+            let mut stmt = tx.prepare_cached(&routes_sql).map_err(|e| e.to_string())?;
             let rows = stmt
                 .query_map(params_from_iter(params_sql.clone()), |r| {
                     let up = r.get::<_, i64>(6)? as u64;
@@ -915,7 +916,7 @@ pub fn query_entity_profile_with_plan(
             let rel_sql = format!(
                 "SELECT dr.domain, dr.is_ip, r.rule_full, p.exit_node, p.proxy_type,
                         SUM(f.up_bytes), SUM(f.down_bytes), SUM(f.conn_count)
-                 {base_joins}
+                 {base_joins} {related_domains} JOIN dim_rules r ON f.rule_id=r.id
                  WHERE {where_sql}
                  GROUP BY dr.domain, dr.is_ip, r.rule_full, p.exit_node, p.proxy_type"
             );
@@ -930,7 +931,7 @@ pub fn query_entity_profile_with_plan(
                 FxHashMap<String, u64>,
             );
             let mut acc: FxHashMap<String, RelDomAcc> = FxHashMap::default();
-            let mut stmt = tx.prepare(&rel_sql).map_err(|e| e.to_string())?;
+            let mut stmt = tx.prepare_cached(&rel_sql).map_err(|e| e.to_string())?;
             let rows = stmt
                 .query_map(params_from_iter(params_sql.clone()), |r| {
                     Ok((
@@ -1012,7 +1013,7 @@ pub fn query_entity_profile_with_plan(
             let rel_sql = format!(
                 "SELECT a.id, a.app_key, a.display_name, a.icon_cache, r.rule_full, p.exit_node, p.proxy_type,
                         SUM(f.up_bytes), SUM(f.down_bytes), SUM(f.conn_count)
-                 {base_joins}
+                 {base_joins} JOIN dim_apps a ON f.app_id=a.id JOIN dim_rules r ON f.rule_id=r.id
                  WHERE {where_sql}
                  GROUP BY a.id, a.app_key, a.display_name, a.icon_cache, r.rule_full, p.exit_node, p.proxy_type"
             );
@@ -1029,7 +1030,7 @@ pub fn query_entity_profile_with_plan(
                 FxHashMap<String, u64>,
             );
             let mut acc: FxHashMap<u32, RelAppAcc> = FxHashMap::default();
-            let mut stmt = tx.prepare(&rel_sql).map_err(|e| e.to_string())?;
+            let mut stmt = tx.prepare_cached(&rel_sql).map_err(|e| e.to_string())?;
             let rows = stmt
                 .query_map(params_from_iter(params_sql.clone()), |r| {
                     Ok((
@@ -1143,7 +1144,7 @@ pub fn query_entity_profile_with_plan(
                          LIMIT {MAX_PROFILE_SUB_ITEMS}",
                         proc_source.sql
                     );
-                    let mut stmt = tx.prepare(&proc_sql).map_err(|e| e.to_string())?;
+                    let mut stmt = tx.prepare_cached(&proc_sql).map_err(|e| e.to_string())?;
                     let rows = stmt
                         .query_map(params_from_iter(proc_params), |r| {
                             let up = r.get::<_, i64>(2)? as u64;
@@ -1187,7 +1188,7 @@ pub fn query_entity_profile_with_plan(
                          LIMIT {MAX_PROFILE_SUB_ITEMS}",
                         proc_source.sql
                     );
-                    let mut stmt = tx.prepare(&proc_sql).map_err(|e| e.to_string())?;
+                    let mut stmt = tx.prepare_cached(&proc_sql).map_err(|e| e.to_string())?;
                     let rows = stmt
                         .query_map(
                             [
@@ -1227,7 +1228,7 @@ pub fn query_entity_profile_with_plan(
                  ORDER BY (SUM(f.up_bytes) + SUM(f.down_bytes)) DESC, d.domain ASC
                  LIMIT {MAX_PROFILE_SUB_ITEMS}"
             );
-            let mut stmt = tx.prepare(&sub_sql).map_err(|e| e.to_string())?;
+            let mut stmt = tx.prepare_cached(&sub_sql).map_err(|e| e.to_string())?;
             let rows = stmt
                 .query_map(params_from_iter(params_sql), |r| {
                     let up = r.get::<_, i64>(1)? as u64;
@@ -1348,103 +1349,105 @@ pub fn entity_profile_from_ring(
         }
         let sidx = find_slot_index(&slot_defs, frame.ts);
         for d in &frame.deltas {
-            if !SecondRingBuffer::matches_filters(&d.meta, &filter, false) {
+            let Some(meta) = ring.meta(d.meta_id) else {
+                continue;
+            };
+            if !SecondRingBuffer::matches_filters(meta, &filter, false) {
                 continue;
             }
             let matched = if is_app {
                 if let Some(aid) = request.app_id {
-                    d.meta.app_id == aid
+                    meta.app_id == aid
                 } else if let Some(ref akey) = request.app_key {
-                    d.meta.app_key == *akey
+                    meta.app_key == *akey
                 } else if let Some(ref aname) = request.app_name {
-                    d.meta.app_name.eq_ignore_ascii_case(aname)
+                    meta.app_name.eq_ignore_ascii_case(aname)
                 } else {
                     false
                 }
             } else {
                 target_domain
                     .as_deref()
-                    .is_some_and(|td| d.meta.root_domain == td || d.meta.domain == td)
+                    .is_some_and(|td| meta.root_domain == td || meta.domain == td)
             };
             if !matched {
                 continue;
             }
             if is_app {
-                resolved_app_id = Some(d.meta.app_id);
-                resolved_app_key = Some(d.meta.app_key.clone());
-                display_name = d.meta.app_name.clone();
+                resolved_app_id = Some(meta.app_id);
+                resolved_app_key = Some(meta.app_key.clone());
+                display_name = meta.app_name.clone();
                 if icon_cache.is_none() {
-                    icon_cache = app_icons.get(&d.meta.app_id).cloned();
+                    icon_cache = app_icons.get(&meta.app_id).cloned();
                 }
             }
 
             let tot = d.up_bytes + d.down_bytes;
+            let conn_count = u64::from(d.conn_count);
             record_totals(
                 &mut totals,
-                d.meta.proxy_type,
-                d.meta.protocol,
+                meta.proxy_type,
+                meta.protocol,
                 d.up_bytes,
                 d.down_bytes,
-                d.conn_count,
+                conn_count,
             );
             if let Some(idx) = sidx {
                 let e = slot_exits[idx]
-                    .entry((d.meta.exit_node.clone(), d.meta.proxy_type))
+                    .entry((meta.exit_node.clone(), meta.proxy_type))
                     .or_default();
                 e.0 += d.up_bytes;
                 e.1 += d.down_bytes;
             }
             let re = route_acc
                 .entry((
-                    d.meta.rule_full.clone(),
-                    d.meta.rule_type.clone(),
-                    d.meta.chain_full.clone(),
-                    d.meta.entry_group.clone(),
-                    d.meta.exit_node.clone(),
-                    d.meta.proxy_type,
+                    meta.rule_full.clone(),
+                    meta.rule_type.clone(),
+                    meta.chain_full.clone(),
+                    meta.entry_group.clone(),
+                    meta.exit_node.clone(),
+                    meta.proxy_type,
                 ))
                 .or_default();
             re.0 += d.up_bytes;
             re.1 += d.down_bytes;
-            if d.meta.protocol == 1 {
+            if meta.protocol == 1 {
                 re.2 += tot;
-            } else if d.meta.protocol == 2 {
+            } else if meta.protocol == 2 {
                 re.3 += tot;
             }
-            re.4 += d.conn_count;
+            re.4 += conn_count;
 
             if is_app {
-                let rel = rel_acc
-                    .entry(d.meta.root_domain.clone())
-                    .or_insert_with(|| {
-                        (
-                            None,
-                            d.meta.root_domain.clone(),
-                            d.meta.root_domain.clone(),
-                            None,
-                            d.meta.is_ip,
-                            0,
-                            0,
-                            0,
-                            0,
-                            0,
-                            FxHashMap::default(),
-                            FxHashMap::default(),
-                        )
-                    });
+                let rel = rel_acc.entry(meta.root_domain.clone()).or_insert_with(|| {
+                    (
+                        None,
+                        meta.root_domain.clone(),
+                        meta.root_domain.clone(),
+                        None,
+                        meta.is_ip,
+                        0,
+                        0,
+                        0,
+                        0,
+                        0,
+                        FxHashMap::default(),
+                        FxHashMap::default(),
+                    )
+                });
                 rel.5 += d.up_bytes;
                 rel.6 += d.down_bytes;
-                if d.meta.proxy_type == PROXY_TYPE_PROXY {
+                if meta.proxy_type == PROXY_TYPE_PROXY {
                     rel.7 += tot;
-                } else if d.meta.proxy_type == PROXY_TYPE_DIRECT {
+                } else if meta.proxy_type == PROXY_TYPE_DIRECT {
                     rel.8 += tot;
                 }
-                rel.9 += d.conn_count;
-                *rel.10.entry(d.meta.rule_full.clone()).or_default() += tot;
-                *rel.11.entry(d.meta.exit_node.clone()).or_default() += tot;
+                rel.9 += conn_count;
+                *rel.10.entry(meta.rule_full.clone()).or_default() += tot;
+                *rel.11.entry(meta.exit_node.clone()).or_default() += tot;
 
-                let se = sub_acc.entry(d.meta.process_name.clone()).or_insert((
-                    Some(d.meta.process_id),
+                let se = sub_acc.entry(meta.process_name.clone()).or_insert((
+                    Some(meta.process_id),
                     0,
                     0,
                     0,
@@ -1453,19 +1456,19 @@ pub fn entity_profile_from_ring(
                 ));
                 se.1 += d.up_bytes;
                 se.2 += d.down_bytes;
-                if d.meta.proxy_type == PROXY_TYPE_PROXY {
+                if meta.proxy_type == PROXY_TYPE_PROXY {
                     se.3 += tot;
-                } else if d.meta.proxy_type == PROXY_TYPE_DIRECT {
+                } else if meta.proxy_type == PROXY_TYPE_DIRECT {
                     se.4 += tot;
                 }
-                se.5 += d.conn_count;
+                se.5 += conn_count;
             } else {
-                let rel = rel_acc.entry(d.meta.app_key.clone()).or_insert_with(|| {
+                let rel = rel_acc.entry(meta.app_key.clone()).or_insert_with(|| {
                     (
-                        Some(d.meta.app_id),
-                        d.meta.app_key.clone(),
-                        d.meta.app_name.clone(),
-                        app_icons.get(&d.meta.app_id).cloned(),
+                        Some(meta.app_id),
+                        meta.app_key.clone(),
+                        meta.app_name.clone(),
+                        app_icons.get(&meta.app_id).cloned(),
                         false,
                         0,
                         0,
@@ -1478,27 +1481,27 @@ pub fn entity_profile_from_ring(
                 });
                 rel.5 += d.up_bytes;
                 rel.6 += d.down_bytes;
-                if d.meta.proxy_type == PROXY_TYPE_PROXY {
+                if meta.proxy_type == PROXY_TYPE_PROXY {
                     rel.7 += tot;
-                } else if d.meta.proxy_type == PROXY_TYPE_DIRECT {
+                } else if meta.proxy_type == PROXY_TYPE_DIRECT {
                     rel.8 += tot;
                 }
-                rel.9 += d.conn_count;
-                *rel.10.entry(d.meta.rule_full.clone()).or_default() += tot;
-                *rel.11.entry(d.meta.exit_node.clone()).or_default() += tot;
+                rel.9 += conn_count;
+                *rel.10.entry(meta.rule_full.clone()).or_default() += tot;
+                *rel.11.entry(meta.exit_node.clone()).or_default() += tot;
 
-                if !d.meta.is_ip {
+                if !meta.is_ip {
                     let se = sub_acc
-                        .entry(d.meta.domain.clone())
+                        .entry(meta.domain.clone())
                         .or_insert((None, 0, 0, 0, 0, 0));
                     se.1 += d.up_bytes;
                     se.2 += d.down_bytes;
-                    if d.meta.proxy_type == PROXY_TYPE_PROXY {
+                    if meta.proxy_type == PROXY_TYPE_PROXY {
                         se.3 += tot;
-                    } else if d.meta.proxy_type == PROXY_TYPE_DIRECT {
+                    } else if meta.proxy_type == PROXY_TYPE_DIRECT {
                         se.4 += tot;
                     }
-                    se.5 += d.conn_count;
+                    se.5 += conn_count;
                 }
             }
         }

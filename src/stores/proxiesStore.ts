@@ -1,4 +1,5 @@
-import { createSignal } from "solid-js";
+import { batch, createSignal } from "solid-js";
+import { createStore, reconcile } from "solid-js/store";
 import { t } from "../i18n";
 import {
   closeSwitchConnections,
@@ -14,10 +15,10 @@ import {
 } from "../ipc/commands";
 import type {
   ProxiesSnapshotDto,
-  ProxyNodeDto,
   SwitchCheckReportDto,
   SwitchCheckSummaryDto,
 } from "../ipc/types";
+import { createThrottledBatcher, DELAY_BATCH_MS, isBuiltinNode } from "../utils/proxies";
 import { setAppSettings, updateAppSettingsPatch } from "./appStore";
 import { maskProxyGroup, maskSubscriptionName, privacyMode } from "./privacyStore";
 
@@ -51,10 +52,13 @@ const [proxiesSnapshot, setProxiesSnapshot] = createSignal<ProxiesSnapshotDto | 
 const [loadingProxies, setLoadingProxies] = createSignal(false);
 const [proxiesError, setProxiesError] = createSignal<string | null>(null);
 const [proxySearch, _setProxySearch] = createSignal("");
-const [testingGroups, setTestingGroups] = createSignal<Record<string, boolean>>({});
-const [testingNodes, setTestingNodes] = createSignal<Record<string, boolean>>({});
-const [timedOutNodes, setTimedOutNodes] = createSignal<Record<string, boolean>>({});
-const [switchingGroups, setSwitchingGroups] = createSignal<Record<string, boolean>>({});
+// Per-key reactive stores: updating one node's test state or latency only
+// invalidates the cards/groups referencing that specific key.
+const [testingGroups, setTestingGroups] = createStore<Record<string, boolean>>({});
+const [testingNodes, setTestingNodes] = createStore<Record<string, boolean>>({});
+const [timedOutNodes, setTimedOutNodes] = createStore<Record<string, boolean>>({});
+const [switchingGroups, setSwitchingGroups] = createStore<Record<string, boolean>>({});
+const [nodeDelays, setNodeDelays] = createStore<Record<string, number | undefined>>({});
 const [updatingProviderId, setUpdatingProviderId] = createSignal<string | null>(null);
 const [refreshingProfileId, setRefreshingProfileId] = createSignal<string | null>(null);
 const [collapsedGroups, _setCollapsedGroups] = createSignal<Record<string, boolean>>(
@@ -74,6 +78,38 @@ const [switchCheckLoading, setSwitchCheckLoading] = createSignal(false);
 let noticeTimer: number | undefined;
 let snapshotReqSeq = 0;
 let switchInspectSeq = 0;
+
+interface DelayPatch {
+  delay: number | undefined;
+  timedOut: boolean;
+}
+
+const delayBatcher = createThrottledBatcher<string, DelayPatch>(DELAY_BATCH_MS, (entries) => {
+  batch(() => {
+    for (const [name, patch] of entries) {
+      setNodeDelays(name, patch.delay);
+      setTimedOutNodes(name, patch.timedOut);
+    }
+  });
+});
+
+function applyFreshSnapshot(snap: ProxiesSnapshotDto) {
+  delayBatcher.clear();
+  const nextDelays: Record<string, number | undefined> = {};
+  const nextTimedOut: Record<string, boolean> = {};
+  for (const [name, node] of Object.entries(snap.nodes)) {
+    const valid = node.delay && node.delay > 0 ? node.delay : undefined;
+    nextDelays[name] = valid;
+    if (valid === undefined && timedOutNodes[name]) {
+      nextTimedOut[name] = true;
+    }
+  }
+  batch(() => {
+    setNodeDelays(reconcile(nextDelays));
+    setTimedOutNodes(reconcile(nextTimedOut));
+    setProxiesSnapshot(snap);
+  });
+}
 
 function flashProxyError(error: unknown) {
   flashProxyNotice(false, () => privacyMode() ? t("privacy.error") : String(error));
@@ -166,7 +202,7 @@ export async function loadProxiesSnapshot(force = false) {
   try {
     const snap = await getProxiesSnapshot();
     if (reqId === snapshotReqSeq) {
-      setProxiesSnapshot(snap);
+      applyFreshSnapshot(snap);
     }
   } catch (e) {
     if (reqId === snapshotReqSeq) {
@@ -180,14 +216,14 @@ export async function loadProxiesSnapshot(force = false) {
 }
 
 export async function handleSelectProxyNode(groupName: string, nodeName: string) {
-  if (switchingGroups()[groupName]) return;
+  if (switchingGroups[groupName]) return;
   const snap = proxiesSnapshot();
   if (!snap) return;
   const targetGroup = snap.groups.find((g) => g.name === groupName);
   if (!targetGroup || targetGroup.now === nodeName) return;
 
   const prevNow = targetGroup.now;
-  setSwitchingGroups((prev) => ({ ...prev, [groupName]: true }));
+  setSwitchingGroups(groupName, true);
 
   const patchNow = (nextNow?: string) => {
     setProxiesSnapshot((prev) => {
@@ -234,11 +270,7 @@ export async function handleSelectProxyNode(groupName: string, nodeName: string)
     patchNow(prevNow);
     flashProxyError(e);
   } finally {
-    setSwitchingGroups((prev) => {
-      const next = { ...prev };
-      delete next[groupName];
-      return next;
-    });
+    setSwitchingGroups(groupName, false);
   }
 }
 
@@ -325,57 +357,31 @@ export async function handleToggleFavoriteNode(nodeName: string) {
 }
 
 export async function handleTestSingleNode(nodeName: string) {
-  if (testingNodes()[nodeName]) return;
-  setTestingNodes((prev) => ({ ...prev, [nodeName]: true }));
+  if (testingNodes[nodeName]) return;
+  const epoch = snapshotReqSeq;
+  setTestingNodes(nodeName, true);
   try {
     const delay = await testProxyDelay(nodeName);
+    if (epoch !== snapshotReqSeq) return;
     const validDelay = delay && delay > 0 ? delay : undefined;
-
-    setTimedOutNodes((prev) => {
-      const next = { ...prev };
-      if (validDelay !== undefined) {
-        delete next[nodeName];
-      } else {
-        next[nodeName] = true;
-      }
-      return next;
-    });
-
-    setProxiesSnapshot((prev) => {
-      if (!prev) return prev;
-      const existing = prev.nodes[nodeName];
-      const nextNodes: Record<string, ProxyNodeDto> = existing
-        ? { ...prev.nodes, [nodeName]: { ...existing, delay: validDelay } }
-        : prev.nodes;
-      const nextGroups = prev.groups.map((g) =>
-        g.name === nodeName ? { ...g, delay: validDelay } : g
-      );
-      return { ...prev, groups: nextGroups, nodes: nextNodes };
+    delayBatcher.enqueue(nodeName, {
+      delay: validDelay,
+      timedOut: validDelay === undefined,
     });
   } catch (e) {
     flashProxyError(e);
   } finally {
-    setTestingNodes((prev) => {
-      const next = { ...prev };
-      delete next[nodeName];
-      return next;
-    });
+    setTestingNodes(nodeName, false);
   }
 }
 
-const BUILTIN_DIRECT_NODES = new Set([
-  "DIRECT",
-  "REJECT",
-  "REJECT-DROP",
-  "PASS",
-  "COMPATIBLE",
-]);
-
 export async function handleTestGroupDelay(groupName: string) {
-  if (testingGroups()[groupName]) return;
-  setTestingGroups((prev) => ({ ...prev, [groupName]: true }));
+  if (testingGroups[groupName]) return;
+  const epoch = snapshotReqSeq;
+  setTestingGroups(groupName, true);
   try {
     const delays = await testGroupDelay(groupName);
+    if (epoch !== snapshotReqSeq) return;
     const snap = proxiesSnapshot();
     const members = snap?.groups.find((g) => g.name === groupName)?.all ?? [];
     const nodesSnapshot = snap?.nodes ?? {};
@@ -383,63 +389,25 @@ export async function handleTestGroupDelay(groupName: string) {
     const isNestedPolicyGroup = (name: string) =>
       (nodesSnapshot[name]?.all.length ?? 0) > 0;
 
-    setTimedOutNodes((prev) => {
-      const next = { ...prev };
-      for (const member of members) {
-        if (BUILTIN_DIRECT_NODES.has(member.toUpperCase()) || isNestedPolicyGroup(member)) {
-          continue;
-        }
-        const d = delays[member];
-        if (d && d > 0) {
-          delete next[member];
-        } else {
-          next[member] = true;
-        }
+    const patches = new Map<string, DelayPatch>();
+    for (const member of members) {
+      if (isBuiltinNode(member) || isNestedPolicyGroup(member)) {
+        continue;
       }
-      for (const [k, v] of Object.entries(delays)) {
-        if (v > 0) delete next[k];
+      const d = delays[member];
+      const valid = d && d > 0 ? d : undefined;
+      patches.set(member, { delay: valid, timedOut: valid === undefined });
+    }
+    for (const [name, d] of Object.entries(delays)) {
+      if (d > 0) {
+        patches.set(name, { delay: d, timedOut: false });
       }
-      return next;
-    });
-
-    setProxiesSnapshot((prev) => {
-      if (!prev) return prev;
-      const nextNodes = { ...prev.nodes };
-      for (const member of members) {
-        if (
-          BUILTIN_DIRECT_NODES.has(member.toUpperCase()) ||
-          (nextNodes[member]?.all.length ?? 0) > 0
-        ) {
-          continue;
-        }
-        const existing = nextNodes[member];
-        if (!existing) continue;
-        const d = delays[member];
-        nextNodes[member] = {
-          ...existing,
-          delay: d && d > 0 ? d : undefined,
-        };
-      }
-      for (const [name, d] of Object.entries(delays)) {
-        const existing = nextNodes[name];
-        if (existing && d > 0) {
-          nextNodes[name] = { ...existing, delay: d };
-        }
-      }
-      const nextGroups = prev.groups.map((g) => {
-        const updated = nextNodes[g.name];
-        return updated ? { ...g, delay: updated.delay } : g;
-      });
-      return { ...prev, groups: nextGroups, nodes: nextNodes };
-    });
+    }
+    delayBatcher.enqueueMany(patches);
   } catch (e) {
     flashProxyError(e);
   } finally {
-    setTestingGroups((prev) => {
-      const next = { ...prev };
-      delete next[groupName];
-      return next;
-    });
+    setTestingGroups(groupName, false);
   }
 }
 
@@ -451,7 +419,7 @@ export async function handleUpdateProvider(name: string) {
     snapshotReqSeq++;
     setLoadingProxies(false);
     setProxiesError(null);
-    setProxiesSnapshot(fresh);
+    applyFreshSnapshot(fresh);
     flashProxyNotice(
       true,
       () => `${maskSubscriptionName(name)} · ${t("proxies.sub.updateDone")}`
@@ -500,6 +468,7 @@ export async function handleOpenClashClient(clientName: string) {
 export {
   favoritesOnly,
   loadingProxies,
+  nodeDelays,
   proxiesError,
   proxiesSnapshot,
   proxyNotice,

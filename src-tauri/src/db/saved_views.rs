@@ -123,7 +123,7 @@ pub fn intent_is_fixed_date(intent: &RangeIntent) -> bool {
 
 pub fn list_saved_views(conn: &Connection) -> Result<Vec<SavedViewDto>, String> {
     let mut stmt = conn
-        .prepare(
+        .prepare_cached(
             "SELECT id, name, group_name, tags_json, pinned, config_json, created_at, updated_at
              FROM saved_views
              ORDER BY pinned DESC, updated_at DESC, created_at DESC
@@ -515,7 +515,7 @@ pub fn quick_search_entities(
                display_name ASC
              LIMIT ?4"
         };
-        let mut stmt = conn.prepare(sql).map_err(|e| e.to_string())?;
+        let mut stmt = conn.prepare_cached(sql).map_err(|e| e.to_string())?;
         let map_row = |r: &rusqlite::Row<'_>| -> rusqlite::Result<QuickSearchItemDto> {
             let id: u32 = r.get(0)?;
             let app_key: String = r.get(1)?;
@@ -570,7 +570,7 @@ pub fn quick_search_entities(
                p.process_name ASC
              LIMIT ?4"
         };
-        let mut stmt = conn.prepare(sql).map_err(|e| e.to_string())?;
+        let mut stmt = conn.prepare_cached(sql).map_err(|e| e.to_string())?;
         let map_row = |r: &rusqlite::Row<'_>| -> rusqlite::Result<QuickSearchItemDto> {
             let id: u32 = r.get(0)?;
             let app_key: String = r.get(1)?;
@@ -625,7 +625,7 @@ pub fn quick_search_entities(
                domain ASC
              LIMIT ?4"
         };
-        let mut stmt = conn.prepare(sql).map_err(|e| e.to_string())?;
+        let mut stmt = conn.prepare_cached(sql).map_err(|e| e.to_string())?;
         let map_row = |r: &rusqlite::Row<'_>| -> rusqlite::Result<QuickSearchItemDto> {
             let id: u32 = r.get(0)?;
             let dom: String = r.get(1)?;
@@ -679,7 +679,7 @@ pub fn quick_search_entities(
                exit_node ASC
              LIMIT ?4"
         };
-        let mut stmt = conn.prepare(sql).map_err(|e| e.to_string())?;
+        let mut stmt = conn.prepare_cached(sql).map_err(|e| e.to_string())?;
         let map_row = |r: &rusqlite::Row<'_>| -> rusqlite::Result<QuickSearchItemDto> {
             let node: String = r.get(0)?;
             let ptype: i32 = r.get(1)?;
@@ -739,7 +739,7 @@ pub fn quick_search_entities(
                entry_group ASC
              LIMIT ?4"
         };
-        let mut stmt = conn.prepare(sql).map_err(|e| e.to_string())?;
+        let mut stmt = conn.prepare_cached(sql).map_err(|e| e.to_string())?;
         let map_row = |r: &rusqlite::Row<'_>| -> rusqlite::Result<QuickSearchItemDto> {
             let grp: String = r.get(0)?;
             Ok(QuickSearchItemDto {
@@ -789,7 +789,7 @@ pub fn quick_search_entities(
                rule_full ASC
              LIMIT ?4"
         };
-        let mut stmt = conn.prepare(sql).map_err(|e| e.to_string())?;
+        let mut stmt = conn.prepare_cached(sql).map_err(|e| e.to_string())?;
         let map_row = |r: &rusqlite::Row<'_>| -> rusqlite::Result<QuickSearchItemDto> {
             let id: u32 = r.get(0)?;
             let full: String = r.get(1)?;

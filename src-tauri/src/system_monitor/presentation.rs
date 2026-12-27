@@ -222,11 +222,7 @@ impl Renderer {
         }
         // The menu still needs a current summary in icon-only mode. Use the
         // slowest display cadence then, without polling any additional sources.
-        let interval = Duration::from_secs(if cfg.enabled.is_empty() {
-            5
-        } else {
-            cfg.interval_sec
-        });
+        let interval = Duration::from_secs(cfg.display_interval());
         self.next = Some(if changed {
             now + Duration::from_millis(100)
         } else if transition {
