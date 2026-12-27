@@ -17,6 +17,7 @@ import {
   ProxiesIcon,
   RouteIcon,
   SettingsIcon,
+  SystemIcon,
   ShieldIcon,
   SidebarToggleIcon,
 } from "../common/Icons";
@@ -57,6 +58,11 @@ const PRIMARY_NAV: NavDef[] = [
     icon: (collapsed) => (
       <ProxiesIcon class={collapsed ? "w-5 h-5 shrink-0" : "w-4 h-4 shrink-0"} />
     ),
+  },
+  {
+    id: "system",
+    labelKey: "nav.system",
+    icon: (collapsed) => <SystemIcon class={collapsed ? "size-5" : "size-4"} />,
   },
 ];
 

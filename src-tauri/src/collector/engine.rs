@@ -12,7 +12,7 @@ use crate::db::rollup::{local_day_bounds, run_periodic_rollup_and_gc};
 use crate::db::writer::{
     flush_coverage_only, flush_minute_buckets_with_coverage, start_sampling_session,
 };
-use crate::macos::tray::{refresh_tray_presentation, refresh_tray_title_only};
+use crate::macos::tray::refresh_tray_presentation;
 use crate::mihomo::models::ConnectionsSnapshot;
 use crate::mihomo::stream::build_ws_url;
 use crate::state::{AppState, RealtimeWaveTick};
@@ -1239,12 +1239,12 @@ pub fn spawn_collector_loop(app_handle: AppHandle, state: Arc<AppState>) {
                         dispatch_channel_streams(&state, &wave_tick);
 
                         // Diff-cached macOS NSMenu (every 3s) & optional live status bar title (1s)
-                        let show_speed = state.settings.read().show_tray_speed;
+                        let show_speed = state.settings.read().monitor.mihomo();
                         if tick_ts - last_tray_ts >= 3 {
                             refresh_tray_presentation(&app_handle, &state);
                             last_tray_ts = tick_ts;
                         } else if show_speed {
-                            refresh_tray_title_only(&app_handle, &state);
+                            state.monitor.changed.notify_one();
                         }
 
                         // Adaptive WAL flush interval: responsive (1-5s) while desktop UI is open,

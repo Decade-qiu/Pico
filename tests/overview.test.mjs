@@ -8,6 +8,7 @@ import {
 } from "../src/utils/coverage.ts";
 import { formatTrafficShare } from "../src/utils/format.ts";
 import { csvCell } from "../src/utils/csv.ts";
+import { appendPoint, cpuTime, interfaceRates, memoryPercent, networkSeries, nextSort, processRows, reorder, sortInterfaces } from "../src/utils/systemMonitor.ts";
 import {
   estimateCustomDataTier,
   formatCustomButtonLabel,
@@ -224,4 +225,93 @@ test("detectChainDivergences flags nested groups whose live selection changed", 
     { group: "Auto", observedNext: "HK-01", currentNow: "JP-02" },
   ]);
   assert.deepEqual(detectChainDivergences("Proxy > Auto > JP-02", groups), []);
+});
+
+test("monitor charts deduplicate samples, respect gaps and discard clock reversals", () => {
+  const points = appendPoint([], [[1000, 0, null], [1000, 2, null], [4500, 5, 0]]);
+  assert.deepEqual(points, [[1000, 0, null], [2000, null, null], [4500, 5, 0]]);
+  assert.deepEqual(appendPoint(points, [[10, 4, null]]), [[10, 4, null]]);
+  assert.equal(appendPoint(points, [[360000, 5, null]]).length, 1);
+  assert.equal(appendPoint([], Array.from({ length: 500 }, (_, i) => [i, 1, 2])).length, 300);
+  assert.equal(memoryPercent({ value: { usedBytes: 0, totalBytes: 100 } }), 0);
+  assert.equal(memoryPercent({ state: "denied" }), null);
+});
+
+test("physical rates exclude tunnels, indicate partial coverage and never substitute a missing interface", () => {
+  const rows = [
+    { key: "wifi", physical: true, down: 8, up: 0 },
+    { key: "tun", physical: false, down: 7.5, up: 1 },
+    { key: "wired", physical: true, down: null, up: null },
+  ];
+  assert.deepEqual(interfaceRates(rows, ""), { down: 8, up: 0, partial: true, missing: false });
+  assert.equal(interfaceRates(rows, "tun").down, 7.5);
+  assert.equal(interfaceRates(rows, "other").down, null);
+  assert.equal(interfaceRates(rows.slice(1, 2), "").missing, true);
+});
+
+test("menu ordering retains disabled entries and leaves the previous settings intact", () => {
+  const initial = ["cpu", "network", "temperature", "memory"];
+  assert.deepEqual(reorder(initial, "cpu", "temperature"), ["network", "temperature", "cpu", "memory"]);
+  assert.deepEqual(reorder(initial, "memory", "cpu"), ["memory", "cpu", "network", "temperature"]);
+  assert.equal(initial[0], "cpu");
+});
+
+test("process list searches the full snapshot, sorts idle processes and keeps missing CPU last", () => {
+  const rows = Array.from({ length: 600 }, (_, i) => ({
+    name: "app " + i, pid: 100 + i, user: i % 2 ? "Guest" : "root",
+    cpu: i === 5 ? null : i, memory: 600 - i, written: i * 10, read: i, threads: i % 12,
+  }));
+  const order = { key: "cpu", desc: true };
+  assert.equal(processRows(rows, "  APP 597 ", order)[0].pid, 697);
+  assert.equal(processRows(rows, "699", order)[0].name, "app 599");
+  assert.equal(processRows(rows, "guest", order).length, 300);
+  assert.equal(processRows(rows, "not available", order).length, 0);
+  const ascending = processRows(rows, "", nextSort(order, "cpu"));
+  assert.equal(ascending[0].cpu, 0);
+  assert.equal(ascending.at(-1).cpu, null);
+  assert.equal(processRows(rows, "", order).at(-1).cpu, null);
+  assert.equal(processRows(rows, "", nextSort(order, "memory"))[0].memory, 600);
+  assert.equal(processRows(rows, "", nextSort(order, "written"))[0].written, 5990);
+  assert.equal(rows[0].pid, 100);
+  assert.equal(cpuTime(3661999), "01:01:01");
+  assert.equal(cpuTime(360000000), "100:00:00");
+  assert.equal(processRows([{ name: "#01", cpu: 0 }], "undefined", order).length, 0);
+});
+
+test("network sorts all four numeric columns without losing 64-bit precision or moving unknown rates to the top", () => {
+  const rows = [
+    { key: "a", down: 0, up: 100, rx: "9007199254740992", tx: "800" },
+    { key: "b", down: 10, up: 0, rx: "9007199254740993", tx: "20" },
+    { key: "c", down: null, up: null, rx: "11", tx: "100" },
+  ];
+  for (const [key, expected] of [["down", "bac"], ["up", "abc"], ["rx", "bac"], ["tx", "acb"]]) {
+    const order = { key, desc: true };
+    assert.equal(sortInterfaces(rows, order).map(r => r.key).join(""), expected);
+    const reversed = sortInterfaces(rows, nextSort(order, key));
+    assert.equal(reversed[0].key, key === "rx" ? "c" : key === "down" ? "a" : "b");
+  }
+  assert.equal(rows[0].key, "a");
+});
+
+test("switching interfaces replays the selected rates and preserves genuine sampling gaps", () => {
+  const rows = [[1000, { "": [8, 3], wired: [5, 2] }], [2000, { "": [7, 3] }], [5000, { wired: [1, 1] }]];
+  assert.deepEqual(networkSeries(rows, "wired"), [[1000,5,2], [2000,null,null], [3000,null,null], [5000,1,1]]);
+  assert.deepEqual(networkSeries(rows, "")[0], [1000,8,3]);
+  assert.deepEqual(networkSeries(rows, "missing")[0], [1000,null,null]);
+});
+
+test("process search matches macOS app names and original helper names separately", () => {
+  const rows = [
+    { name: "Pico", pid: 1 },
+    { name: "Pico Networking", executable: "com.apple.WebKit.Networking", pid: 2 },
+    { name: "AutoFill (pico)", executable: "com.apple.SafariPlatformSupport", pid: 3 },
+    { name: "pico Web Content", executable: "com.apple.WebKit.WebContent", pid: 4 },
+    { name: "pico Graphics and Media", executable: "com.apple.WebKit.GPU", pid: 5 },
+    { name: "Other Networking", executable: "com.apple.WebKit.Networking", pid: 6 },
+  ];
+  const lookup = term => processRows(rows, term, { key: "pid", desc: false }).map(row => row.pid);
+  assert.deepEqual(lookup(" PICO "), [1, 2, 3, 4, 5]);
+  assert.deepEqual(lookup("webkit.networking"), [2, 6]);
+  assert.deepEqual(lookup("autofill"), [3]);
+  assert.deepEqual(lookup("com.apple.webkit.gpu"), [5]);
 });

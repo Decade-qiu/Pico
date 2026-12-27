@@ -1,3 +1,5 @@
+import { monitorMetrics, navPages, type Navigation } from "./ipc/types";
+import { takePendingNavigation } from "./ipc/commands";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { batch, createEffect, lazy, Match, onCleanup, onMount, Show, Switch } from "solid-js";
@@ -16,6 +18,7 @@ import {
   loadInitialSettings,
   openCommandPalette,
   setActivePage,
+  setSystemTarget,
   setLatestTick,
   setWindowVisible,
   toggleSidebar,
@@ -26,6 +29,7 @@ import { bumpRefresh, isFixedHistoryRange, livePaused } from "./stores/filterSto
 import { privacyMode, togglePrivacyMode } from "./stores/privacyStore";
 import { profileDrawerOpen } from "./stores/profileStore";
 
+const SystemResourcesPage = lazy(() => import("./pages/SystemResourcesPage"));
 const RoutingAuditPage = lazy(() =>
   import("./pages/RoutingAuditPage").then((m) => ({ default: m.RoutingAuditPage }))
 );
@@ -47,6 +51,7 @@ export function App() {
       });
     }
 
+    let nativeVisible = true;
     let unlistenVis: (() => void) | undefined;
     let unlistenNav: (() => void) | undefined;
     let disposed = false;
@@ -54,7 +59,8 @@ export function App() {
     if (isTauri()) {
       void listen<boolean>("pico://window-visible", (ev) => {
         if (disposed) return;
-        const visible = Boolean(ev.payload);
+        nativeVisible = Boolean(ev.payload);
+        const visible = nativeVisible && !document.hidden;
         setWindowVisible(visible);
         if (visible && !isFixedHistoryRange() && !livePaused()) {
           bumpRefresh();
@@ -64,24 +70,32 @@ export function App() {
         else unlistenVis = fn;
       });
 
-      void listen<string>("pico://navigate", (ev) => {
-        if (disposed) return;
-        if (
-          ev.payload === "overview" ||
-          ev.payload === "connections" ||
-          ev.payload === "proxies" ||
-          ev.payload === "settings"
-        ) {
-          setActivePage(ev.payload);
-        }
+      let lastId = 0;
+      const navigate = (target: Navigation | null) => {
+        if (disposed || !target || target.id <= lastId || !navPages.includes(target.page)) return;
+        lastId = target.id;
+        batch(() => {
+          if (target.page === "system") {
+            setSystemTarget(target.metric && monitorMetrics.includes(target.metric) ? target.metric : undefined);
+          }
+          setActivePage(target.page);
+        });
+      };
+      const drain = () => void takePendingNavigation().then(navigate).catch(() => {});
+      void listen<Navigation>("pico://navigate", (ev) => {
+        navigate(ev.payload);
+        drain();
       }).then((fn) => {
         if (disposed) fn();
-        else unlistenNav = fn;
+        else {
+          unlistenNav = fn;
+          drain();
+        }
       });
     }
 
     const onDocVisibility = () => {
-      const visible = !document.hidden;
+      const visible = nativeVisible && !document.hidden;
       setWindowVisible(visible);
       if (visible && !isFixedHistoryRange() && !livePaused()) bumpRefresh();
     };
@@ -118,6 +132,9 @@ export function App() {
       } else if (e.metaKey && e.key === "4") {
         e.preventDefault();
         setActivePage("audit");
+      } else if ((e.metaKey || e.ctrlKey) && e.key === "5") {
+        e.preventDefault();
+        setActivePage("system");
       }
     };
     window.addEventListener("keydown", onKeyDown);
@@ -202,6 +219,9 @@ export function App() {
           </Match>
           <Match when={activePage() === "audit"}>
             <RoutingAuditPage />
+          </Match>
+          <Match when={activePage() === "system"}>
+            <SystemResourcesPage />
           </Match>
           <Match when={activePage() === "settings"}>
             <SettingsPage />

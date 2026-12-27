@@ -1,4 +1,4 @@
-import { createSignal, For, Match, onMount, Show, Switch } from "solid-js";
+import { lazy, createSignal, For, Match, onMount, Show, Switch } from "solid-js";
 import {
   CompactIcon,
   EyeIcon,
@@ -35,6 +35,7 @@ import {
 import { maskUrl, privacyMode } from "../stores/privacyStore";
 import { formatBytes } from "../utils/format";
 
+const MonitorPreferences = lazy(() => import("../components/system/MonitorSettings"));
 const REFRESH_OPTIONS = [1, 3, 5, 15, 0] as const;
 const DELAY_TIMEOUT_OPTIONS = [3000, 5000, 8000] as const;
 const DELAY_URL_PRESETS = [
@@ -623,34 +624,6 @@ export function SettingsPage() {
                     </button>
                   </div>
 
-                  {/* Menu Bar Speed */}
-                  <div class="macos-settings-row">
-                    <div class="min-w-0">
-                      <div class="font-medium text-[13px]">
-                        {t("settings.showTraySpeed")}
-                      </div>
-                      <div
-                        class="mt-0.5 text-[11.5px]"
-                        style={{ color: "var(--label-secondary)" }}
-                      >
-                        {t("settings.showTraySpeedDesc")}
-                      </div>
-                    </div>
-                    <button
-                      type="button"
-                      role="switch"
-                      aria-checked={form().showTraySpeed}
-                      onClick={() =>
-                        void handleImmediatePatch({
-                          showTraySpeed: !form().showTraySpeed,
-                        })
-                      }
-                      class="macos-switch"
-                    >
-                      <span class="macos-switch-thumb" />
-                    </button>
-                  </div>
-
                   {/* Screenshot Privacy Mode */}
                   <div class="macos-settings-row">
                     <div class="min-w-0">
@@ -687,6 +660,8 @@ export function SettingsPage() {
                   {t("settings.bgTip")}
                 </p>
               </section>
+
+              <MonitorPreferences />
 
               {/* Proxies & Latency Test Settings */}
               <section class="space-y-2">

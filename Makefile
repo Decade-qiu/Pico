@@ -44,3 +44,14 @@ install-mac: build ## Build macOS Release bundle and install to /Applications/Pi
 
 clean: ## Remove frontend dist, Rust target, and isolated dev data
 	rm -rf dist src-tauri/target .pico-dev-data
+
+.PHONY: test-monitor test-monitor-layout
+ifeq ($(shell uname -s),Darwin)
+test-monitor: test-monitor-layout ## Run the opt-in read-only macOS hardware and layout tests
+	$(CARGO) test --manifest-path src-tauri/Cargo.toml --lib system_monitor::tests::native_sources -- --ignored --nocapture
+
+test-monitor-layout: ## Check the macOS menu bar layout and click regions offscreen
+	@mkdir -p src-tauri/target
+	xcrun --sdk macosx clang -fobjc-arc -fblocks -framework AppKit -mmacosx-version-min=11.0 tests/monitor-layout.m -o src-tauri/target/monitor-layout
+	src-tauri/target/monitor-layout
+endif

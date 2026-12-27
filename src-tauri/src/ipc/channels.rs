@@ -89,7 +89,29 @@ pub fn subscribe_connections_view(
 }
 
 #[tauri::command]
-pub fn unsubscribe_stream(state: State<'_, Arc<AppState>>, sub_id: u64) {
+pub fn subscribe_system_monitor(
+    window: tauri::WebviewWindow,
+    state: State<'_, Arc<AppState>>,
+    on_event: Channel<serde_json::Value>,
+) -> Result<serde_json::Value, String> {
+    super::commands::require_main(&window)?;
+    if !window.is_visible().unwrap_or(false) || window.is_minimized().unwrap_or(true) {
+        return Err("hidden".into());
+    }
+    state
+        .monitor
+        .subscribe(state.next_sub_id.fetch_add(1, Ordering::Relaxed), on_event)
+}
+#[tauri::command]
+pub fn unsubscribe_stream(
+    window: tauri::WebviewWindow,
+    state: State<'_, Arc<AppState>>,
+    sub_id: u64,
+) {
+    if super::commands::require_main(&window).is_err() {
+        return;
+    }
+    state.monitor.unsubscribe(sub_id);
     state.wave_subs.write().remove(&sub_id);
     state.conn_subs.write().remove(&sub_id);
 }

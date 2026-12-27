@@ -1,6 +1,8 @@
+import { defaultMonitor } from "./types";
 import { invoke } from "@tauri-apps/api/core";
 import type {
   AppSettings,
+  Navigation, ProcessControl, SystemCapabilities,
   AuditDetail,
   AuditDetailResponse,
   BucketInspectRequest,
@@ -436,6 +438,7 @@ export async function getSettings(): Promise<AppSettings> {
       secret: "",
       autoStart: false,
       showTraySpeed: false,
+      monitor: defaultMonitor(),
       retentionMinuteDays: 7,
       retentionHourDays: 90,
       language: "zh",
@@ -581,3 +584,17 @@ export async function openClashClient(clientName: string): Promise<void> {
   if (!isTauri()) return;
   return invoke<void>("open_clash_client", { clientName });
 }
+
+export function setProcessMonitor(subId: number, control: ProcessControl): Promise<void> {
+  return invoke("set_process_monitor", { subId, control });
+}
+
+export async function getSystemCapabilities(retry = false): Promise<SystemCapabilities> {
+  if (!isTauri()) return {
+    platform: "browser", thermal: false, pressure: false, graphics: false,
+    modules: {}, interfaces: [], sensors: [], sensorState: "unsupported",
+  };
+  return invoke<SystemCapabilities>("get_system_capabilities", { retry });
+}
+
+export const takePendingNavigation = () => invoke<Navigation | null>("take_pending_navigation");
