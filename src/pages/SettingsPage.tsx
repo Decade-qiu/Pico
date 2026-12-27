@@ -7,6 +7,7 @@ import {
   RefreshIcon,
   TrashIcon,
 } from "../components/common/Icons";
+import { AppearanceSettings } from "../components/settings/AppearanceSettings";
 import { UnifiedToolbar } from "../components/layout/UnifiedToolbar";
 import { t, type I18nKey, type Locale } from "../i18n";
 import {
@@ -46,6 +47,7 @@ const DELAY_URL_PRESETS = [
 const SETTINGS_TABS: { id: SettingsTab; labelKey: I18nKey }[] = [
   { id: "connection", labelKey: "settings.tab.connection" },
   { id: "general", labelKey: "settings.tab.general" },
+  { id: "appearance", labelKey: "settings.tab.appearance" },
   { id: "storage", labelKey: "settings.tab.storage" },
 ];
 
@@ -235,7 +237,7 @@ export function SettingsPage() {
 
   return (
     <div class="h-full flex flex-col overflow-hidden">
-      {/* Pinned 52px Unified macOS Preferences Toolbar with Centered 3-Tab Segmented Control */}
+      {/* Pinned 52px Unified macOS Preferences Toolbar with Centered Segmented Control */}
       <UnifiedToolbar
         title={t("settings.title")}
         center={
@@ -800,7 +802,11 @@ export function SettingsPage() {
               </section>
             </Match>
 
-            {/* TAB 3: DATA & STORAGE */}
+            <Match when={settingsTab() === "appearance"}>
+              <AppearanceSettings />
+            </Match>
+
+            {/* TAB 4: DATA & STORAGE */}
             <Match when={settingsTab() === "storage"}>
               {/* Disk Footprint Bar & Summary */}
               <section class="space-y-2">

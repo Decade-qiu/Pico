@@ -1,3 +1,4 @@
+mod appearance;
 mod collector;
 mod config;
 mod db;
@@ -100,6 +101,7 @@ pub fn run() {
             ipc::channels::subscribe_system_monitor,
             ipc::commands::get_settings,
             ipc::commands::save_settings,
+            ipc::commands::apply_window_appearance,
             ipc::commands::get_proxies_snapshot,
             ipc::commands::select_proxy_node,
             ipc::commands::inspect_switch_connections,

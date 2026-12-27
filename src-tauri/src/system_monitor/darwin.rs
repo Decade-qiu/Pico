@@ -215,9 +215,18 @@ extern "C" fn change(event: i32) {
     if event == 2 {
         state.monitor.redetect();
     } else {
-        state.monitor.visibility(event != 0);
-        if let Some(win) = APP.get().and_then(|a| a.get_webview_window("main")) {
-            let _ = win.emit("pico://window-visible", event != 0);
+        if let Some(app) = APP.get() {
+            if event != 0 {
+                crate::system_monitor::note_panel_foreground(app);
+            }
+            if let Some(win) = app.get_webview_window("main") {
+                let _ = win.emit("pico://window-visible", event != 0);
+            }
+            if event == 0 {
+                crate::system_monitor::note_panel_background(app, true);
+            }
+        } else {
+            state.monitor.visibility(event != 0);
         }
     }
 }

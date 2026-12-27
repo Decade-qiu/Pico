@@ -714,6 +714,7 @@ pub fn save_settings(
         "delay_asc" | "name_asc" => settings.proxy_sort_mode,
         _ => "default".to_string(),
     };
+    crate::appearance::normalize_settings(&mut settings);
     let mut seen_favs = std::collections::HashSet::new();
     settings.favorite_nodes.retain(|n| {
         let trimmed = n.trim();
@@ -733,6 +734,7 @@ pub fn save_settings(
         }
         login_changed = settings.auto_start != guard.auto_start;
         persist_settings(&state.app_data_dir, &settings)?;
+        crate::appearance::apply_to_app(&app_handle, &settings);
         if guard.controller_url != settings.controller_url || guard.secret != settings.secret {
             state.invalidate_switch_check_on_reconnect();
         }
@@ -756,6 +758,29 @@ pub fn save_settings(
 
     refresh_tray_presentation(&app_handle, &state);
     Ok(settings)
+}
+
+#[tauri::command]
+pub fn apply_window_appearance(
+    app_handle: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    appearance_mode: Option<String>,
+    theme_id: Option<String>,
+    vibrancy: Option<String>,
+) -> Result<(), String> {
+    let mut settings = state.settings.read().clone();
+    if let Some(mode) = appearance_mode {
+        settings.appearance_mode = mode;
+    }
+    if let Some(theme) = theme_id {
+        settings.theme_id = theme;
+    }
+    if let Some(vibrancy_mode) = vibrancy {
+        settings.vibrancy = vibrancy_mode;
+    }
+    crate::appearance::normalize_settings(&mut settings);
+    crate::appearance::apply_to_app(&app_handle, &settings);
+    Ok(())
 }
 
 fn validate_and_normalize_delay_url(raw: &str) -> Result<String, String> {

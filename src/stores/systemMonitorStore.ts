@@ -1,15 +1,25 @@
-import { batch, createEffect, createRoot, createSignal, onCleanup } from "solid-js";
+import { batch, createEffect, createMemo, createRoot, createSignal, onCleanup } from "solid-js";
 import { subscribeSystemMonitor } from "../ipc/channels";
 import { setProcessMonitor } from "../ipc/commands";
 import type { MonitorFrame, NetworkPoint, ProcessControl, SystemSamples } from "../ipc/types";
-import { appendPoint, networkSeries, type Point } from "../utils/systemMonitor";
+import {
+  appendPoint,
+  createExclusiveTimeout,
+  networkSeries,
+  PROCESS_GRACE_MS,
+  type Point,
+} from "../utils/systemMonitor";
 import { activePage, windowVisible } from "./appStore";
 import { privacyMode } from "./privacyStore";
 
-// Keep the most recent frame while changing pages. The IPC subscription is
-// still tied to visibility and the first frame on reconnect replaces all trends.
+// Keep the most recent frame while changing pages. The IPC subscription stays
+// up through the process-list grace period; the first frame on reconnect
+// replaces all trends.
 export const systemMonitor = createRoot((dispose) => {
-  import.meta.hot?.dispose(dispose);
+  import.meta.hot?.dispose(() => {
+    grace.clear();
+    dispose();
+  });
   const [snapshot, setSamples] = createSignal<SystemSamples>();
   const samples = (): SystemSamples => snapshot() ?? {};
   const [platform, setPlatform] = createSignal("");
@@ -23,24 +33,99 @@ export const systemMonitor = createRoot((dispose) => {
   const network = () => networkSeries(interfaces(), key());
   const [subscription, setSubscription] = createSignal<number>();
   const [processesActive, setProcessesActive] = createSignal(false);
+  const [processesWanted, setProcessesWanted] = createSignal(false);
+  const [graceActive, setGraceActive] = createSignal(false);
   let revision = 0;
+  let graceDeadline = 0;
+  const grace = createExclusiveTimeout();
   const visible = () => activePage() === "system" && windowVisible();
+  // Memo so leaving the page or starting the list does not retrigger subscribe:
+  // Solid would otherwise re-run on either signal even when the OR stays true.
+  const subscribed = createMemo(() => visible() || processesWanted());
+
+  function clearGrace() {
+    grace.clear();
+    graceDeadline = 0;
+    setGraceActive(false);
+  }
 
   function clearProcesses() {
+    setProcessesWanted(false);
     setProcessesActive(false);
     setSamples((prev) => (prev?.processes ? { ...prev, processes: undefined } : prev));
   }
 
-  function setProcesses(active: boolean) {
+  function pauseNative() {
     const id = subscription();
-    if (id === undefined || !visible() || active === processesActive()) return;
-    const control: ProcessControl = { revision: ++revision, active };
-    if (active) setProcessesActive(true);
-    else clearProcesses();
+    if (id === undefined) return;
+    const control: ProcessControl = { revision: ++revision, active: false };
     void setProcessMonitor(id, control).catch(() => {
       if (subscription() !== id || control.revision !== revision) return;
-      // A failed Pause must still release the native sampler. A new subscription
-      // always starts collapsed and invalidates the old subscription ID.
+      clearProcesses();
+      setRetry((v) => v + 1);
+    });
+  }
+
+  function expireGrace() {
+    if (!processesWanted()) {
+      clearGrace();
+      return;
+    }
+    const focused = typeof document === "undefined" || document.hasFocus();
+    if (visible() && focused) {
+      clearGrace();
+      return;
+    }
+    pauseNative();
+    clearProcesses();
+    clearGrace();
+  }
+
+  function startGrace() {
+    if (!processesWanted() || grace.pending()) return;
+    graceDeadline = Date.now() + PROCESS_GRACE_MS;
+    setGraceActive(true);
+    grace.start(PROCESS_GRACE_MS, expireGrace);
+  }
+
+  function resumeIfWanted() {
+    if (!processesWanted() || !visible()) return;
+    if (graceDeadline && Date.now() >= graceDeadline) {
+      expireGrace();
+      return;
+    }
+    clearGrace();
+    if (!processesActive()) setProcesses(true);
+  }
+
+  function setProcesses(active: boolean) {
+    const id = subscription();
+    if (active) {
+      if (id === undefined || !visible() || processesActive()) return;
+      const control: ProcessControl = { revision: ++revision, active: true };
+      setProcessesWanted(true);
+      setProcessesActive(true);
+      clearGrace();
+      void setProcessMonitor(id, control).catch((e) => {
+        if (subscription() !== id || control.revision !== revision) return;
+        // Focus can lag visibility when returning from the background. Keep the
+        // opened list and retry on the next focus instead of collapsing it.
+        if (String(e).includes("hidden") && processesWanted()) {
+          setProcessesActive(false);
+          return;
+        }
+        clearProcesses();
+        setRetry((v) => v + 1);
+      });
+      return;
+    }
+    clearGrace();
+    if (!processesActive() && !processesWanted()) return;
+    clearProcesses();
+    if (id === undefined) return;
+    const control: ProcessControl = { revision: ++revision, active: false };
+    void setProcessMonitor(id, control).catch(() => {
+      if (subscription() !== id || control.revision !== revision) return;
       clearProcesses();
       setRetry((v) => v + 1);
     });
@@ -48,16 +133,24 @@ export const systemMonitor = createRoot((dispose) => {
 
   function receive({ samples: next, history, processControl }: MonitorFrame) {
     batch(() => {
-      if (processControl.revision === revision && !processControl.active) setProcessesActive(false);
+      if (processControl.revision === revision && !processControl.active) {
+        // A native pause during the grace window must not collapse the list.
+        if (!(graceActive() && processesWanted() && Date.now() < graceDeadline)) {
+          setProcessesActive(false);
+          setProcessesWanted(false);
+        } else {
+          setProcessesActive(false);
+        }
+      }
       if (
-        !processesActive() ||
+        !processesWanted() ||
         processControl.revision !== revision ||
         (next.processes?.value && next.processes.value.private !== privacyMode())
       ) {
         delete next.processes;
       }
       setSamples((prev) => {
-        if (processesActive() && !next.processes && !history.full && prev?.processes) {
+        if (processesWanted() && !next.processes && !history.full && prev?.processes) {
           next.processes = prev.processes;
         }
         return next;
@@ -78,11 +171,18 @@ export const systemMonitor = createRoot((dispose) => {
   }
 
   createEffect(() => {
+    if (visible()) resumeIfWanted();
+    else startGrace();
+  });
+
+  createEffect(() => {
     retry();
     const privacy = privacyMode();
+    const alive = subscribed();
+    clearGrace();
     clearProcesses();
     revision = 0;
-    if (!visible()) return;
+    if (!alive) return;
     let disposed = false;
     let timer: number | undefined;
     let channel: Awaited<ReturnType<typeof subscribeSystemMonitor>> | undefined;
@@ -90,7 +190,7 @@ export const systemMonitor = createRoot((dispose) => {
     const connect = async (tries = 0) => {
       try {
         const result = await subscribeSystemMonitor((next) => {
-          if (!disposed && privacy === privacyMode() && visible()) receive(next);
+          if (!disposed && privacy === privacyMode() && subscribed()) receive(next);
         });
         if (disposed) return result.close();
         channel = result;
@@ -107,14 +207,29 @@ export const systemMonitor = createRoot((dispose) => {
     onCleanup(() => {
       disposed = true;
       setSubscription(undefined);
-      clearProcesses();
       window.clearTimeout(timer);
       channel?.close();
     });
   });
+
+  if (typeof window !== "undefined") {
+    const onFocus = () => resumeIfWanted();
+    const onBlur = () => startGrace();
+    window.addEventListener("focus", onFocus);
+    window.addEventListener("blur", onBlur);
+    onCleanup(() => {
+      grace.clear();
+      window.removeEventListener("focus", onFocus);
+      window.removeEventListener("blur", onBlur);
+    });
+  } else {
+    onCleanup(() => grace.clear());
+  }
+
   return {
     samples,
     processesActive,
+    processesWanted,
     setProcesses,
     connected: () => subscription() !== undefined,
     ready: () => Boolean(platform() && snapshot()),

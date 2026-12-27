@@ -386,6 +386,18 @@ fn process_control_is_scoped_to_the_visible_subscription() {
 }
 
 #[test]
+fn process_grace_token_cancels_a_stale_background_pause() {
+    let monitor = Monitor::default();
+    let first = monitor.arm_process_grace();
+    assert!(monitor.process_grace_is(first));
+    monitor.cancel_process_grace();
+    assert!(!monitor.process_grace_is(first));
+    let second = monitor.arm_process_grace();
+    assert!(monitor.process_grace_is(second));
+    assert!(!monitor.process_grace_is(first));
+}
+
+#[test]
 fn paused_processes_have_no_timer_and_discard_in_flight_results() {
     let now = Instant::now();
     let mut slot = Slot::default();

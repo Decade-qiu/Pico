@@ -1,5 +1,6 @@
-import { createEffect, createSignal, onCleanup, onMount } from "solid-js";
+import { createEffect, onCleanup, onMount } from "solid-js";
 import uPlot from "uplot";
+import { appearanceEpoch } from "../../stores/appearanceStore";
 import {
   computeSymlogTop,
   createMonotoneSplinePaths,
@@ -8,6 +9,7 @@ import {
   symlogSplits,
   toSymlog,
 } from "../../utils/chartScale";
+import { readChartTheme } from "../../utils/chartTheme";
 
 interface RealtimeWaveProps {
   history: [number[], number[], number[]];
@@ -22,11 +24,6 @@ export function RealtimeWave(props: RealtimeWaveProps) {
   let plot: uPlot | undefined;
   let latestRaw = props.history;
 
-  const [isDark, setIsDark] = createSignal(
-    typeof window !== "undefined" &&
-      window.matchMedia("(prefers-color-scheme: dark)").matches
-  );
-
   const mapData = (raw: [number[], number[], number[]]): uPlot.AlignedData => [
     raw[0],
     raw[1].map(toSymlog),
@@ -34,10 +31,6 @@ export function RealtimeWave(props: RealtimeWaveProps) {
   ];
 
   onMount(() => {
-    const mql = window.matchMedia("(prefers-color-scheme: dark)");
-    const onThemeChange = (e: MediaQueryListEvent) => setIsDark(e.matches);
-    mql.addEventListener("change", onThemeChange);
-
     const ro = new ResizeObserver((entries) => {
       const w = entries[0]?.contentRect.width;
       if (w && plot) plot.setSize({ width: Math.floor(w), height: 132 });
@@ -45,7 +38,6 @@ export function RealtimeWave(props: RealtimeWaveProps) {
     if (containerRef) ro.observe(containerRef);
 
     onCleanup(() => {
-      mql.removeEventListener("change", onThemeChange);
       ro.disconnect();
       plot?.destroy();
       plot = undefined;
@@ -53,19 +45,20 @@ export function RealtimeWave(props: RealtimeWaveProps) {
   });
 
   createEffect(() => {
-    const dark = isDark();
+    void appearanceEpoch();
     if (!containerRef) return;
 
     plot?.destroy();
 
-    const downStroke = dark ? "#3ca3f7" : "#218ce0";
-    const upStroke = dark ? "#f25c82" : "#df3f67";
-    const leftAxisLabel = dark ? "rgba(104, 185, 252, 0.85)" : "rgba(28, 122, 198, 0.85)";
-    const rightAxisLabel = dark ? "rgba(245, 118, 150, 0.85)" : "rgba(205, 52, 92, 0.85)";
-    const leftAxisLine = dark ? "rgba(60, 163, 247, 0.24)" : "rgba(33, 140, 224, 0.22)";
-    const rightAxisLine = dark ? "rgba(242, 92, 130, 0.24)" : "rgba(223, 63, 103, 0.22)";
-    const xAxisText = dark ? "rgba(235, 235, 245, 0.5)" : "rgba(60, 60, 67, 0.55)";
-    const faintGrid = dark ? "rgba(255, 255, 255, 0.045)" : "rgba(0, 0, 0, 0.04)";
+    const theme = readChartTheme();
+    const downStroke = theme.downStroke;
+    const upStroke = theme.upStroke;
+    const leftAxisLabel = theme.downAxis;
+    const rightAxisLabel = theme.upAxis;
+    const leftAxisLine = theme.downAxisLine;
+    const rightAxisLine = theme.upAxisLine;
+    const xAxisText = theme.xLabel;
+    const faintGrid = theme.grid;
 
     const spline = createMonotoneSplinePaths();
 
@@ -131,20 +124,14 @@ export function RealtimeWave(props: RealtimeWaveProps) {
           stroke: downStroke,
           width: 1.8,
           points: { show: false },
-          fill: makeVerticalAreaFill(
-            dark ? "rgba(60, 163, 247, 0.25)" : "rgba(33, 140, 224, 0.22)",
-            dark ? "rgba(60, 163, 247, 0.04)" : "rgba(33, 140, 224, 0.03)"
-          ),
+          fill: makeVerticalAreaFill(theme.downFill, theme.downFillFade),
           paths: spline,
         },
         {
           stroke: upStroke,
           width: 1.65,
           points: { show: false },
-          fill: makeVerticalAreaFill(
-            dark ? "rgba(242, 92, 130, 0.22)" : "rgba(223, 63, 103, 0.19)",
-            dark ? "rgba(242, 92, 130, 0.03)" : "rgba(223, 63, 103, 0.025)"
-          ),
+          fill: makeVerticalAreaFill(theme.upFill, theme.upFillFade),
           paths: spline,
         },
       ],

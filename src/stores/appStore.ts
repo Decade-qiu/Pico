@@ -2,6 +2,7 @@ import { defaultMonitor } from "../ipc/types";
 import { batch, createSignal } from "solid-js";
 import { setLocale, type Locale } from "../i18n";
 import { getSettings, saveSettings } from "../ipc/commands";
+import { syncAppearanceFromSettings } from "./appearanceStore";
 import type { Metric, AppSettings, NavPage, RealtimeWaveTick, SettingsTab } from "../ipc/types";
 import { setConnSearch, setConnTab } from "./connectionsStore";
 import {
@@ -83,6 +84,11 @@ const [appSettings, setAppSettings] = createSignal<AppSettings>({
   privacyMode: false,
   favoriteNodes: [],
   recentProxySwitches: [],
+  appearanceMode: "system",
+  themeId: "native",
+  accentId: "blue",
+  chartPaletteId: "classic",
+  vibrancy: "auto",
 });
 
 export async function loadInitialSettings() {
@@ -90,6 +96,7 @@ export async function loadInitialSettings() {
     const cfg = await getSettings();
     setAppSettings(cfg);
     setLocale(cfg.language === "en" ? "en" : "zh");
+    syncAppearanceFromSettings(cfg);
   } catch {
     // ignore fallback
   }
@@ -115,6 +122,7 @@ export function updateAppSettingsPatch(
     const saved = await saveSettings(merged);
     setAppSettings(saved);
     setLocale(saved.language === "en" ? "en" : "zh");
+    syncAppearanceFromSettings(saved);
     return saved;
   };
   const next = settingsPatchQueue.then(run, run);

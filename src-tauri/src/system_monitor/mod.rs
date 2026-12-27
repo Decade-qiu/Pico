@@ -1,5 +1,6 @@
 //! Trend sampling lives for the lifetime of Pico. Process enumeration requires
-//! an explicit start in the current, visible panel subscription.
+//! an explicit start in the current panel subscription, then a one-minute grace
+//! period after the window loses focus or hides before sampling stops.
 //! No database, controller or traffic subscription is involved.
 mod history;
 #[cfg(target_os = "macos")]
@@ -24,7 +25,7 @@ use std::{
     },
     time::{Duration, Instant},
 };
-use tauri::{ipc::Channel, AppHandle};
+use tauri::{ipc::Channel, AppHandle, Manager};
 use tokio::sync::{mpsc, Notify};
 
 #[derive(Clone, Copy, Default, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
@@ -53,7 +54,10 @@ pub struct Monitor {
     pub next_nav: AtomicU64,
     pub summary: Mutex<String>,
     pub probes: tokio::sync::Mutex<Option<(u64, Instant, Value)>>,
+    process_grace: AtomicU64,
 }
+
+pub const PROCESS_GRACE: Duration = Duration::from_secs(60);
 impl Monitor {
     pub fn redetect(&self) {
         self.reset.fetch_add(1, Ordering::Relaxed);
@@ -107,6 +111,26 @@ impl Monitor {
             panel.processes.active = false;
             self.changed.notify_one();
         }
+    }
+
+    pub fn processes_active(&self) -> bool {
+        self.view
+            .lock()
+            .sub
+            .as_ref()
+            .is_some_and(|panel| panel.processes.active)
+    }
+
+    pub fn arm_process_grace(&self) -> u64 {
+        self.process_grace.fetch_add(1, Ordering::Relaxed) + 1
+    }
+
+    pub fn cancel_process_grace(&self) {
+        self.process_grace.fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub fn process_grace_is(&self, token: u64) -> bool {
+        self.process_grace.load(Ordering::Relaxed) == token
     }
 
     pub fn unsubscribe(&self, id: u64) {
@@ -513,6 +537,41 @@ async fn run(app: Option<AppHandle>, state: Arc<AppState>) {
         }
     }
     platform::events(false);
+}
+
+pub fn note_panel_foreground(app: &AppHandle) {
+    let state = app.state::<Arc<AppState>>();
+    state.monitor.cancel_process_grace();
+    state.monitor.visibility(true);
+}
+
+pub fn note_panel_background(app: &AppHandle, hide_panel: bool) {
+    let state = app.state::<Arc<AppState>>();
+    if !state.monitor.processes_active() {
+        if hide_panel {
+            state.monitor.visibility(false);
+        }
+        return;
+    }
+    let token = state.monitor.arm_process_grace();
+    let handle = app.clone();
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(PROCESS_GRACE).await;
+        let state = handle.state::<Arc<AppState>>();
+        if !state.monitor.process_grace_is(token) {
+            return;
+        }
+        state.monitor.pause_processes();
+        let hidden = handle
+            .get_webview_window("main")
+            .map(|window| {
+                !window.is_visible().unwrap_or(false) || window.is_minimized().unwrap_or(true)
+            })
+            .unwrap_or(true);
+        if hidden {
+            state.monitor.visibility(false);
+        }
+    });
 }
 
 #[cfg(test)]
