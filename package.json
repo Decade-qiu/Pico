@@ -1,6 +1,6 @@
 {
   "name": "pico",
-  "version": "26.1227.1",
+  "version": "26.1228.1",
   "private": true,
   "description": "Ultra-lightweight Clash/Mihomo traffic analytics for macOS, Windows, and Linux",
   "type": "module",

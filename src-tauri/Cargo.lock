@@ -2590,7 +2590,7 @@ dependencies = [
 
 [[package]]
 name = "pico"
-version = "26.1227.1"
+version = "26.1228.1"
 dependencies = [
  "cc",
  "chrono",
