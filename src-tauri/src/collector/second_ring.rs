@@ -462,6 +462,21 @@ impl SecondRingBuffer {
         self.metas.get(meta_id)
     }
 
+    fn meta_matches_keyword(meta: &SecondMeta, needle: &str) -> bool {
+        [
+            meta.app_name.as_str(),
+            meta.app_key.as_str(),
+            meta.domain.as_str(),
+            meta.root_domain.as_str(),
+            meta.exit_node.as_str(),
+            meta.entry_group.as_str(),
+            meta.chain_full.as_str(),
+            meta.rule_full.as_str(),
+        ]
+        .iter()
+        .any(|s| crate::state::contains_ascii(s, needle))
+    }
+
     pub(crate) fn matches_filters(
         meta: &SecondMeta,
         filter: &TrafficFilter,
@@ -535,6 +550,30 @@ impl SecondRingBuffer {
                 .any(|v| v == &meta.domain || v == &meta.root_domain)
         {
             return false;
+        }
+        if !filter.include_keywords.is_empty() {
+            let mut has_non_empty = false;
+            let mut matched = false;
+            for kw in &filter.include_keywords {
+                let needle = kw.trim();
+                if needle.is_empty() {
+                    continue;
+                }
+                has_non_empty = true;
+                if Self::meta_matches_keyword(meta, needle) {
+                    matched = true;
+                    break;
+                }
+            }
+            if has_non_empty && !matched {
+                return false;
+            }
+        }
+        for kw in &filter.exclude_keywords {
+            let needle = kw.trim();
+            if !needle.is_empty() && Self::meta_matches_keyword(meta, needle) {
+                return false;
+            }
         }
 
         true
@@ -1060,6 +1099,8 @@ mod tests {
             exclude_exit_nodes: vec![],
             include_entry_groups: vec![],
             include_rules: vec![],
+            include_keywords: vec![],
+            exclude_keywords: vec![],
         }
     }
 
@@ -1629,5 +1670,150 @@ mod tests {
         );
         assert_eq!(ring.metas.active_len(), 2);
         assert_eq!(ring.metas.slots.len(), 2);
+    }
+
+    #[test]
+    fn keyword_filter_matches_ring_overview_processes_and_children() {
+        let mut ring = SecondRingBuffer::default();
+        let ts = 1_700_005_000i64;
+
+        let chrome_gh = Arc::new(SecondMeta {
+            app_id: 1,
+            app_key: "/Applications/Google Chrome.app".into(),
+            app_name: "Google Chrome".into(),
+            process_id: 10,
+            process_name: "Google Chrome Helper".into(),
+            domain_id: 1,
+            domain: "github.com".into(),
+            root_domain: "github.com".into(),
+            is_ip: false,
+            proxy_id: 1,
+            exit_node: "HK-01".into(),
+            entry_group: "Proxy".into(),
+            chain_full: "Proxy > HK-01".into(),
+            proxy_type: 1,
+            rule_id: 1,
+            rule_full: "MATCH".into(),
+            rule_type: "MATCH".into(),
+            protocol: 1,
+        });
+        let safari_gapi = Arc::new(SecondMeta {
+            app_id: 2,
+            app_key: "com.apple.Safari".into(),
+            app_name: "Safari".into(),
+            process_id: 20,
+            process_name: "Safari-Google".into(),
+            domain_id: 2,
+            domain: "daily-cloudcode.googleapis.com".into(),
+            root_domain: "googleapis.com".into(),
+            is_ip: false,
+            proxy_id: 1,
+            exit_node: "HK-01".into(),
+            entry_group: "Proxy".into(),
+            chain_full: "Proxy > HK-01".into(),
+            proxy_type: 1,
+            rule_id: 2,
+            rule_full: "DOMAIN-SUFFIX,googleapis.com".into(),
+            rule_type: "DOMAIN-SUFFIX".into(),
+            protocol: 1,
+        });
+        let safari_ads = Arc::new(SecondMeta {
+            app_id: 2,
+            app_key: "com.apple.Safari".into(),
+            app_name: "Safari".into(),
+            process_id: 21,
+            process_name: "Safari-Ads".into(),
+            domain_id: 3,
+            domain: "googleadsserving.cn".into(),
+            root_domain: "googleadsserving.cn".into(),
+            is_ip: false,
+            proxy_id: 2,
+            exit_node: "香港_02".into(),
+            entry_group: "节点组".into(),
+            chain_full: "节点组 > 香港_02".into(),
+            proxy_type: 1,
+            rule_id: 1,
+            rule_full: "MATCH".into(),
+            rule_type: "MATCH".into(),
+            protocol: 1,
+        });
+        let safari_other = Arc::new(SecondMeta {
+            app_id: 2,
+            app_key: "com.apple.Safari".into(),
+            app_name: "Safari".into(),
+            process_id: 22,
+            process_name: "Safari-Other".into(),
+            domain_id: 4,
+            domain: "example.org".into(),
+            root_domain: "example.org".into(),
+            is_ip: false,
+            proxy_id: 1,
+            exit_node: "HK-01".into(),
+            entry_group: "Proxy".into(),
+            chain_full: "Proxy > HK-01".into(),
+            proxy_type: 1,
+            rule_id: 1,
+            rule_full: "MATCH".into(),
+            rule_type: "MATCH".into(),
+            protocol: 1,
+        });
+
+        ring.push_frame(
+            ts,
+            vec![
+                SecondDelta {
+                    meta: chrome_gh,
+                    up_bytes: 20,
+                    down_bytes: 80,
+                    conn_count: 1,
+                },
+                SecondDelta {
+                    meta: safari_gapi,
+                    up_bytes: 50,
+                    down_bytes: 150,
+                    conn_count: 1,
+                },
+                SecondDelta {
+                    meta: safari_ads,
+                    up_bytes: 100,
+                    down_bytes: 200,
+                    conn_count: 1,
+                },
+                SecondDelta {
+                    meta: safari_other,
+                    up_bytes: 150,
+                    down_bytes: 350,
+                    conn_count: 1,
+                },
+            ],
+        );
+
+        let mut f_google = base_filter(ts, ts, "proxy");
+        f_google.include_keywords = vec![" GOOGLE ".into()];
+        let snap = ring.query_overview(&f_google, "root", "exit", &FxHashMap::default());
+        assert_eq!(snap.proxy_up + snap.proxy_down, 600);
+        assert_eq!(snap.total_conns, 3);
+
+        let mut f_no_ads = f_google.clone();
+        f_no_ads.exclude_keywords = vec!["ads".into()];
+        let snap_no_ads = ring.query_overview(&f_no_ads, "root", "exit", &FxHashMap::default());
+        assert_eq!(snap_no_ads.proxy_up + snap_no_ads.proxy_down, 300);
+
+        // UTF-8 keyword matches proxy node
+        let mut f_zh = base_filter(ts, ts, "proxy");
+        f_zh.include_keywords = vec!["香港_02".into()];
+        let snap_zh = ring.query_overview(&f_zh, "root", "exit", &FxHashMap::default());
+        assert_eq!(snap_zh.proxy_up + snap_zh.proxy_down, 300);
+
+        // Drill-down processes and domain children respect keyword filter
+        let procs = ring.query_app_processes(&f_no_ads, 2);
+        assert_eq!(procs.len(), 1);
+        assert_eq!(procs[0].name, "Safari-Google");
+
+        let mut f_sub = base_filter(ts, ts, "proxy");
+        f_sub.include_keywords = vec!["cloudcode".into()];
+        let children = ring.query_domain_children(&f_sub, "googleapis.com");
+        assert_eq!(children.len(), 1);
+        assert_eq!(children[0].name, "daily-cloudcode.googleapis.com");
     }
 }

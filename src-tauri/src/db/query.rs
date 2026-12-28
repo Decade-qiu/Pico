@@ -75,6 +75,10 @@ pub struct TrafficFilter {
     pub include_entry_groups: Vec<String>,
     #[serde(default)]
     pub include_rules: Vec<u32>,
+    #[serde(default)]
+    pub include_keywords: Vec<String>,
+    #[serde(default)]
+    pub exclude_keywords: Vec<String>,
 }
 
 impl TrafficFilter {
@@ -102,9 +106,15 @@ impl TrafficFilter {
         !self.include_processes.is_empty() || !self.exclude_processes.is_empty()
     }
 
+    pub fn has_keyword_filter(&self) -> bool {
+        self.include_keywords.iter().any(|k| !k.trim().is_empty())
+            || self.exclude_keywords.iter().any(|k| !k.trim().is_empty())
+    }
+
     pub fn has_non_app_dim_filter(&self) -> bool {
         self.has_process_filter()
             || self.has_protocol_filter()
+            || self.has_keyword_filter()
             || !self.include_domains.is_empty()
             || !self.exclude_domains.is_empty()
             || !self.include_exit_nodes.is_empty()
@@ -497,6 +507,87 @@ fn push_in_str(
     clauses.push(format!("{col} {op} ({})", placeholders.join(",")));
 }
 
+pub(crate) fn escape_like(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for ch in input.chars() {
+        match ch {
+            '\\' | '%' | '_' => {
+                out.push('\\');
+                out.push(ch);
+            }
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+pub(crate) fn normalized_keywords(raw: &[String]) -> Vec<String> {
+    let mut out = Vec::new();
+    for kw in raw {
+        let trimmed = kw.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let lower = trimmed.to_ascii_lowercase();
+        if !out.contains(&lower) {
+            out.push(lower);
+            if out.len() >= 50 {
+                break;
+            }
+        }
+    }
+    out
+}
+
+fn push_keyword_clause(
+    clauses: &mut Vec<String>,
+    params: &mut Vec<SqlValue>,
+    raw_keywords: &[String],
+    exclude: bool,
+) {
+    let keywords = normalized_keywords(raw_keywords);
+    if keywords.is_empty() {
+        return;
+    }
+    let patterns: Vec<String> = keywords
+        .iter()
+        .map(|k| format!("%{}%", escape_like(k)))
+        .collect();
+
+    let build_dim_or = |cols: &[&str], params: &mut Vec<SqlValue>| -> String {
+        let mut parts = Vec::with_capacity(patterns.len() * cols.len());
+        for pat in &patterns {
+            for col in cols {
+                parts.push(format!("LOWER({col}) LIKE ? ESCAPE '\\'"));
+                params.push(SqlValue::Text(pat.clone()));
+            }
+        }
+        parts.join(" OR ")
+    };
+
+    let app_cond = build_dim_or(&["display_name", "app_key"], params);
+    let dom_cond = build_dim_or(&["d_kw.domain", "dr_kw.domain"], params);
+    let proxy_cond = build_dim_or(&["exit_node", "entry_group", "chain_full"], params);
+    let rule_cond = build_dim_or(&["rule_full"], params);
+
+    let (op, joiner) = if exclude {
+        ("NOT IN", " AND ")
+    } else {
+        ("IN", " OR ")
+    };
+
+    let checks = [
+        format!("f.app_id {op} (SELECT id FROM dim_apps WHERE {app_cond})"),
+        format!(
+            "f.domain_id {op} (SELECT d_kw.id FROM dim_domains d_kw JOIN dim_domains dr_kw ON dr_kw.id = d_kw.root_id WHERE {dom_cond})"
+        ),
+        format!("f.proxy_id {op} (SELECT id FROM dim_proxies WHERE {proxy_cond})"),
+        format!("f.rule_id {op} (SELECT id FROM dim_rules WHERE {rule_cond})"),
+    ];
+
+    clauses.push(format!("({})", checks.join(joiner)));
+}
+
 pub(crate) fn build_where(
     filter: &TrafficFilter,
     effective_start_ts: i64,
@@ -608,6 +699,9 @@ pub(crate) fn build_where(
             params.push(SqlValue::Text(v.clone()));
         }
     }
+
+    push_keyword_clause(&mut clauses, &mut params, &filter.include_keywords, false);
+    push_keyword_clause(&mut clauses, &mut params, &filter.exclude_keywords, true);
 
     (clauses.join(" AND "), params)
 }
@@ -1123,6 +1217,8 @@ mod tests {
             exclude_exit_nodes: vec![],
             include_entry_groups: vec![],
             include_rules: vec![],
+            include_keywords: vec![],
+            exclude_keywords: vec![],
         }
     }
 
@@ -1449,5 +1545,220 @@ mod tests {
         let err = super::query_domain_children(&mut conn, &proc_day_filter, "example.com", 7, 90)
             .unwrap_err();
         assert_eq!(err, "unsupported_filter_for_tier:process_day");
+    }
+
+    #[test]
+    fn keyword_filter_matches_across_dimensions_escapes_like_and_supports_exclude() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        run_migrations(&conn).unwrap();
+        let mut cache = DictCache::load(&conn).unwrap();
+
+        let (
+            app_chrome,
+            app_safari,
+            proc_chrome,
+            proc_safari_g,
+            proc_safari_other,
+            dom_google_api,
+            dom_google_ads,
+            dom_github,
+            dom_other,
+            proxy_hk_underscore,
+            proxy_hk_dash,
+            proxy_zh,
+            rule_geosite_google,
+            rule_match,
+            client_id,
+        ) = {
+            let mut tx = LazyDictTx::new(&conn);
+            let a_chrome = cache
+                .get_or_insert_app(
+                    &mut tx,
+                    "/Applications/Google Chrome.app",
+                    "Google Chrome",
+                    None,
+                    None,
+                    None,
+                )
+                .unwrap();
+            let a_safari = cache
+                .get_or_insert_app(&mut tx, "com.apple.Safari", "Safari", None, None, None)
+                .unwrap();
+            let p_chrome = cache
+                .get_or_insert_process(&mut tx, a_chrome.id, "Google Chrome Helper")
+                .unwrap();
+            let p_saf_g = cache
+                .get_or_insert_process(&mut tx, a_safari.id, "Safari-GoogleTab")
+                .unwrap();
+            let p_saf_o = cache
+                .get_or_insert_process(&mut tx, a_safari.id, "Safari-OtherTab")
+                .unwrap();
+            let d_gapi = cache
+                .get_or_insert_domain(
+                    &mut tx,
+                    "daily-cloudcode.googleapis.com",
+                    "googleapis.com",
+                    false,
+                )
+                .unwrap();
+            let d_gads = cache
+                .get_or_insert_domain(&mut tx, "googleadsserving.cn", "googleadsserving.cn", false)
+                .unwrap();
+            let d_gh = cache
+                .get_or_insert_domain(&mut tx, "github.com", "github.com", false)
+                .unwrap();
+            let d_other = cache
+                .get_or_insert_domain(&mut tx, "cdn.example.net", "example.net", false)
+                .unwrap();
+            let pr_u = cache
+                .get_or_insert_proxy(&mut tx, "Proxy > HK_01", "HK_01", "Proxy", 1)
+                .unwrap();
+            let pr_d = cache
+                .get_or_insert_proxy(&mut tx, "Proxy > HK-01", "HK-01", "Proxy", 1)
+                .unwrap();
+            let pr_zh = cache
+                .get_or_insert_proxy(&mut tx, "节点组 > 香港-02", "香港-02", "节点组", 1)
+                .unwrap();
+            let r_google = cache
+                .get_or_insert_rule(&mut tx, "GEOSITE,google", "GEOSITE", "google")
+                .unwrap();
+            let r_match = cache
+                .get_or_insert_rule(&mut tx, "MATCH", "MATCH", "")
+                .unwrap();
+            let client = cache.get_or_insert_client(&mut tx, "127.0.0.1").unwrap();
+            tx.commit().unwrap();
+            (
+                a_chrome.id,
+                a_safari.id,
+                p_chrome,
+                p_saf_g,
+                p_saf_o,
+                d_gapi,
+                d_gads,
+                d_gh,
+                d_other,
+                pr_u,
+                pr_d,
+                pr_zh,
+                r_google,
+                r_match,
+                client,
+            )
+        };
+
+        let now = chrono::Utc::now().timestamp();
+        let ts = now - (now % 60) - 120;
+        // 5 rows:
+        // 1. Chrome -> github.com (matches "google" via app name): 100 bytes
+        // 2. Safari -> daily-cloudcode.googleapis.com (matches "google" via domain): 200 bytes
+        // 3. Safari -> googleadsserving.cn (matches "google" & "ads" via domain): 300 bytes
+        // 4. Safari -> cdn.example.net via GEOSITE,google & HK_01 (matches "google" via rule, "hk_01" via proxy): 400 bytes
+        // 5. Safari -> github.com via MATCH & HK-01 (does NOT match "google" or "hk_01"): 500 bytes
+        // 6. Safari -> cdn.example.net via MATCH & 香港-02 (matches "香港" via proxy): 600 bytes
+        conn.execute(
+            "INSERT INTO stats_minute
+             (bucket_ts, app_id, domain_id, proxy_id, rule_id, client_id, protocol, up_bytes, down_bytes, conn_count)
+             VALUES (?1, ?2, ?8, ?11, ?14, ?15, 1, 20, 80, 1),
+                    (?1, ?3, ?6, ?11, ?14, ?15, 1, 50, 150, 1),
+                    (?1, ?3, ?7, ?11, ?14, ?15, 1, 100, 200, 1),
+                    (?1, ?3, ?9, ?10, ?13, ?15, 1, 100, 300, 1),
+                    (?1, ?3, ?8, ?11, ?14, ?15, 1, 200, 300, 1),
+                    (?1, ?3, ?9, ?12, ?14, ?15, 1, 200, 400, 1)",
+            params![
+                ts,
+                app_chrome,
+                app_safari,
+                proc_chrome,
+                proc_safari_g,
+                dom_google_api,
+                dom_google_ads,
+                dom_github,
+                dom_other,
+                proxy_hk_underscore,
+                proxy_hk_dash,
+                proxy_zh,
+                rule_geosite_google,
+                rule_match,
+                client_id,
+            ],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO stats_process_minute
+             (bucket_ts, app_id, process_id, domain_id, proxy_id, rule_id, client_id, protocol, up_bytes, down_bytes, conn_count)
+             VALUES (?1, ?2, ?4, ?8, ?11, ?14, ?15, 1, 20, 80, 1),
+                    (?1, ?3, ?5, ?6, ?11, ?14, ?15, 1, 50, 150, 1),
+                    (?1, ?3, ?16, ?8, ?11, ?14, ?15, 1, 200, 300, 1)",
+            params![
+                ts,
+                app_chrome,
+                app_safari,
+                proc_chrome,
+                proc_safari_g,
+                dom_google_api,
+                dom_google_ads,
+                dom_github,
+                dom_other,
+                proxy_hk_underscore,
+                proxy_hk_dash,
+                proxy_zh,
+                rule_geosite_google,
+                rule_match,
+                client_id,
+                proc_safari_other,
+            ],
+        )
+        .unwrap();
+
+        // 1. Case-insensitive + trimmed keyword "  GOOGLE  " matches rows 1..4 = 100+200+300+400 = 1000
+        let mut f_google = make_filter(ts, ts + 60, "proxy");
+        f_google.include_keywords = vec!["  GOOGLE  ".into(), "   ".into()];
+        let snap = query_overview_snapshot_at(&mut conn, &f_google, "root", "exit", 7, 90, ts + 60)
+            .unwrap();
+        assert_eq!(snap.proxy_up + snap.proxy_down, 1000);
+        assert_eq!(snap.total_conns, 4);
+
+        // 2. Include "google" + exclude "ads" removes row 3 (300) -> 700
+        let mut f_no_ads = f_google.clone();
+        f_no_ads.exclude_keywords = vec!["ADS".into()];
+        let snap_no_ads =
+            query_overview_snapshot_at(&mut conn, &f_no_ads, "root", "exit", 7, 90, ts + 60)
+                .unwrap();
+        assert_eq!(snap_no_ads.proxy_up + snap_no_ads.proxy_down, 700);
+        assert!(snap_no_ads
+            .top_domains
+            .iter()
+            .all(|d| d.name != "googleadsserving.cn"));
+
+        // 3. Literal underscore escaping: "hk_01" matches only HK_01 (400), NOT HK-01!
+        let mut f_like = make_filter(ts, ts + 60, "proxy");
+        f_like.include_keywords = vec!["hk_01".into()];
+        let snap_like =
+            query_overview_snapshot_at(&mut conn, &f_like, "root", "exit", 7, 90, ts + 60).unwrap();
+        assert_eq!(snap_like.proxy_up + snap_like.proxy_down, 400);
+
+        // 4. UTF-8 keyword + multi-keyword OR union ("google" OR "香港") = 1000 + 600 = 1600
+        let mut f_union = make_filter(ts, ts + 60, "proxy");
+        f_union.include_keywords = vec!["google".into(), "香港".into()];
+        let snap_union =
+            query_overview_snapshot_at(&mut conn, &f_union, "root", "exit", 7, 90, ts + 60)
+                .unwrap();
+        assert_eq!(snap_union.proxy_up + snap_union.proxy_down, 1600);
+
+        // 5. Process drill-down respects keyword filter via stats_process_minute
+        let safari_procs =
+            super::query_app_processes(&mut conn, &f_google, app_safari, 7, 90).unwrap();
+        assert_eq!(safari_procs.len(), 1);
+        assert_eq!(safari_procs[0].name, "Safari-GoogleTab");
+        assert_eq!(safari_procs[0].total_bytes, 200);
+
+        // 6. Domain children drill-down respects subdomain keyword filter
+        let mut f_sub = make_filter(ts, ts + 60, "proxy");
+        f_sub.include_keywords = vec!["cloudcode".into()];
+        let children =
+            super::query_domain_children(&mut conn, &f_sub, "googleapis.com", 7, 90).unwrap();
+        assert_eq!(children.len(), 1);
+        assert_eq!(children[0].name, "daily-cloudcode.googleapis.com");
+        assert_eq!(children[0].total_bytes, 200);
     }
 }
