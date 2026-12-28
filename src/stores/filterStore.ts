@@ -19,7 +19,7 @@ export type TimePreset = RollingPreset;
 export type ChartScaleMode = "log" | "linear";
 
 export interface FilterChip {
-  kind: "app" | "process" | "domain" | "exitNode" | "entryGroup" | "rule";
+  kind: "app" | "process" | "domain" | "exitNode" | "entryGroup" | "rule" | "keyword";
   mode?: "include" | "exclude";
   id?: number;
   value: string;
@@ -255,6 +255,13 @@ export function toggleChip(chip: FilterChip) {
   });
 }
 
+export function addIncludeChip(chip: Omit<FilterChip, "mode">) {
+  setChips((prev) => {
+    const cleaned = prev.filter((c) => !(c.kind === chip.kind && c.value === chip.value));
+    return [...cleaned, { ...chip, mode: "include" }];
+  });
+}
+
 export function addExcludeChip(chip: Omit<FilterChip, "mode">) {
   toggleChip({ ...chip, mode: "exclude" });
 }
@@ -405,6 +412,12 @@ export function dimensionFilter(
     includeRules: currentChips
       .filter((c) => c.kind === "rule" && (c.mode ?? "include") === "include" && c.id !== undefined)
       .map((c) => c.id!),
+    includeKeywords: currentChips
+      .filter((c) => c.kind === "keyword" && (c.mode ?? "include") === "include")
+      .map((c) => c.value),
+    excludeKeywords: currentChips
+      .filter((c) => c.kind === "keyword" && c.mode === "exclude")
+      .map((c) => c.value),
   };
 }
 

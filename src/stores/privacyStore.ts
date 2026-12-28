@@ -11,6 +11,7 @@ type MaskCategory =
   | "node"
   | "group"
   | "rule"
+  | "keyword"
   | "subscription";
 
 const MAX_REGISTRY_PER_CATEGORY = 5000;
@@ -24,6 +25,7 @@ const registries: Record<MaskCategory, Map<string, number>> = {
   node: new Map(),
   group: new Map(),
   rule: new Map(),
+  keyword: new Map(),
   subscription: new Map(),
 };
 
@@ -295,9 +297,16 @@ export function maskUrl(rawUrl: string, force?: boolean): string {
   }
 }
 
+export function maskKeyword(keyword: string, force?: boolean): string {
+  const active = force ?? privacyMode();
+  if (!active || !keyword) return keyword;
+  const ord = getOrdinal("keyword", keyword);
+  return locale() === "zh" ? `关键词 ${pad2(ord)}` : `Keyword ${pad2(ord)}`;
+}
+
 export function maskChipDisplay(
   chip: {
-    kind: "app" | "process" | "domain" | "exitNode" | "entryGroup" | "rule";
+    kind: "app" | "process" | "domain" | "exitNode" | "entryGroup" | "rule" | "keyword";
     value?: string;
     stableKey?: string;
     label: string;
@@ -319,5 +328,7 @@ export function maskChipDisplay(
       return maskProxyGroup(chip.label, active);
     case "rule":
       return maskRule(chip.label, active);
+    case "keyword":
+      return maskKeyword(chip.label, active);
   }
 }

@@ -13,6 +13,7 @@ import {
 } from "../../stores/appStore";
 import {
   addExcludeChip,
+  addIncludeChip,
   canCompare,
   clearAllChips,
   manualRefresh,
@@ -52,12 +53,13 @@ import {
 
 interface PaletteEntry {
   key: string;
-  section: "action" | "entity";
+  section: "keyword" | "entity" | "action";
   title: string;
   subtitle?: string;
   badge?: string;
   shortcut?: string;
   entity?: QuickSearchItemDto;
+  keyword?: string;
   run: () => void;
 }
 
@@ -433,7 +435,42 @@ export function CommandPalette() {
     }))
   );
 
+  const keywordItems = createMemo<PaletteEntry[]>(() => {
+    const trimmed = query().trim();
+    if (!trimmed) return [];
+    const normalized = trimmed.toLowerCase();
+    return [
+      {
+        key: `kw:${normalized}`,
+        section: "keyword",
+        title: (inAudit() ? t("cmd.keyword.auditTitle") : t("cmd.keyword.overviewTitle")).replace(
+          "{q}",
+          trimmed
+        ),
+        subtitle: inAudit() ? t("cmd.keyword.auditSubtitle") : t("cmd.keyword.overviewSubtitle"),
+        badge: inAudit() ? t("nav.audit") : t("overview.chip.keyword"),
+        keyword: trimmed,
+        run: () => {
+          if (inAudit()) {
+            setAuditSearch(trimmed);
+            closeCommandPalette();
+            return;
+          }
+          setActivePage("overview");
+          addIncludeChip({
+            kind: "keyword",
+            value: normalized,
+            stableKey: normalized,
+            label: trimmed,
+          });
+          closeCommandPalette();
+        },
+      },
+    ];
+  });
+
   const flatEntries = createMemo<PaletteEntry[]>(() => [
+    ...keywordItems(),
     ...entityItems(),
     ...actionItems(),
   ]);
@@ -446,7 +483,7 @@ export function CommandPalette() {
   });
 
   const handleKeyDown = (e: KeyboardEvent) => {
-    if (e.isComposing) return;
+    if (e.isComposing || e.keyCode === 229) return;
     if (e.key === "Escape") {
       e.preventDefault();
       e.stopPropagation();
@@ -462,9 +499,10 @@ export function CommandPalette() {
       if (list.length > 0) setSelectedIdx((i) => (i - 1 + list.length) % list.length);
     } else if (e.key === "Enter") {
       e.preventDefault();
-      if (searching()) return;
       const target = list[selectedIdx()];
-      if (target) target.run();
+      if (!target) return;
+      if (searching() && target.section !== "keyword") return;
+      target.run();
     }
   };
 
@@ -517,7 +555,11 @@ export function CommandPalette() {
             <Show when={query().length > 0}>
               <button
                 type="button"
-                onClick={() => setQuery("")}
+                onClick={() => {
+                  setQuery("");
+                  setSelectedIdx(0);
+                  inputRef?.focus();
+                }}
                 class="macos-icon-btn !w-6 !h-6"
               >
                 <CloseIcon class="w-3 h-3" />
@@ -556,7 +598,9 @@ export function CommandPalette() {
                     return flatEntries()[i - 1]?.section !== entry.section;
                   };
                   const sectionTitle = () =>
-                    entry.section === "entity"
+                    entry.section === "keyword"
+                      ? t("cmd.section.keyword")
+                      : entry.section === "entity"
                       ? `${t("cmd.section.entities")} (${entityItems().length}/30)`
                       : t("cmd.section.actions");
 
@@ -604,10 +648,17 @@ export function CommandPalette() {
                                 }}
                               >
                                 <Show
-                                  when={entry.section === "entity"}
-                                  fallback={<CommandIcon class="w-3 h-3" />}
+                                  when={entry.section === "keyword"}
+                                  fallback={
+                                    <Show
+                                      when={entry.section === "entity"}
+                                      fallback={<CommandIcon class="w-3 h-3" />}
+                                    >
+                                      <FilterIcon class="w-3 h-3" />
+                                    </Show>
+                                  }
                                 >
-                                  <FilterIcon class="w-3 h-3" />
+                                  <SearchIcon class="w-3 h-3" />
                                 </Show>
                               </span>
                             }
@@ -643,6 +694,49 @@ export function CommandPalette() {
                         </div>
 
                         <div class="flex items-center gap-1.5 shrink-0">
+                          {/* Secondary quick actions on keyword rows */}
+                          <Show when={entry.keyword}>
+                            {(kw) => (
+                              <div class="hidden sm:flex items-center gap-1 opacity-0 group-hover:opacity-100 transition-opacity">
+                                <Show when={!inAudit()}>
+                                  <button
+                                    type="button"
+                                    title={t("ctx.exclude")}
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      const normalized = kw().toLowerCase();
+                                      setActivePage("overview");
+                                      addExcludeChip({
+                                        kind: "keyword",
+                                        value: normalized,
+                                        stableKey: normalized,
+                                        label: kw(),
+                                      });
+                                      closeCommandPalette();
+                                    }}
+                                    class="p-1 rounded hover:bg-black/8 dark:hover:bg-white/10 cursor-pointer"
+                                    style={{ color: "var(--status-danger)" }}
+                                  >
+                                    <BanIcon class="w-3 h-3" />
+                                  </button>
+                                </Show>
+                                <button
+                                  type="button"
+                                  title={t("ctx.inspectLive")}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    inspectInConnections(kw());
+                                    closeCommandPalette();
+                                  }}
+                                  class="p-1 rounded hover:bg-black/8 dark:hover:bg-white/10 cursor-pointer"
+                                  style={{ color: "var(--label-secondary)" }}
+                                >
+                                  <ArrowRightIcon class="w-3 h-3" />
+                                </button>
+                              </div>
+                            )}
+                          </Show>
+
                           {/* Secondary quick actions on entity rows */}
                           <Show when={entry.entity}>
                             {(ent) => (
@@ -769,6 +863,14 @@ export function CommandPalette() {
                   );
                 }}
               </For>
+              <Show when={searching() && entityItems().length === 0}>
+                <div
+                  class="px-2.5 py-2.5 text-center text-[11px]"
+                  style={{ color: "var(--label-tertiary)" }}
+                >
+                  {t("cmd.searching")}
+                </div>
+              </Show>
             </Show>
           </div>
 

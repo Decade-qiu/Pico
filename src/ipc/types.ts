@@ -120,6 +120,8 @@ export interface HistoryDimensionFilter {
   excludeExitNodes: string[];
   includeEntryGroups: string[];
   includeRules: number[];
+  includeKeywords: string[];
+  excludeKeywords: string[];
 }
 
 export interface HistoryOverviewRequest {
@@ -364,6 +366,8 @@ export interface TrafficFilter {
   excludeExitNodes: string[];
   includeEntryGroups: string[];
   includeRules: number[];
+  includeKeywords: string[];
+  excludeKeywords: string[];
 }
 
 export interface RankItem {
@@ -514,7 +518,7 @@ export interface AppSettings {
 }
 
 export interface SavedFilterChip {
-  kind: "app" | "process" | "domain" | "exitNode" | "entryGroup" | "rule";
+  kind: "app" | "process" | "domain" | "exitNode" | "entryGroup" | "rule" | "keyword";
   mode: "include" | "exclude";
   stableKey: string;
   label: string;
@@ -548,7 +552,7 @@ export interface SavedViewDto {
 }
 
 export interface ResolvedSavedChipDto {
-  kind: "app" | "process" | "domain" | "exitNode" | "entryGroup" | "rule";
+  kind: "app" | "process" | "domain" | "exitNode" | "entryGroup" | "rule" | "keyword";
   mode: "include" | "exclude";
   id?: number | null;
   value: string;

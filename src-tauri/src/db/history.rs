@@ -49,6 +49,10 @@ pub struct HistoryDimensionFilter {
     pub include_entry_groups: Vec<String>,
     #[serde(default)]
     pub include_rules: Vec<u32>,
+    #[serde(default)]
+    pub include_keywords: Vec<String>,
+    #[serde(default)]
+    pub exclude_keywords: Vec<String>,
 }
 
 impl HistoryDimensionFilter {
@@ -70,6 +74,8 @@ impl HistoryDimensionFilter {
             exclude_exit_nodes: self.exclude_exit_nodes.clone(),
             include_entry_groups: self.include_entry_groups.clone(),
             include_rules: self.include_rules.clone(),
+            include_keywords: self.include_keywords.clone(),
+            exclude_keywords: self.exclude_keywords.clone(),
         }
     }
 

@@ -368,6 +368,8 @@ mod tests {
             exclude_exit_nodes: vec![],
             include_entry_groups: vec![],
             include_rules: vec![],
+            include_keywords: vec![],
+            exclude_keywords: vec![],
         }
     }
 
