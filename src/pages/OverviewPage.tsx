@@ -283,6 +283,7 @@ function formatChipText(chip: FilterChip): string {
     exitNode: "overview.chip.exitNode",
     entryGroup: "overview.chip.entryGroup",
     rule: "overview.chip.rule",
+    keyword: "overview.chip.keyword",
   };
   const base = `${t(prefixMap[chip.kind])}: ${maskChipDisplay(chip)}`;
   return chip.mode === "exclude" ? `${t("filter.excludePrefix")} ${base}` : base;
@@ -1722,17 +1723,19 @@ export function OverviewPage() {
                 const isEx = chip.mode === "exclude";
                 return (
                   <span
-                    class="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md font-medium"
+                    class="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md font-medium max-w-[260px]"
                     style={{
                       background: isEx ? "var(--status-danger-soft)" : "var(--accent-soft)",
                       color: isEx ? "var(--status-danger)" : "var(--accent)",
                     }}
                   >
-                    <span>{formatChipText(chip)}</span>
+                    <span class="truncate" title={formatChipText(chip)}>
+                      {formatChipText(chip)}
+                    </span>
                     <button
                       type="button"
                       onClick={() => removeChip(chip)}
-                      class="opacity-70 hover:opacity-100 cursor-pointer"
+                      class="opacity-70 hover:opacity-100 cursor-pointer shrink-0"
                     >
                       <CloseIcon class="w-2.5 h-2.5" />
                     </button>

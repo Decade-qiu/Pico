@@ -1,3 +1,4 @@
+use crate::db::query::escape_like;
 use crate::db::time_range::RangeIntent;
 use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
@@ -26,7 +27,7 @@ fn default_true() -> bool {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct SavedFilterChip {
-    /// "app" | "process" | "domain" | "exitNode" | "entryGroup" | "rule"
+    /// "app" | "process" | "domain" | "exitNode" | "entryGroup" | "rule" | "keyword"
     pub kind: String,
     /// "include" | "exclude"
     #[serde(default = "default_chip_mode")]
@@ -430,6 +431,22 @@ pub fn resolve_saved_view_chips(
                     expired.push(chip.clone());
                 }
             }
+            "keyword" => {
+                let normalized = key.to_ascii_lowercase();
+                let label = if chip.label.trim().is_empty() {
+                    key.to_string()
+                } else {
+                    chip.label.trim().to_string()
+                };
+                resolved.push(ResolvedSavedChipDto {
+                    kind: "keyword".to_string(),
+                    mode,
+                    id: None,
+                    value: normalized.clone(),
+                    stable_key: normalized,
+                    label,
+                });
+            }
             _ => {
                 expired.push(chip.clone());
             }
@@ -437,20 +454,6 @@ pub fn resolve_saved_view_chips(
     }
 
     Ok(ResolvedSavedViewChipsDto { resolved, expired })
-}
-
-fn escape_like(input: &str) -> String {
-    let mut out = String::with_capacity(input.len());
-    for ch in input.chars() {
-        match ch {
-            '\\' | '%' | '_' => {
-                out.push('\\');
-                out.push(ch);
-            }
-            c => out.push(c),
-        }
-    }
-    out
 }
 
 fn match_rank(candidate: &str, needle_lower: &str) -> u8 {
@@ -943,6 +946,12 @@ mod tests {
                         stable_key: "DOMAIN-SUFFIX,github.com".to_string(),
                         label: "DOMAIN-SUFFIX,github.com".to_string(),
                     },
+                    SavedFilterChip {
+                        kind: "keyword".to_string(),
+                        mode: "exclude".to_string(),
+                        stable_key: "Google".to_string(),
+                        label: "Google".to_string(),
+                    },
                 ],
             },
             created_at: 0,
@@ -963,7 +972,7 @@ mod tests {
         assert_eq!(all.len(), 1);
 
         let res = resolve_saved_view_chips(&conn, &saved.config.chips).unwrap();
-        assert_eq!(res.resolved.len(), 5);
+        assert_eq!(res.resolved.len(), 6);
         assert_eq!(res.expired.len(), 1);
         assert_eq!(res.expired[0].stable_key, "gc-expired.example.com");
 
@@ -971,6 +980,10 @@ mod tests {
         assert_eq!(res.resolved[1].id, Some(proc_id));
         assert_eq!(res.resolved[2].id, Some(dom_id));
         assert_eq!(res.resolved[4].id, Some(rule_id));
+        assert_eq!(res.resolved[5].kind, "keyword");
+        assert_eq!(res.resolved[5].mode, "exclude");
+        assert_eq!(res.resolved[5].value, "google");
+        assert_eq!(res.resolved[5].label, "Google");
 
         assert!(delete_saved_view(&conn, &saved.id).unwrap());
         assert!(list_saved_views(&conn).unwrap().is_empty());

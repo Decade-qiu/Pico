@@ -1,7 +1,7 @@
 //! Fold each fact into all requested dimensions before resolving display text.
 //! Memory is bounded by distinct entities, routes and buckets, not fact rows.
 use super::*;
-use crate::db::query::{FactSource, LIVE_RANK_LIMIT};
+use crate::db::query::{escape_like, normalized_keywords, FactSource, LIVE_RANK_LIMIT};
 use rustc_hash::FxHashSet;
 
 type Ranking = FxHashMap<String, DimAggRow>;
@@ -124,6 +124,32 @@ impl OverviewQuery<'_> {
                     "SELECT EXISTS(SELECT 1 FROM dim_domains WHERE domain=? AND id!=root_id)",
                 )?
                 .query_row([d], |r| r.get::<_, bool>(0))?
+            {
+                return Ok(None);
+            }
+        }
+        // Hourly rollups collapse subdomains to root_id; if any keyword matches a subdomain
+        // whose root domain does not itself match, stay on exact minute facts.
+        let mut all_kws = normalized_keywords(&filter.include_keywords);
+        for kw in normalized_keywords(&filter.exclude_keywords) {
+            if !all_kws.contains(&kw) {
+                all_kws.push(kw);
+            }
+        }
+        for kw in &all_kws {
+            let pat = format!("%{}%", escape_like(kw));
+            if self
+                .conn
+                .prepare_cached(
+                    "SELECT EXISTS(
+                        SELECT 1 FROM dim_domains d
+                        JOIN dim_domains dr ON dr.id = d.root_id
+                        WHERE d.id != d.root_id
+                          AND LOWER(d.domain) LIKE ?1 ESCAPE '\\'
+                          AND LOWER(dr.domain) NOT LIKE ?1 ESCAPE '\\'
+                    )",
+                )?
+                .query_row([&pat], |r| r.get::<_, bool>(0))?
             {
                 return Ok(None);
             }
@@ -628,5 +654,74 @@ mod tests {
         assert_eq!(snap.top_domains.len(), 1);
         assert_eq!(snap.top_domains[0].name, "example.org");
         assert_eq!(snap.top_domains[0].child_count, 2);
+    }
+
+    #[test]
+    fn keyword_filter_bypasses_hour_interior_when_subdomain_differs_from_root() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        crate::db::migrations::run_migrations(&conn).unwrap();
+        let start = 3600 + 1200;
+        let end = start + 7 * 86400;
+        conn.execute_batch(
+            "
+            INSERT INTO dim_apps(id,app_key,display_name) VALUES(1,'app','App');
+            INSERT INTO dim_domains VALUES
+                (1,'example.org',1,0),
+                (2,'google.example.org',1,0),
+                (3,'ads.example.org',1,0);
+            INSERT INTO dim_proxies VALUES(1,'Group > Exit','Exit','Group',1);
+            INSERT INTO dim_rules VALUES(1,'MATCH','MATCH','');
+            INSERT INTO stats_minute VALUES
+                (7260,1,1,1,1,1,1,0,100,1),
+                (7260,1,2,1,1,1,1,0,25,1),
+                (7260,1,3,1,1,1,1,0,15,1);
+            ",
+        )
+        .unwrap();
+        crate::db::rollup::run_periodic_rollup_and_gc(
+            &mut conn,
+            end + 3600,
+            30,
+            90,
+            &Default::default(),
+        )
+        .unwrap();
+        let query = OverviewQuery {
+            conn: &conn,
+            domain_mode: "root",
+            proxy_mode: "exit",
+            last_hourly: read_meta_i64(&conn, "last_hourly_rollup_ts"),
+            last_daily: 0,
+        };
+
+        // Keyword matching root ("example") can still use fast stats_hour interior.
+        let mut f_root_kw = HistoryDimensionFilter::default().to_traffic_filter(start, end);
+        f_root_kw.include_keywords = vec!["example".into()];
+        assert!(query
+            .interior(&f_root_kw, QueryTier::Minute)
+            .unwrap()
+            .is_some());
+        let p_root = query.period(&f_root_kw, QueryTier::Minute, false).unwrap();
+        assert_eq!(p_root.totals.active_total_bytes, 140);
+
+        // Keyword matching only subdomain ("google" in google.example.org) must bypass stats_hour.
+        let mut f_sub_kw = HistoryDimensionFilter::default().to_traffic_filter(start, end);
+        f_sub_kw.include_keywords = vec!["google".into()];
+        assert!(query
+            .interior(&f_sub_kw, QueryTier::Minute)
+            .unwrap()
+            .is_none());
+        let p_sub = query.period(&f_sub_kw, QueryTier::Minute, false).unwrap();
+        assert_eq!(p_sub.totals.active_total_bytes, 25);
+
+        // Exclude keyword matching only subdomain ("ads" in ads.example.org) must bypass stats_hour.
+        let mut f_ex_sub = HistoryDimensionFilter::default().to_traffic_filter(start, end);
+        f_ex_sub.exclude_keywords = vec!["ads".into()];
+        assert!(query
+            .interior(&f_ex_sub, QueryTier::Minute)
+            .unwrap()
+            .is_none());
+        let p_ex = query.period(&f_ex_sub, QueryTier::Minute, false).unwrap();
+        assert_eq!(p_ex.totals.active_total_bytes, 125);
     }
 }
