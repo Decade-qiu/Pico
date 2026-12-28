@@ -2,8 +2,10 @@ import { monitorMetrics, navPages, type Navigation } from "./ipc/types";
 import { takePendingNavigation } from "./ipc/commands";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { batch, createEffect, createMemo, lazy, Match, onCleanup, onMount, Show, Switch } from "solid-js";
+import { batch, createEffect, createMemo, createSignal, lazy, Match, onCleanup, onMount, Show, Switch } from "solid-js";
 import { CommandPalette } from "./components/common/CommandPalette";
+import { SidebarToggleIcon } from "./components/common/Icons";
+import { ToolbarHostContext, ToolbarWidthContext } from "./components/layout/UnifiedToolbar";
 import { VibrancySidebar } from "./components/layout/VibrancySidebar";
 import { t } from "./i18n";
 import { subscribeRealtimeWave } from "./ipc/channels";
@@ -18,6 +20,7 @@ import {
   setSystemTarget,
   setLatestTick,
   setWindowVisible,
+  sidebarCollapsed,
   toggleSidebar,
   windowVisible,
 } from "./stores/appStore";
@@ -60,9 +63,28 @@ export function App() {
     let nativeVisible = true;
     let unlistenVis: (() => void) | undefined;
     let unlistenNav: (() => void) | undefined;
+    let unlistenFullscreen: (() => void) | undefined;
     let disposed = false;
 
+    const applyFullscreen = (fullscreen: boolean) => {
+      document.documentElement.dataset.fullscreen = fullscreen ? "true" : "false";
+    };
+
     if (isTauri()) {
+      void getCurrentWindow()
+        .isFullscreen()
+        .then((fs) => {
+          if (!disposed) applyFullscreen(fs);
+        })
+        .catch(() => {});
+
+      void listen<boolean>("pico://window-fullscreen", (ev) => {
+        if (!disposed) applyFullscreen(Boolean(ev.payload));
+      }).then((fn) => {
+        if (disposed) fn();
+        else unlistenFullscreen = fn;
+      });
+
       void listen<boolean>("pico://window-visible", (ev) => {
         if (disposed) return;
         nativeVisible = Boolean(ev.payload);
@@ -149,6 +171,7 @@ export function App() {
       disposed = true;
       unlistenVis?.();
       unlistenNav?.();
+      unlistenFullscreen?.();
       document.removeEventListener("visibilitychange", onDocVisibility);
       window.removeEventListener("keydown", onKeyDown);
     });
@@ -206,37 +229,91 @@ export function App() {
     });
   });
 
-  return (
-    <div class="w-screen h-screen flex overflow-hidden">
-      {/* Left translucent macOS NSVisualEffectView vibrancy sidebar */}
-      <VibrancySidebar />
+  const [toolbarHost, setToolbarHost] = createSignal<HTMLDivElement>();
+  const [toolbarWidth, setToolbarWidth] = createSignal(900);
 
-      {/* Right main surface: each page owns its unified 52px pinned toolbar */}
-      <main
-        style={{ background: "var(--surface-canvas)" }}
-        class="flex-1 h-full flex flex-col overflow-hidden min-w-0"
+  createEffect(() => {
+    const el = toolbarHost();
+    if (!el) return;
+    const update = (w: number) => {
+      if (w > 0) setToolbarWidth(Math.floor(w));
+    };
+    update(el.getBoundingClientRect().width);
+    const ro = new ResizeObserver((entries) => {
+      const w = entries[0]?.contentRect.width;
+      if (w) update(w);
+    });
+    ro.observe(el);
+    onCleanup(() => ro.disconnect());
+  });
+
+  return (
+    <div class="w-screen h-screen flex flex-col overflow-hidden">
+      {/* Unified 48px top bar: fixed macOS traffic lights + stationary sidebar toggle + page toolbar */}
+      <div
+        data-tauri-drag-region
+        data-collapsed={sidebarCollapsed()}
+        class="app-topbar"
       >
-        <Switch>
-          <Match when={activePage() === "overview"}>
-            <OverviewPage />
-          </Match>
-          <Match when={activePage() === "connections"}>
-            <ConnectionsPage />
-          </Match>
-          <Match when={activePage() === "proxies"}>
-            <ProxiesPage />
-          </Match>
-          <Match when={activePage() === "audit"}>
-            <RoutingAuditPage />
-          </Match>
-          <Match when={activePage() === "system"}>
-            <SystemResourcesPage />
-          </Match>
-          <Match when={activePage() === "settings"}>
-            <SettingsPage />
-          </Match>
-        </Switch>
-      </main>
+        <div
+          data-tauri-drag-region
+          class="app-topbar-left"
+        >
+          <button
+            type="button"
+            onClick={toggleSidebar}
+            title={sidebarCollapsed() ? t("sidebar.expand") : t("sidebar.collapse")}
+            aria-label={sidebarCollapsed() ? t("sidebar.expand") : t("sidebar.collapse")}
+            aria-expanded={!sidebarCollapsed()}
+            class="macos-icon-btn app-sidebar-toggle"
+          >
+            <SidebarToggleIcon class="w-[18px] h-[18px] shrink-0" />
+          </button>
+        </div>
+
+        <div
+          ref={setToolbarHost}
+          data-tauri-drag-region
+          class="app-topbar-main"
+        />
+      </div>
+
+      {/* Main workspace split below unified top bar */}
+      <div class="flex-1 flex min-h-0 overflow-hidden">
+        {/* Left translucent macOS NSVisualEffectView vibrancy sidebar */}
+        <VibrancySidebar />
+
+        {/* Right main surface: each page portals its contextual controls into the unified top bar */}
+        <ToolbarHostContext.Provider value={toolbarHost}>
+          <ToolbarWidthContext.Provider value={toolbarWidth}>
+            <main
+              style={{ background: "var(--surface-canvas)" }}
+              class="flex-1 h-full flex flex-col overflow-hidden min-w-0"
+            >
+              <Switch>
+                <Match when={activePage() === "overview"}>
+                  <OverviewPage />
+                </Match>
+                <Match when={activePage() === "connections"}>
+                  <ConnectionsPage />
+                </Match>
+                <Match when={activePage() === "proxies"}>
+                  <ProxiesPage />
+                </Match>
+                <Match when={activePage() === "audit"}>
+                  <RoutingAuditPage />
+                </Match>
+                <Match when={activePage() === "system"}>
+                  <SystemResourcesPage />
+                </Match>
+                <Match when={activePage() === "settings"}>
+                  <SettingsPage />
+                </Match>
+              </Switch>
+            </main>
+          </ToolbarWidthContext.Provider>
+        </ToolbarHostContext.Provider>
+      </div>
 
       <Show when={profileDrawerOpen()}>
         <EntityProfileDrawer />

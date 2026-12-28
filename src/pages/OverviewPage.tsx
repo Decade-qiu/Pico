@@ -32,7 +32,7 @@ import {
 } from "../components/common/Icons";
 import { scopeLabel, TrafficFilterPopover } from "../components/common/TrafficFilterPopover";
 import { TimeRangePicker } from "../components/common/TimeRangePicker";
-import { UnifiedToolbar } from "../components/layout/UnifiedToolbar";
+import { UnifiedToolbar, useToolbarWidth } from "../components/layout/UnifiedToolbar";
 import { BucketInspectionBar } from "../components/overview/BucketInspectionBar";
 import { CoverageDetailsPanel } from "../components/overview/CoverageDetailsPanel";
 import { ExportPreviewModal, type ExportPreviewPayload } from "../components/overview/ExportPreviewModal";
@@ -567,11 +567,12 @@ export function OverviewPage() {
   let pendingRefreshOnShow = false;
   const dimReqSeq: Record<DimensionKind, number> = { app: 0, domain: 0, proxy: 0, rule: 0 };
 
+  const toolbarWidth = useToolbarWidth();
   const compactTime = createMemo(
-    () => contentWidth() < (locale() === "en" ? 820 : 860)
+    () => toolbarWidth() < (locale() === "en" ? 820 : 860)
   );
   const compactControls = createMemo(
-    () => contentWidth() < (locale() === "en" ? 620 : 640)
+    () => toolbarWidth() < (locale() === "en" ? 620 : 640)
   );
   const compactChips = createMemo(() => contentWidth() < 740);
 

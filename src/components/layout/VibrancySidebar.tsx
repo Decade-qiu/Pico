@@ -7,7 +7,6 @@ import {
   latestTick,
   setActivePage,
   sidebarCollapsed,
-  toggleSidebar,
 } from "../../stores/appStore";
 import { privacyMode, togglePrivacyMode } from "../../stores/privacyStore";
 import { formatBytes, formatCompactBytes, formatRate } from "../../utils/format";
@@ -19,7 +18,6 @@ import {
   SettingsIcon,
   SystemIcon,
   ShieldIcon,
-  SidebarToggleIcon,
 } from "../common/Icons";
 
 interface NavDef {
@@ -123,33 +121,15 @@ export function VibrancySidebar() {
 
   return (
     <aside
+      data-collapsed={collapsed()}
       style={{ "border-color": "var(--separator)" }}
-      class={`vibrancy-sidebar shrink-0 h-full flex flex-col border-r transition-[width] duration-200 ease-out select-none ${
-        collapsed() ? "w-[74px]" : "w-[180px]"
-      }`}
+      class="vibrancy-sidebar app-sidebar shrink-0 h-full flex flex-col border-r select-none"
     >
-      {/* Top 52px macOS Traffic Lights Safe Area aligned with Unified Toolbar */}
-      <div
-        data-tauri-drag-region
-        class="h-[52px] shrink-0 flex items-center justify-end px-2.5"
-      >
-        <Show when={!collapsed()}>
-          <button
-            type="button"
-            onClick={toggleSidebar}
-            title={t("sidebar.collapse")}
-            class="macos-icon-btn"
-          >
-            <SidebarToggleIcon />
-          </button>
-        </Show>
-      </div>
-
       {/* Brand Identity */}
       <div
         data-tauri-drag-region
-        class={`pb-3.5 pt-0.5 flex items-center ${
-          collapsed() ? "justify-center px-0" : "gap-2.5 px-3"
+        class={`flex items-center ${
+          collapsed() ? "justify-center px-0 pt-3 pb-3" : "gap-2.5 px-3 pt-1 pb-3.5"
         }`}
       >
         <div

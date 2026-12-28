@@ -3,7 +3,7 @@ import { ChevronRightIcon, CloseIcon, RefreshIcon, SearchIcon } from "../compone
 import { TimeRangePicker } from "../components/common/TimeRangePicker";
 import { TrafficFilterPopover } from "../components/common/TrafficFilterPopover";
 import { TrafficSearchInput } from "../components/common/TrafficSearchInput";
-import { UnifiedToolbar } from "../components/layout/UnifiedToolbar";
+import { UnifiedToolbar, useToolbarWidth } from "../components/layout/UnifiedToolbar";
 import { RoutingAuditPanel } from "../components/overview/RoutingAuditPanel";
 import { locale, t, type I18nKey } from "../i18n";
 import { getRoutingAudit, getRoutingAuditDetail } from "../ipc/commands";
@@ -78,7 +78,7 @@ function AuditPagination(props: {
 export function RoutingAuditPage() {
   const [timeOpen, setTimeOpen] = createSignal(false);
   const [filtersOpen, setFiltersOpen] = createSignal(false);
-  const [width, setWidth] = createSignal(0);
+  const toolbarWidth = useToolbarWidth();
   const [search, setSearch] = createSignal(auditSearch().trim());
   createEffect(() => {
     const term = auditSearch().trim();
@@ -103,12 +103,9 @@ export function RoutingAuditPage() {
       .replace("{n}", String(ip.hiddenPrivateIpCount))
       .replace("{bytes}", formatBytes(ip.hiddenPrivateIpBytes));
   });
-  let root!: HTMLDivElement;
   let sequence = 0;
 
   onMount(() => {
-    const observer = new ResizeObserver(([entry]) => setWidth(entry.contentRect.width));
-    observer.observe(root);
     const onKey = (e: KeyboardEvent) => {
       if (e.isComposing || e.key !== "Escape") return;
       setTimeOpen(false);
@@ -117,7 +114,6 @@ export function RoutingAuditPage() {
     };
     window.addEventListener("keydown", onKey);
     onCleanup(() => {
-      observer.disconnect();
       window.removeEventListener("keydown", onKey);
       sequence++;
     });
@@ -183,12 +179,12 @@ export function RoutingAuditPage() {
   }
 
   return (
-    <div ref={root} class="audit-page h-full flex flex-col">
+    <div class="audit-page h-full flex flex-col">
       <UnifiedToolbar
         title={t("nav.audit")}
         right={
           <>
-            <TimeRangePicker compact={width() < (locale() === "en" ? 930 : 860) || auditIntent().kind !== "rolling"}
+            <TimeRangePicker compact={toolbarWidth() < (locale() === "en" ? 930 : 860) || auditIntent().kind !== "rolling"}
               intent={auditIntent()} onSelect={setAuditIntent}
               open={timeOpen()} onOpenChange={(open) => {
                 setTimeOpen(open);
@@ -205,7 +201,7 @@ export function RoutingAuditPage() {
                 </button>
               </Show>
             </div>
-            <TrafficFilterPopover compact={width() < 620 || (width() < 790 && auditIntent().kind === "custom_local")}
+            <TrafficFilterPopover compact={toolbarWidth() < 620 || (toolbarWidth() < 790 && auditIntent().kind === "custom_local")}
               open={filtersOpen()} onOpenChange={(open) => {
                 setFiltersOpen(open);
                 if (open) setTimeOpen(false);

@@ -1,8 +1,8 @@
-import { createEffect, createMemo, createSignal, For, onCleanup, onMount, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, For, onCleanup, Show } from "solid-js";
 import { RealtimeWave } from "../components/charts/RealtimeWave";
 import { CloseIcon, PauseIcon, PlayIcon, SearchIcon } from "../components/common/Icons";
 import { TrafficSearchInput } from "../components/common/TrafficSearchInput";
-import { UnifiedToolbar } from "../components/layout/UnifiedToolbar";
+import { UnifiedToolbar, useToolbarWidth } from "../components/layout/UnifiedToolbar";
 import { VirtualConnTable } from "../components/tables/VirtualConnTable";
 import { locale, t, type I18nKey } from "../i18n";
 import { subscribeConnectionsView } from "../ipc/channels";
@@ -34,24 +34,14 @@ const SORT_OPTIONS: { id: ConnSortBy; labelKey: I18nKey }[] = [
 ];
 
 export function ConnectionsPage() {
-  let rootRef: HTMLDivElement | undefined;
-  const [contentWidth, setContentWidth] = createSignal(900);
+  const toolbarWidth = useToolbarWidth();
   const [debouncedSearch, setDebouncedSearch] = createSignal(connSearch());
   const [confirmCloseAll, setConfirmCloseAll] = createSignal(false);
   const [items, setItems] = createSignal<LiveConnItem[]>([]);
 
   const compactToolbar = createMemo(
-    () => contentWidth() < (locale() === "en" ? 560 : 540)
+    () => toolbarWidth() < (locale() === "en" ? 560 : 540)
   );
-
-  onMount(() => {
-    const ro = new ResizeObserver((entries) => {
-      const w = entries[0]?.contentRect.width;
-      if (w) setContentWidth(Math.floor(w));
-    });
-    if (rootRef) ro.observe(rootRef);
-    onCleanup(() => ro.disconnect());
-  });
 
   createEffect(() => {
     const val = connSearch();
@@ -123,7 +113,7 @@ export function ConnectionsPage() {
   };
 
   return (
-    <div ref={rootRef} class="h-full flex flex-col overflow-hidden">
+    <div class="h-full flex flex-col overflow-hidden">
       {/* Pinned 52px Unified macOS Toolbar: Page-level view switch & stream actions only */}
       <UnifiedToolbar
         title={t("conn.title")}
