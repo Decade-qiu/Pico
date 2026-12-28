@@ -12,6 +12,7 @@ fn main() {
                 Some("CARGO_FEATURE_NATIVE_METRICS"),
             ),
             ("src/macos/about.m", None),
+            ("src/macos/titlebar.m", None),
         ] {
             if feature.is_some_and(|name| std::env::var_os(name).is_none()) {
                 continue;

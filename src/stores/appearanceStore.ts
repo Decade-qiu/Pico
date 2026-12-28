@@ -4,6 +4,7 @@ import { applyWindowAppearance } from "../ipc/commands";
 import type { AppSettings } from "../ipc/types";
 import {
   applyAppearanceToDom,
+  isMacPlatform,
   prefsFromSettings,
   readAppearanceMirror,
   resolveAppearanceState,
@@ -99,6 +100,9 @@ export function syncAppearanceFromSettings(settings: AppSettings) {
 export function startAppearanceRuntime() {
   if (started || typeof window === "undefined") return;
   started = true;
+  if (!document.documentElement.dataset.platform) {
+    document.documentElement.dataset.platform = isMacPlatform() ? "macos" : "other";
+  }
   media = window.matchMedia("(prefers-color-scheme: dark)");
   startButtonRestyleObserver();
   applyAppearancePrefs(appearancePrefs(), false);

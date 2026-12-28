@@ -69,7 +69,7 @@ pub fn vibrancy_enabled(settings: &AppSettings, appearance_dark: bool) -> bool {
     }
 }
 
-pub fn boot_script(settings: &AppSettings) -> String {
+pub fn boot_script(settings: &AppSettings, traffic_light_end: Option<f64>) -> String {
     let prefs = serde_json::json!({
         "mode": settings.appearance_mode,
         "themeId": settings.theme_id,
@@ -78,6 +78,14 @@ pub fn boot_script(settings: &AppSettings) -> String {
         "vibrancy": settings.vibrancy,
     });
     let vibrancy_supported = cfg!(target_os = "macos");
+    let platform = if cfg!(target_os = "macos") {
+        "macos"
+    } else {
+        "other"
+    };
+    let traffic_light_css = traffic_light_end
+        .map(|px| format!(r#"root.style.setProperty("--traffic-light-end", "{px}px");"#))
+        .unwrap_or_default();
     format!(
         r#"(function(){{
   try {{
@@ -93,6 +101,8 @@ pub fn boot_script(settings: &AppSettings) -> String {
     var vibrancy = prefs.vibrancy || "auto";
     var vibrancyOn = vibrancySupported && (vibrancy === "on" || (vibrancy !== "off" && themeId !== "oled"));
     var root = document.documentElement;
+    root.dataset.platform = "{platform}";
+    {traffic_light_css}
     root.dataset.appearance = appearance;
     root.dataset.theme = themeId;
     root.dataset.accent = prefs.accentId || "blue";
@@ -118,8 +128,13 @@ fn apply_to_window_inner(window: &WebviewWindow, settings: &AppSettings, force: 
         let system_dark = matches!(window.theme(), Ok(Theme::Dark));
         let appearance_dark = appearance_is_dark(settings, system_dark);
         let enabled = vibrancy_enabled(settings, appearance_dark);
-        if force || (theme_changed && enabled) || prev.is_none_or(|(_, v)| v != enabled) {
+        let vibrancy_changed =
+            force || (theme_changed && enabled) || prev.is_none_or(|(_, v)| v != enabled);
+        if vibrancy_changed {
             apply_macos_vibrancy(window, enabled);
+        }
+        if theme_changed || vibrancy_changed {
+            crate::macos::window::reapply_traffic_lights(window);
         }
         enabled
     };
@@ -201,8 +216,20 @@ mod tests {
 
     #[test]
     fn boot_script_matches_platform_vibrancy_support() {
-        let script = boot_script(&AppSettings::default());
+        let script = boot_script(&AppSettings::default(), None);
         let expected = format!("var vibrancySupported = {};", cfg!(target_os = "macos"));
         assert!(script.contains(&expected));
+        let expected_platform = if cfg!(target_os = "macos") {
+            r#"root.dataset.platform = "macos";"#
+        } else {
+            r#"root.dataset.platform = "other";"#
+        };
+        assert!(script.contains(expected_platform));
+    }
+
+    #[test]
+    fn boot_script_with_chrome_injects_traffic_light_end() {
+        let script = boot_script(&AppSettings::default(), Some(77.0));
+        assert!(script.contains(r#"root.style.setProperty("--traffic-light-end", "77px");"#));
     }
 }

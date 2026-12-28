@@ -83,7 +83,7 @@ pub fn show_about_panel(app: &AppHandle, is_en: bool) {
         .unwrap_or_default();
     let init_script = format!(
         "{}\nwindow.__PICO_ABOUT__ = {};",
-        crate::appearance::boot_script(&settings),
+        crate::appearance::boot_script(&settings, None),
         payload
     );
 
