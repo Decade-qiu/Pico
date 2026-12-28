@@ -56,8 +56,21 @@ extern "C" {
         target_h: f64,
         button_y: f64,
         spacing: f64,
+        callback: extern "C" fn(bool),
     );
     fn pico_reapply_traffic_lights(ns_window: *mut std::ffi::c_void);
+}
+
+#[cfg(target_os = "macos")]
+static TITLEBAR_APP: std::sync::OnceLock<AppHandle> = std::sync::OnceLock::new();
+
+#[cfg(target_os = "macos")]
+extern "C" fn on_fullscreen_change(fullscreen: bool) {
+    if let Some(app) = TITLEBAR_APP.get() {
+        if let Some(win) = app.get_webview_window("main") {
+            let _ = win.emit("pico://window-fullscreen", fullscreen);
+        }
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -81,7 +94,12 @@ pub fn reapply_traffic_lights(window: &tauri::WebviewWindow) {
 }
 
 #[cfg(target_os = "macos")]
-fn install_titlebar_guard(window: &tauri::WebviewWindow, layout: TrafficLightLayout) {
+fn install_titlebar_guard(
+    app: &AppHandle,
+    window: &tauri::WebviewWindow,
+    layout: TrafficLightLayout,
+) {
+    let _ = TITLEBAR_APP.set(app.clone());
     let win = window.clone();
     let _ = window.run_on_main_thread(move || {
         if let Ok(ptr) = win.ns_window() {
@@ -92,6 +110,7 @@ fn install_titlebar_guard(window: &tauri::WebviewWindow, layout: TrafficLightLay
                     layout.target_container_height,
                     layout.button_y,
                     layout.spacing,
+                    on_fullscreen_change,
                 );
             }
         }
@@ -114,7 +133,13 @@ pub fn show_or_create_main_window(app: &AppHandle) -> Result<(), String> {
         let _ = existing.show();
         let _ = existing.set_focus();
         #[cfg(target_os = "macos")]
-        reapply_traffic_lights(&existing);
+        {
+            reapply_traffic_lights(&existing);
+            let _ = existing.emit(
+                "pico://window-fullscreen",
+                existing.is_fullscreen().unwrap_or(false),
+            );
+        }
         crate::system_monitor::note_panel_foreground(app);
         let _ = existing.emit("pico://window-visible", true);
         return Ok(());
@@ -151,7 +176,7 @@ pub fn show_or_create_main_window(app: &AppHandle) -> Result<(), String> {
 
     #[cfg(target_os = "macos")]
     {
-        install_titlebar_guard(&window, traffic_layout);
+        install_titlebar_guard(app, &window, traffic_layout);
         crate::system_monitor::platform::observe(&window);
     }
     crate::system_monitor::note_panel_foreground(app);

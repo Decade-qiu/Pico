@@ -5,6 +5,12 @@ export const ToolbarHostContext = createContext<Accessor<HTMLDivElement | undefi
   () => undefined
 );
 
+export const ToolbarWidthContext = createContext<Accessor<number>>(() => 900);
+
+export function useToolbarWidth(): Accessor<number> {
+  return useContext(ToolbarWidthContext);
+}
+
 interface UnifiedToolbarProps {
   title: string;
   leftExtra?: JSX.Element;
