@@ -214,6 +214,14 @@ impl Lifecycle {
 }
 
 impl MainWindow {
+    pub fn can_receive_navigation(&self) -> bool {
+        matches!(self.0.lock().phase, Phase::Loading | Phase::Open)
+    }
+
+    pub fn is_loading(&self) -> bool {
+        self.0.lock().phase == Phase::Loading
+    }
+
     pub fn session(&self) -> WindowSession {
         self.0.lock().session.clone()
     }
@@ -274,9 +282,6 @@ fn schedule_release(app: AppHandle, ticket: u64) -> tauri::async_runtime::JoinHa
             let main = handle.state::<MainWindow>();
             if window.is_visible().unwrap_or(true) || !main.0.lock().release(ticket) {
                 return;
-            }
-            if let (Ok(size), Ok(scale)) = (window.inner_size(), window.scale_factor()) {
-                main.0.lock().size = Some(size.to_logical(scale));
             }
             if let Err(err) = window.destroy() {
                 main.0.lock().phase = Phase::Hidden;
@@ -414,6 +419,14 @@ pub fn show_or_create_main_window(app: &AppHandle) -> Result<(), String> {
             let Some(win) = handle.get_webview_window("main") else {
                 return;
             };
+            // Capture windowed geometry before hiding can change the native frame.
+            if matches!(win.is_fullscreen(), Ok(false)) && matches!(win.is_minimized(), Ok(false)) {
+                if let (Ok(size), Ok(scale)) = (win.inner_size(), win.scale_factor()) {
+                    if size.width > 0 && size.height > 0 {
+                        main.0.lock().size = Some(size.to_logical(scale));
+                    }
+                }
+            }
             {
                 let mut lifecycle = main.0.lock();
                 let ticket = lifecycle.close();
@@ -507,14 +520,24 @@ mod tests {
 
     #[test]
     fn reopening_during_asynchronous_destroy_is_deferred() {
-        let mut state = Lifecycle::default();
-        let generation = state.open().unwrap();
-        let ticket = state.close();
-        assert!(state.release(ticket));
-        assert!(state.open().is_none());
-        assert!(state.open().is_none());
-        assert!(state.destroyed());
-        assert_ne!(state.open(), Some(generation));
+        let main = MainWindow::default();
+        let generation = main.0.lock().open().unwrap();
+        assert!(main.0.lock().ready(generation));
+        let ticket = main.0.lock().close();
+        assert!(!main.is_loading());
+        assert!(main.0.lock().release(ticket));
+        assert!(main.0.lock().open().is_none());
+        assert!(main.0.lock().open().is_none());
+        assert!(!main.can_receive_navigation());
+        assert!(main.0.lock().destroyed());
+        assert!(!main.can_receive_navigation());
+        let next = main.0.lock().open().unwrap();
+        assert_ne!(next, generation);
+        assert!(main.is_loading());
+        assert!(main.can_receive_navigation());
+        assert!(main.0.lock().ready(next));
+        assert!(!main.is_loading());
+        assert!(main.can_receive_navigation());
     }
 
     #[test]

@@ -1,4 +1,4 @@
-use crate::macos::window::show_or_create_main_window;
+use crate::macos::window::{show_or_create_main_window, MainWindow};
 use crate::state::{AppState, TrayHandles, TrayRenderCache};
 use parking_lot::Mutex;
 use std::sync::atomic::Ordering;
@@ -250,7 +250,10 @@ fn navigate(app: &AppHandle, page: &str, metric: Option<&str>) {
     let id = state.monitor.next_nav.fetch_add(1, Ordering::Relaxed) + 1;
     let target = serde_json::json!({"id":id,"page":page,"metric":metric});
     *state.monitor.navigation.lock() = Some(target.clone());
-    if show_or_create_main_window(app).is_ok() {
+    // While destroy is queued the old label still exists. Leave the target
+    // pending for the replacement WebView instead of waking the old listener.
+    if show_or_create_main_window(app).is_ok() && app.state::<MainWindow>().can_receive_navigation()
+    {
         if let Some(win) = app.get_webview_window("main") {
             let _ = win.emit("pico://navigate", target);
         }

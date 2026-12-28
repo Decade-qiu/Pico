@@ -1311,9 +1311,11 @@ html[data-parked] #root {
   display: none;
 }
 
+/* Show a placeholder only while the lazy page has no DOM of its own. */
 #root:empty::before,
 html[data-parked] body::before,
-.pico-loading {
+#root main:empty::before {
+  content: "Pico";
   display: grid;
   place-content: center;
   width: 100%;
@@ -1322,9 +1324,4 @@ html[data-parked] body::before,
   color: var(--label-tertiary);
   font-size: 15px;
   font-weight: 600;
-}
-
-#root:empty::before,
-html[data-parked] body::before {
-  content: "Pico";
 }

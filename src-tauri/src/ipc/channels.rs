@@ -1,10 +1,11 @@
 use crate::collector::closed_ring::{ConnViewQuery, LiveConnItem};
+use crate::macos::window::MainWindow;
 use crate::state::{AppState, ConnViewSub, RealtimeWaveTick};
 use serde::Serialize;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use tauri::ipc::Channel;
-use tauri::State;
+use tauri::{Manager, State};
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -98,7 +99,11 @@ pub fn subscribe_system_monitor(
     on_event: Channel<serde_json::Value>,
 ) -> Result<serde_json::Value, String> {
     super::commands::require_main(&window)?;
-    if !window.is_visible().unwrap_or(false) || window.is_minimized().unwrap_or(true) {
+    // The restored system page subscribes during preload, before reveal().
+    // Monitor::subscribe still requires a foreground panel.
+    if (!window.is_visible().unwrap_or(false) && !window.state::<MainWindow>().is_loading())
+        || window.is_minimized().unwrap_or(true)
+    {
         return Err("hidden".into());
     }
     state

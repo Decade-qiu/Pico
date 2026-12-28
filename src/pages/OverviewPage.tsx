@@ -99,6 +99,7 @@ import {
   rangeIntent,
   refreshTick,
   removeChip,
+  resetExpiredZoom,
   resetZoom,
   returnFromOverviewOrigin,
   rollingPreset,
@@ -809,6 +810,7 @@ export function OverviewPage() {
       })
       .catch((err) => {
         if (seq !== mainReqSeq) return;
+        if (resetExpiredZoom(zoom, err)) return;
         setQueryError(formatQueryError(String(err)));
         setLoading(false);
         setIsAutoTicking(false);

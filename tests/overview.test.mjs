@@ -529,7 +529,7 @@ test("per-group proxy filtering, delay sorting, and pagination preserve active s
   assert.equal(pageLimitForIndex(143, 48, 48), 144);
 });
 
-test("a rebuilt window restores only user controls without results, secrets or process activation", async () => {
+test("a rebuilt window restores only user controls without results, secrets or process activation", async (t) => {
   // Use the project's module resolver for the real stores, without starting a web server.
   const { createServer } = await import("vite");
   const server = await createServer({
@@ -567,8 +567,45 @@ test("a rebuilt window restores only user controls without results, secrets or p
     })));
     assert.deepEqual(captureWindowControls(), saved);
     assert.ok([...writes.keys()].every(key => ["pico.conn.tab", "pico.conn.onlyProxy", "pico.conn.protocol", "pico.conn.sortBy"].includes(key)));
+
+    await t.test("an expired zoom falls back to the base range without clearing other filters", async () => {
+      const filters = await server.ssrLoadModule("/src/stores/filterStore.ts");
+      const expired = "inverted_or_empty_zoom";
+      filters.toggleLivePaused();
+      const restored = captureWindowControls().overview;
+      const zoom = filters.zoomRange();
+      assert.equal(filters.resetExpiredZoom(zoom, "database is locked"), false);
+      assert.equal(filters.resetExpiredZoom(zoom, expired), true);
+      assert.deepEqual(captureWindowControls().overview, { ...restored, zoom: null });
+      filters.selectZoomRange(240, 270);
+      assert.equal(filters.resetExpiredZoom(zoom, expired), false);
+      assert.deepEqual(filters.zoomRange(), { startTs: 240, endTs: 270 });
+    });
+
     restoreWindowControls(initial);
     assert.deepEqual(captureWindowControls(), initial);
+
+    await t.test("restoring a switch check only surfaces a still-active snapshot", async () => {
+      const proxies = await server.ssrLoadModule("/src/stores/proxiesStore.ts");
+      const summary = { id: 42 };
+      let status = "expired";
+      const original = globalThis.window;
+      globalThis.window = {
+        __TAURI_INTERNALS__: { invoke: async () => ({ status, summary }) },
+      };
+      try {
+        await proxies.handleInspectSwitchConnections();
+        assert.equal(proxies.switchCheckSummary(), null);
+        status = "active";
+        await proxies.handleInspectSwitchConnections();
+        assert.equal(proxies.switchCheckSummary(), summary);
+        assert.equal(proxies.switchCheckOpen(), false);
+        assert.deepEqual(captureWindowControls(), initial);
+      } finally {
+        if (original === undefined) delete globalThis.window;
+        else globalThis.window = original;
+      }
+    });
   } finally {
     if (storage) Object.defineProperty(globalThis, "localStorage", storage);
     else delete globalThis.localStorage;

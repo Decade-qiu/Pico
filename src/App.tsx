@@ -2,7 +2,7 @@ import { monitorMetrics, navPages, type Navigation } from "./ipc/types";
 import { getWindowSession, mainWindowReady, saveWindowSession, takePendingNavigation } from "./ipc/commands";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { batch, createEffect, createMemo, createSignal, lazy, Match, on, onCleanup, onMount, Show, Suspense, Switch } from "solid-js";
+import { batch, createEffect, createMemo, createSignal, lazy, Match, on, onCleanup, onMount, Show, Switch } from "solid-js";
 import { CommandPalette } from "./components/common/CommandPalette";
 import { SidebarToggleIcon } from "./components/common/Icons";
 import { ToolbarHostContext, ToolbarWidthContext } from "./components/layout/UnifiedToolbar";
@@ -343,28 +343,26 @@ export function App(props: { generation?: number; revision?: number }) {
               style={{ background: "var(--surface-canvas)" }}
               class="flex-1 h-full flex flex-col overflow-hidden min-w-0"
             >
-              <Suspense fallback={<div class="pico-loading">Pico</div>}>
-                <Switch>
-                  <Match when={activePage() === "overview"}>
-                    <OverviewPage />
-                  </Match>
-                  <Match when={activePage() === "connections"}>
-                    <ConnectionsPage />
-                  </Match>
-                  <Match when={activePage() === "proxies"}>
-                    <ProxiesPage />
-                  </Match>
-                  <Match when={activePage() === "audit"}>
-                    <RoutingAuditPage />
-                  </Match>
-                  <Match when={activePage() === "system"}>
-                    <SystemResourcesPage />
-                  </Match>
-                  <Match when={activePage() === "settings"}>
-                    <SettingsPage />
-                  </Match>
-                </Switch>
-              </Suspense>
+              <Switch>
+                <Match when={activePage() === "overview"}>
+                  <OverviewPage />
+                </Match>
+                <Match when={activePage() === "connections"}>
+                  <ConnectionsPage />
+                </Match>
+                <Match when={activePage() === "proxies"}>
+                  <ProxiesPage />
+                </Match>
+                <Match when={activePage() === "audit"}>
+                  <RoutingAuditPage />
+                </Match>
+                <Match when={activePage() === "system"}>
+                  <SystemResourcesPage />
+                </Match>
+                <Match when={activePage() === "settings"}>
+                  <SettingsPage />
+                </Match>
+              </Switch>
             </main>
           </ToolbarWidthContext.Provider>
         </ToolbarHostContext.Provider>
