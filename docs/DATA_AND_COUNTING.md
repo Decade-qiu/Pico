@@ -60,7 +60,7 @@ Overview defaults to **Proxy** scope. `REJECT` and `UNKNOWN` bytes are not folde
 
 ### Time ranges and sampling
 
-Overview offers rolling presets (`1m`, `5m`, `1h`, `24h`, `7d`) and a Custom range with calendar shortcuts. `30d` is available from `⌘K`. Queries use the finest retained tier that still covers the span.
+Overview offers rolling presets (`1m`, `5m`, `1h`, `6h`, `12h`) and a Custom range with calendar shortcuts. `24h`, `7d`, and `30d` are available from `⌘K`. Queries use the finest retained tier that still covers the span.
 
 The in-memory ring holds up to 360 frames. `1m` charts per-second rates. `5m` charts 5-second totals. History views show a Collected / Uncollected coverage strip.
 

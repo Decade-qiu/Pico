@@ -37,7 +37,7 @@ import {
   formatRate,
   formatSignedBytes,
 } from "../../utils/format";
-import { CompareIcon, PlusIcon } from "../common/Icons";
+import { CompareIcon } from "../common/Icons";
 
 const Y_AXIS_WIDTH = 54;
 const PLOT_LEFT_PADDING = 4;
@@ -59,8 +59,6 @@ interface TimeSeriesChartProps {
   showCompareOverlay?: boolean;
   canOverlayCompare?: boolean;
   onToggleCompareOverlay?: () => void;
-  showQuickCompareButton?: boolean;
-  onQuickCompare?: () => void;
   coarsenedForBucketCap?: boolean;
   scaleMode: ChartScaleMode;
   onScaleModeChange: (mode: ChartScaleMode) => void;
@@ -604,22 +602,6 @@ export function TimeSeriesChart(props: TimeSeriesChartProps) {
         </div>
 
         <div class="flex flex-wrap items-center gap-1.5">
-          {/* Quick + Compare shortcut when context strip is collapsed on clean rolling presets */}
-          <Show when={props.showQuickCompareButton && props.onQuickCompare}>
-            <button
-              type="button"
-              onClick={props.onQuickCompare}
-              class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10.5px] font-medium cursor-pointer transition-colors"
-              style={{
-                background: "var(--surface-control)",
-                color: "var(--label-secondary)",
-              }}
-            >
-              <PlusIcon class="w-2.5 h-2.5" />
-              <span>{t("overview.compareAdd")}</span>
-            </button>
-          </Show>
-
           {/* Overlay comparison dashed curve toggle (off by default) */}
           <Show when={props.canOverlayCompare && props.onToggleCompareOverlay}>
             <button

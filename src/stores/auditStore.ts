@@ -4,7 +4,7 @@ import { dimensionFilter } from "./filterStore";
 import { auditTab } from "./profileStore";
 
 // Retain audit controls across navigation without reading or writing Overview's filters.
-export const [auditIntent, setAuditIntent] = createSignal<RangeIntent>({ kind: "rolling", preset: "24h" });
+export const [auditIntent, setAuditIntent] = createSignal<RangeIntent>({ kind: "rolling", preset: "12h" });
 export const [auditScope, setAuditScope] = createSignal<TrafficScope>("proxy");
 export const [auditProtocol, setAuditProtocol] = createSignal<ProtocolFilter>("all");
 export const [auditSearch, setAuditSearch] = createSignal("");

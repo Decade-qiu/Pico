@@ -1285,24 +1285,15 @@ export function OverviewPage() {
     latestTick().connected &&
     refreshSeconds() > 0;
 
-  // Show unified second strip only when non-rolling range, zoom, compare, filters, billing origin, or coverage notice exist
-  const hasCoverageNotice = createMemo(() => {
-    if (isLiveRingMode()) return false;
-    const cov = historySnap()?.coverage;
-    if (!cov) return false;
-    return cov.missingSec + cov.unknownSec > 0 || cov.archivedPrecision !== "exact";
-  });
-
+  // Always show the context strip on historical ranges (time span, Compare, coverage);
+  // on 1m/5m live ring views show it only when filters, explicit scope, or billing origin exist.
   const showContextStrip = createMemo(
     () =>
-      rangeIntent().kind !== "rolling" ||
-      zoomRange() !== null ||
-      compareMode() !== "off" ||
+      !isLiveRingMode() ||
       chips().length > 0 ||
       protocolFilter() !== "all" ||
       trafficScope() === "proxy_and_direct" ||
-      overviewOrigin() !== null ||
-      hasCoverageNotice()
+      overviewOrigin() !== null
   );
 
   const exportRangeLabel = createMemo(() => {
@@ -2133,8 +2124,6 @@ export function OverviewPage() {
             showCompareOverlay={showCompareOverlay()}
             canOverlayCompare={Boolean(compareActiveComparable() && compareData()?.series)}
             onToggleCompareOverlay={() => setShowCompareOverlay(!showCompareOverlay())}
-            showQuickCompareButton={canCompare() && compareMode() === "off" && !showContextStrip()}
-            onQuickCompare={() => toggleCompare(true)}
             coarsenedForBucketCap={
               !isLiveRingMode() && Boolean(historySnap()?.range.coarsenedForBucketCap)
             }
