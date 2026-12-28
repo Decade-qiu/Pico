@@ -449,7 +449,9 @@ void pico_observe(NSWindow *window, void (*change)(int)) {
                                               object:[name hasPrefix:@"NSWindow"] ? window : NSApp
                                                queue:NSOperationQueue.mainQueue
                                           usingBlock:^(NSNotification *__unused note) {
-                                            change(weak.visible && !weak.miniaturized && !NSApp.hidden);
+                                            NSWindow *current = weak;
+                                            if (current)
+                                                change(current.visible && !current.miniaturized && !NSApp.hidden);
                                           }]];
     }
 }

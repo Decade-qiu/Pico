@@ -197,6 +197,14 @@ export function resetZoom() {
   }
 }
 
+// A restored zoom can age out of a rolling or calendar range. Rust resolves
+// the actual bounds, including frozen cutoffs and daylight saving changes.
+export function resetExpiredZoom(requested: ExplicitRange | null, error: unknown) {
+  if (!requested || requested !== zoomRange() || error !== "inverted_or_empty_zoom") return false;
+  resetZoom();
+  return true;
+}
+
 export function toggleCompare(defaultOn = true) {
   if (!canCompare()) return;
   batch(() => {

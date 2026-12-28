@@ -1,8 +1,8 @@
 import { monitorMetrics, navPages, type Navigation } from "./ipc/types";
-import { takePendingNavigation } from "./ipc/commands";
+import { getWindowSession, mainWindowReady, saveWindowSession, takePendingNavigation } from "./ipc/commands";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { batch, createEffect, createMemo, createSignal, lazy, Match, onCleanup, onMount, Show, Switch } from "solid-js";
+import { batch, createEffect, createMemo, createSignal, lazy, Match, on, onCleanup, onMount, Show, Switch } from "solid-js";
 import { CommandPalette } from "./components/common/CommandPalette";
 import { SidebarToggleIcon } from "./components/common/Icons";
 import { ToolbarHostContext, ToolbarWidthContext } from "./components/layout/UnifiedToolbar";
@@ -27,6 +27,7 @@ import {
 import { hydrateWaveHistory, pushWaveTick } from "./stores/connectionsStore";
 import { bumpRefresh, isFixedHistoryRange, livePaused } from "./stores/filterStore";
 import { privacyMode, togglePrivacyMode } from "./stores/privacyStore";
+import { captureWindowControls, resetProcessFilters, restoreWindowControls } from "./stores/windowSession";
 import { profileDrawerOpen } from "./stores/profileStore";
 
 const ConnectionsPage = lazy(() =>
@@ -48,20 +49,74 @@ const EntityProfileDrawer = lazy(() =>
 
 const isTauri = () => typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 
-export function App() {
+function applyNavigation(target: Navigation) {
+  batch(() => {
+    if (target.page === "system") {
+      setSystemTarget(target.metric && monitorMetrics.includes(target.metric) ? target.metric : undefined);
+    }
+    setActivePage(target.page);
+  });
+}
+
+// Restore before mounting any page. Explicit tray actions win over the saved page.
+export async function prepareMainWindow() {
+  const [session, target] = await Promise.all([
+    isTauri() ? getWindowSession().catch(() => null) : null,
+    isTauri() ? takePendingNavigation().catch(() => null) : null,
+    loadInitialSettings(),
+  ]);
+  restoreWindowControls(session?.controls ?? null);
+  if (target && navPages.includes(target.page)) applyNavigation(target);
+  const page = activePage();
+  const pages = {
+    overview: null, connections: ConnectionsPage, proxies: ProxiesPage,
+    audit: RoutingAuditPage, settings: SettingsPage, system: SystemResourcesPage,
+  };
+  await pages[page]?.preload();
+  return session;
+}
+
+export function App(props: { generation?: number; revision?: number }) {
+  let revision = props.revision ?? 0;
+  createEffect(on(privacyMode, resetProcessFilters, { defer: true }));
+  // A hidden WKWebView can suspend JS before a close event reaches the page.
+  // Mirror only changed controls in native memory while it is still running.
+  createEffect(() => {
+    const generation = props.generation;
+    if (generation === undefined) return;
+    const controls = captureWindowControls();
+    void saveWindowSession({ generation, revision: ++revision, controls }).catch(() => {});
+  });
+
   onMount(() => {
-    // Reveal main window after settings and appearance tokens are applied.
-    void loadInitialSettings().finally(() => {
-      if (isTauri()) {
-        requestAnimationFrame(() => {
-          const win = getCurrentWindow();
-          void win.show().then(() => win.setFocus());
-        });
-      }
-    });
+    // Hidden WebViews can throttle animation frames. Keep a bounded fallback
+    // after the restored page has mounted, independent of network/data loading.
+    const generation = props.generation;
+    if (generation !== undefined) {
+      let ready = false;
+      const reveal = () => {
+        if (ready) return;
+        ready = true;
+        void mainWindowReady(generation).catch(() => {});
+      };
+      const timer = window.setTimeout(reveal, 120);
+      const frame = requestAnimationFrame(() => requestAnimationFrame(reveal));
+      onCleanup(() => {
+        ready = true;
+        window.clearTimeout(timer);
+        cancelAnimationFrame(frame);
+      });
+    }
 
     let nativeVisible = true;
+    const syncVisibility = () => {
+      const visible = nativeVisible && !document.hidden;
+      if (visible === windowVisible()) return;
+      setWindowVisible(visible);
+      if (visible && !isFixedHistoryRange() && !livePaused()) bumpRefresh();
+    };
     let unlistenVis: (() => void) | undefined;
+    let unlistenPark: (() => void) | undefined;
     let unlistenNav: (() => void) | undefined;
     let unlistenFullscreen: (() => void) | undefined;
     let disposed = false;
@@ -85,14 +140,20 @@ export function App() {
         else unlistenFullscreen = fn;
       });
 
+      void listen("pico://window-park", () => {
+        if (disposed) return;
+        document.documentElement.dataset.parked = "true";
+        // Commit the style change even when the hidden page gets no more frames.
+        void document.body.offsetHeight;
+      }).then((fn) => {
+        if (disposed) fn();
+        else unlistenPark = fn;
+      });
       void listen<boolean>("pico://window-visible", (ev) => {
         if (disposed) return;
         nativeVisible = Boolean(ev.payload);
-        const visible = nativeVisible && !document.hidden;
-        setWindowVisible(visible);
-        if (visible && !isFixedHistoryRange() && !livePaused()) {
-          bumpRefresh();
-        }
+        if (nativeVisible) delete document.documentElement.dataset.parked;
+        syncVisibility();
       }).then((fn) => {
         if (disposed) fn();
         else unlistenVis = fn;
@@ -102,12 +163,7 @@ export function App() {
       const navigate = (target: Navigation | null) => {
         if (disposed || !target || target.id <= lastId || !navPages.includes(target.page)) return;
         lastId = target.id;
-        batch(() => {
-          if (target.page === "system") {
-            setSystemTarget(target.metric && monitorMetrics.includes(target.metric) ? target.metric : undefined);
-          }
-          setActivePage(target.page);
-        });
+        applyNavigation(target);
       };
       const drain = () => void takePendingNavigation().then(navigate).catch(() => {});
       void listen<Navigation>("pico://navigate", (ev) => {
@@ -122,12 +178,7 @@ export function App() {
       });
     }
 
-    const onDocVisibility = () => {
-      const visible = nativeVisible && !document.hidden;
-      setWindowVisible(visible);
-      if (visible && !isFixedHistoryRange() && !livePaused()) bumpRefresh();
-    };
-    document.addEventListener("visibilitychange", onDocVisibility);
+    document.addEventListener("visibilitychange", syncVisibility);
 
     const onKeyDown = (e: KeyboardEvent) => {
       const mod = e.metaKey || e.ctrlKey;
@@ -170,9 +221,11 @@ export function App() {
     onCleanup(() => {
       disposed = true;
       unlistenVis?.();
+      unlistenPark?.();
+      delete document.documentElement.dataset.parked;
       unlistenNav?.();
       unlistenFullscreen?.();
-      document.removeEventListener("visibilitychange", onDocVisibility);
+      document.removeEventListener("visibilitychange", syncVisibility);
       window.removeEventListener("keydown", onKeyDown);
     });
   });

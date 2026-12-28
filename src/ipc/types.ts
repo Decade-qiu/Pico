@@ -1014,3 +1014,9 @@ export interface MonitorInit {
   subId: number; epoch: number;
   capabilities: Pick<SystemCapabilities, "platform" | "thermal" | "pressure" | "modules" | "graphics">;
 }
+
+export interface WindowSession {
+  generation: number;
+  revision: number;
+  controls: ReturnType<typeof import("../stores/windowSession").captureWindowControls> | null;
+}

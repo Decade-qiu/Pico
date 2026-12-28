@@ -280,6 +280,8 @@ export async function handleInspectSwitchConnections() {
   try {
     const report = await inspectSwitchConnections();
     if (seq !== switchInspectSeq) return;
+    // Only show expiry/reconnect notices for a check the user can already see.
+    if (!switchCheckSummary() && report.status !== "active") return;
     setSwitchCheckReport(report);
     if (report.summary) {
       setSwitchCheckSummary(report.summary);

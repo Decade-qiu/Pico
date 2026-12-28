@@ -1305,3 +1305,23 @@ button.audit-member { padding-left: 32px; cursor: pointer; }
   display: flex;
   flex-direction: column-reverse;
 }
+
+/* Drop the closed WebView's scroll/compositing tree while retaining Solid state. */
+html[data-parked] #root {
+  display: none;
+}
+
+/* Show a placeholder only while the lazy page has no DOM of its own. */
+#root:empty::before,
+html[data-parked] body::before,
+#root main:empty::before {
+  content: "Pico";
+  display: grid;
+  place-content: center;
+  width: 100%;
+  height: 100vh;
+  background: var(--surface-canvas);
+  color: var(--label-tertiary);
+  font-size: 15px;
+  font-weight: 600;
+}

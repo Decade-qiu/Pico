@@ -698,9 +698,8 @@ export function ProxiesPage() {
 
   onMount(() => {
     void loadProxiesSnapshot();
-    if (switchCheckSummary()) {
-      void handleInspectSwitchConnections();
-    }
+    // A switch check outlives a released WebView by up to two minutes.
+    void handleInspectSwitchConnections();
   });
 
   // Hide-on-Close preserves mounted WebView; refresh snapshot when window reopens on this page.

@@ -11,9 +11,14 @@ import {
   Show,
 } from "solid-js";
 import type { ProcessQuery, ProcessRow, SystemSamples } from "../../ipc/types";
+import {
+  processSearch as query, setProcessSearch as setQuery,
+  processMode as mode, setProcessMode as setMode,
+  processOrder as order, setProcessOrder as setOrder,
+} from "../../stores/windowSession";
 import { privacyMode } from "../../stores/privacyStore";
 import { formatBytes } from "../../utils/format";
-import { cpuTime, nextSort, type Sort } from "../../utils/systemMonitor";
+import { cpuTime, nextSort } from "../../utils/systemMonitor";
 import { CloseIcon, PauseIcon, PlayIcon, SearchIcon } from "../common/Icons";
 import { label, pct, reason, SectionTitle, SortHeader } from "./common";
 import { timeLabel } from "./Trend";
@@ -94,10 +99,7 @@ export function ProcessTable(props: Props) {
 function ActiveProcesses(props: Props) {
   let scroll!: HTMLDivElement;
   let search!: HTMLInputElement;
-  const [query, setQuery] = createSignal("");
-  const [debouncedQuery, setDebouncedQuery] = createSignal("");
-  const [mode, setMode] = createSignal<Mode>("cpu");
-  const [order, setOrder] = createSignal<Sort<Column>>({ key: "cpu", desc: true });
+  const [debouncedQuery, setDebouncedQuery] = createSignal(query());
   const [windowOffset, setWindowOffset] = createSignal(0);
   const list = createMemo(() => {
     const v = props.sample?.value;
@@ -141,15 +143,6 @@ function ActiveProcesses(props: Props) {
     }
     const timer = window.setTimeout(() => setDebouncedQuery(q), 60);
     onCleanup(() => window.clearTimeout(timer));
-  });
-  createEffect(() => {
-    privacyMode();
-    batch(() => {
-      setQuery("");
-      setDebouncedQuery("");
-      setWindowOffset(0);
-      switchMode("cpu");
-    });
   });
   createEffect(() => {
     debouncedQuery();

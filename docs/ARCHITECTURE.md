@@ -73,7 +73,9 @@ Helper binaries collapse into the host `.app` bundle. The raw process name is ke
 
 ### Window, tray, and background work
 
-Closing the window (`⌘W`) hides it instead of destroying the WebView. The UI then unsubscribes live streams. The collector keeps recording, and SQLite flushes relax until the window returns.
+Closing the main window (`⌘W`) hides it and pauses UI subscriptions. Reopening within three minutes cancels the timer and reuses the WebView. After three uninterrupted minutes, Pico destroys the hidden window and its WebView. Minimizing the window or hiding the app leaves the timer off. The collector and menu bar continue running throughout, and SQLite flushes run less often in the background.
+
+While the app runs, Rust keeps an in-memory copy of the selected page, filters, and sort controls. Each window generation numbers its updates so late messages cannot replace newer state. On recreation, the UI restores the controls, applies any explicit menu destination, and loads the selected page before showing the window. Results are fetched again. Process monitoring requires a fresh opt-in. Quitting Pico discards the window session.
 
 The Mihomo WebSocket reconnects only when the controller URL or secret changes. UI preferences do not tear down the stream. On quit, the collector flushes remaining buckets.
 

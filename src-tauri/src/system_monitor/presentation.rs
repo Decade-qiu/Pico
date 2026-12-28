@@ -23,7 +23,7 @@ pub struct Renderer {
     upload: bool,
     flips: u8,
     last_direction_at: Option<i64>,
-    last: Option<String>,
+    last: Option<(bool, String, Vec<Value>)>,
     last_menu: Option<String>,
 }
 
@@ -248,11 +248,9 @@ impl Renderer {
         }
         let (parts, summary) =
             self.columns(cfg, en, &data, &metrics, tick.as_ref().filter(|_| online));
-        let signature = format!("{}{summary}{parts:?}", cfg.show_icon);
-        if self.last.as_ref() != Some(&signature)
-            && render(app, state, &parts, &summary, cfg.show_icon)
-        {
-            self.last = Some(signature);
+        let frame = (cfg.show_icon, summary, parts);
+        if self.last.as_ref() != Some(&frame) && render(app, state, &frame.2, &frame.1, frame.0) {
+            self.last = Some(frame);
         }
         self.next
     }
@@ -328,7 +326,7 @@ fn render(
     let _ = show_icon;
     #[cfg(all(target_os = "macos", feature = "native-metrics"))]
     {
-        let bytes = std::ffi::CString::new(json!(parts).to_string()).unwrap();
+        let bytes = std::ffi::CString::new(serde_json::to_vec(parts).unwrap()).unwrap();
         let label = std::ffi::CString::new(summary).unwrap();
         if tray
             .with_inner_tray_icon(move |t| {

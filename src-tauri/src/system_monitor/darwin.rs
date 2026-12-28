@@ -226,12 +226,13 @@ extern "C" fn change(event: i32) {
         state.monitor.redetect();
     } else {
         if let Some(app) = APP.get() {
+            let Some(win) = app.get_webview_window("main") else {
+                return;
+            };
             if event != 0 {
                 crate::system_monitor::note_panel_foreground(app);
             }
-            if let Some(win) = app.get_webview_window("main") {
-                let _ = win.emit("pico://window-visible", event != 0);
-            }
+            let _ = win.emit("pico://window-visible", event != 0);
             if event == 0 {
                 crate::system_monitor::note_panel_background(app, true);
             }

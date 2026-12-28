@@ -1,5 +1,7 @@
 use crate::state::AppState;
-use std::sync::atomic::{AtomicBool, Ordering};
+use parking_lot::Mutex;
+use serde::{Deserialize, Serialize};
+use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::Duration;
 use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder, WindowEvent};
@@ -117,10 +119,185 @@ fn install_titlebar_guard(
     });
 }
 
-pub fn show_or_create_main_window(app: &AppHandle) -> Result<(), String> {
-    if let Some(state) = app.try_state::<Arc<AppState>>() {
-        state.trigger_flush_async();
+const RELEASE_AFTER: Duration = Duration::from_secs(180);
+const STARTUP_WATCHDOG: Duration = Duration::from_secs(3);
+
+#[derive(Clone, Default, Deserialize, Serialize)]
+pub struct WindowSession {
+    generation: u64,
+    revision: u64,
+    controls: Option<serde_json::Value>,
+}
+
+#[derive(Default, PartialEq)]
+enum Phase {
+    #[default]
+    Absent,
+    Loading,
+    Open,
+    Hidden,
+    // destroy() posts an event. Reopen only after Tauri removes the old label.
+    Releasing {
+        reopen: bool,
+    },
+}
+
+#[derive(Default)]
+struct Lifecycle {
+    phase: Phase,
+    ticket: u64,
+    timer: Option<tauri::async_runtime::JoinHandle<()>>,
+    session: WindowSession,
+    size: Option<tauri::LogicalSize<f64>>,
+}
+
+#[derive(Default)]
+pub struct MainWindow(Mutex<Lifecycle>);
+
+impl Lifecycle {
+    fn cancel_timer(&mut self) {
+        if let Some(timer) = self.timer.take() {
+            timer.abort();
+        }
     }
+
+    fn open(&mut self) -> Option<u64> {
+        self.cancel_timer();
+        match &mut self.phase {
+            Phase::Releasing { reopen } => {
+                *reopen = true;
+                None
+            }
+            Phase::Loading => None,
+            Phase::Open | Phase::Hidden => {
+                self.phase = Phase::Open;
+                Some(self.session.generation)
+            }
+            Phase::Absent => {
+                self.session.generation += 1;
+                self.session.revision = 0;
+                self.phase = Phase::Loading;
+                Some(self.session.generation)
+            }
+        }
+    }
+
+    fn ready(&mut self, generation: u64) -> bool {
+        if self.session.generation != generation || self.phase != Phase::Loading {
+            return false;
+        }
+        self.phase = Phase::Open;
+        true
+    }
+
+    fn close(&mut self) -> u64 {
+        self.cancel_timer();
+        self.ticket += 1;
+        self.phase = Phase::Hidden;
+        self.ticket
+    }
+
+    fn release(&mut self, ticket: u64) -> bool {
+        if self.phase != Phase::Hidden || self.ticket != ticket {
+            return false;
+        }
+        self.phase = Phase::Releasing { reopen: false };
+        true
+    }
+
+    fn destroyed(&mut self) -> bool {
+        self.cancel_timer();
+        let reopen = self.phase == Phase::Releasing { reopen: true };
+        self.phase = Phase::Absent;
+        reopen
+    }
+}
+
+impl MainWindow {
+    pub fn can_receive_navigation(&self) -> bool {
+        matches!(self.0.lock().phase, Phase::Loading | Phase::Open)
+    }
+
+    pub fn is_loading(&self) -> bool {
+        self.0.lock().phase == Phase::Loading
+    }
+
+    pub fn session(&self) -> WindowSession {
+        self.0.lock().session.clone()
+    }
+
+    pub fn save(&self, session: WindowSession) -> Result<(), String> {
+        let mut lifecycle = self.0.lock();
+        if session.generation != lifecycle.session.generation
+            || session.revision <= lifecycle.session.revision
+            || matches!(lifecycle.phase, Phase::Absent | Phase::Releasing { .. })
+        {
+            return Ok(());
+        }
+        if !session
+            .controls
+            .as_ref()
+            .is_some_and(|c| c.is_object() && c.to_string().len() <= 512 * 1024)
+        {
+            return Err("invalid window session".into());
+        }
+        lifecycle.session = session;
+        Ok(())
+    }
+}
+
+fn reveal(app: &AppHandle, generation: u64) {
+    let Some(window) = app.get_webview_window("main") else {
+        return;
+    };
+    if !app.state::<MainWindow>().0.lock().ready(generation) {
+        return;
+    }
+    let _ = window.show();
+    let _ = window.set_focus();
+    // macOS can emit DidUnhide while a new window is still waiting for paint.
+    // Reconcile after show so a stale "hidden" cannot suppress live streams.
+    crate::system_monitor::note_panel_foreground(app);
+    let _ = window.emit("pico://window-visible", true);
+}
+
+pub fn main_window_ready(app: AppHandle, generation: u64) {
+    let handle = app.clone();
+    let _ = app.run_on_main_thread(move || reveal(&handle, generation));
+}
+
+fn schedule_release(app: AppHandle, ticket: u64) -> tauri::async_runtime::JoinHandle<()> {
+    // Hold only the app handle. Never keep the WebView alive in a sleeping task.
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(RELEASE_AFTER).await;
+        let handle = app.clone();
+        let _ = app.run_on_main_thread(move || {
+            let state = handle.state::<Arc<AppState>>();
+            if state.explicit_quit.load(Ordering::SeqCst) {
+                return;
+            }
+            let Some(window) = handle.get_webview_window("main") else {
+                return;
+            };
+            let main = handle.state::<MainWindow>();
+            if window.is_visible().unwrap_or(true) || !main.0.lock().release(ticket) {
+                return;
+            }
+            if let Err(err) = window.destroy() {
+                main.0.lock().phase = Phase::Hidden;
+                eprintln!("[pico] could not release hidden window: {err}");
+            }
+        });
+    })
+}
+
+pub fn show_or_create_main_window(app: &AppHandle) -> Result<(), String> {
+    let main = app.state::<MainWindow>();
+    let Some(generation) = main.0.lock().open() else {
+        return Ok(());
+    };
+    let state = app.state::<Arc<AppState>>();
+    state.trigger_flush_async();
 
     #[cfg(target_os = "macos")]
     {
@@ -129,6 +306,8 @@ pub fn show_or_create_main_window(app: &AppHandle) -> Result<(), String> {
     }
 
     if let Some(existing) = app.get_webview_window("main") {
+        crate::system_monitor::note_panel_foreground(app);
+        let _ = existing.emit("pico://window-visible", true);
         let _ = existing.unminimize();
         let _ = existing.show();
         let _ = existing.set_focus();
@@ -140,12 +319,10 @@ pub fn show_or_create_main_window(app: &AppHandle) -> Result<(), String> {
                 existing.is_fullscreen().unwrap_or(false),
             );
         }
-        crate::system_monitor::note_panel_foreground(app);
-        let _ = existing.emit("pico://window-visible", true);
         return Ok(());
     }
 
-    let settings = app.state::<Arc<AppState>>().settings.read().clone();
+    let settings = state.settings.read().clone();
     #[cfg(target_os = "macos")]
     let traffic_layout = measured_traffic_light_layout();
     #[cfg(target_os = "macos")]
@@ -153,10 +330,15 @@ pub fn show_or_create_main_window(app: &AppHandle) -> Result<(), String> {
     #[cfg(not(target_os = "macos"))]
     let init_script = crate::appearance::boot_script(&settings, None);
 
+    let size = main
+        .0
+        .lock()
+        .size
+        .unwrap_or(tauri::LogicalSize::new(1060.0, 720.0));
     let builder = WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
         .disable_drag_drop_handler() // Let the webview handle menu metric reordering.
         .title("Pico")
-        .inner_size(1060.0, 720.0)
+        .inner_size(size.width, size.height)
         .min_inner_size(880.0, 580.0)
         .visible(false)
         .initialization_script(init_script);
@@ -171,9 +353,11 @@ pub fn show_or_create_main_window(app: &AppHandle) -> Result<(), String> {
             traffic_layout.tao_y,
         ));
 
-    let window = builder.build().map_err(|e| e.to_string())?;
+    let window = builder.build().map_err(|err| {
+        main.0.lock().phase = Phase::Absent;
+        err.to_string()
+    })?;
     crate::appearance::apply_to_window(&window, &settings);
-
     #[cfg(target_os = "macos")]
     {
         install_titlebar_guard(app, &window, traffic_layout);
@@ -181,70 +365,87 @@ pub fn show_or_create_main_window(app: &AppHandle) -> Result<(), String> {
     }
     crate::system_monitor::note_panel_foreground(app);
 
-    // Hide on close instead of destroying WebView: eliminates the 1-2s blank flash on reopen,
-    // emits `pico://window-visible` so the frontend immediately unsubscribes IPC streams
-    // (0% WebKit CPU in background), and hides the Dock icon on macOS until reopened.
-    let closed_by_user = Arc::new(AtomicBool::new(false));
-    let closed_for_events = Arc::clone(&closed_by_user);
-    let win_for_events = window.clone();
+    let handle = app.clone();
     window.on_window_event(move |event| {
-        let state = win_for_events.state::<Arc<AppState>>();
-        // Keep process enumeration briefly after a quick app switch. The grace
-        // task is generation-counted so a later focus cancels the pending pause.
-        if matches!(event, WindowEvent::Focused(false)) {
-            crate::system_monitor::note_panel_background(win_for_events.app_handle(), false);
-        }
-        if matches!(event, WindowEvent::Focused(true)) {
-            state.monitor.cancel_process_grace();
+        let state = handle.state::<Arc<AppState>>();
+        let main = handle.state::<MainWindow>();
+        if main.0.lock().session.generation != generation {
+            return;
         }
         if matches!(event, WindowEvent::Destroyed) {
             state.monitor.cancel_process_grace();
             state.readers.set_visible(false);
             state.monitor.visibility(false);
+            state.wave_subs.write().clear();
+            state.conn_subs.write().clear();
+            if main.0.lock().destroyed() && !state.explicit_quit.load(Ordering::SeqCst) {
+                let handle = handle.clone();
+                tauri::async_runtime::spawn(async move {
+                    let app = handle.clone();
+                    let _ = handle.run_on_main_thread(move || {
+                        let _ = show_or_create_main_window(&app);
+                    });
+                });
+            }
+            return;
+        }
+        if matches!(event, WindowEvent::Focused(false)) {
+            crate::system_monitor::note_panel_background(&handle, false);
+        }
+        if matches!(event, WindowEvent::Focused(true)) {
+            state.monitor.cancel_process_grace();
         }
         #[cfg(not(target_os = "macos"))]
         if matches!(event, WindowEvent::Resized(_) | WindowEvent::Focused(_)) {
-            let visible = win_for_events.is_visible().unwrap_or(false)
-                && !win_for_events.is_minimized().unwrap_or(true);
+            let Some(win) = handle.get_webview_window("main") else {
+                return;
+            };
+            let visible = win.is_visible().unwrap_or(false) && !win.is_minimized().unwrap_or(true);
             if visible {
-                // A blur with a still-visible window must not cancel its own grace timer.
                 if state.monitor.visibility(true) {
-                    crate::system_monitor::note_panel_foreground(win_for_events.app_handle());
+                    crate::system_monitor::note_panel_foreground(&handle);
                 }
-                let _ = win_for_events.emit("pico://window-visible", true);
+                let _ = win.emit("pico://window-visible", true);
             } else {
-                let _ = win_for_events.emit("pico://window-visible", false);
-                crate::system_monitor::note_panel_background(win_for_events.app_handle(), true);
+                let _ = win.emit("pico://window-visible", false);
+                crate::system_monitor::note_panel_background(&handle, true);
             }
         }
         if let WindowEvent::CloseRequested { api, .. } = event {
-            let explicit_quit = win_for_events
-                .try_state::<Arc<AppState>>()
-                .is_some_and(|s| s.explicit_quit.load(Ordering::SeqCst));
-            if !explicit_quit {
-                api.prevent_close();
-                closed_for_events.store(true, Ordering::SeqCst);
-                let _ = win_for_events.hide();
-                let _ = win_for_events.emit("pico://window-visible", false);
-                crate::system_monitor::note_panel_background(win_for_events.app_handle(), true);
-                #[cfg(target_os = "macos")]
-                let _ = win_for_events
-                    .app_handle()
-                    .set_activation_policy(tauri::ActivationPolicy::Accessory);
+            if state.explicit_quit.load(Ordering::SeqCst) {
+                return;
             }
+            api.prevent_close();
+            let Some(win) = handle.get_webview_window("main") else {
+                return;
+            };
+            // Capture windowed geometry before hiding can change the native frame.
+            if matches!(win.is_fullscreen(), Ok(false)) && matches!(win.is_minimized(), Ok(false)) {
+                if let (Ok(size), Ok(scale)) = (win.inner_size(), win.scale_factor()) {
+                    if size.width > 0 && size.height > 0 {
+                        main.0.lock().size = Some(size.to_logical(scale));
+                    }
+                }
+            }
+            {
+                let mut lifecycle = main.0.lock();
+                let ticket = lifecycle.close();
+                lifecycle.timer = Some(schedule_release(handle.clone(), ticket));
+            }
+            let _ = win.emit("pico://window-visible", false);
+            let _ = win.emit("pico://window-park", ());
+            let _ = win.hide();
+            crate::system_monitor::note_panel_background(&handle, true);
+            #[cfg(target_os = "macos")]
+            let _ = handle.set_activation_policy(tauri::ActivationPolicy::Accessory);
         }
     });
 
-    // Fallback reveal in case frontend first-paint signal takes longer than expected
-    let win_fallback = window.clone();
+    let handle = app.clone();
     tauri::async_runtime::spawn(async move {
-        tokio::time::sleep(Duration::from_millis(450)).await;
-        if !closed_by_user.load(Ordering::SeqCst) && !win_fallback.is_visible().unwrap_or(true) {
-            let _ = win_fallback.show();
-            let _ = win_fallback.set_focus();
-        }
+        tokio::time::sleep(STARTUP_WATCHDOG).await;
+        main_window_ready(handle, generation);
     });
-
     Ok(())
 }
 
@@ -294,5 +495,80 @@ mod tests {
             - (sequoia.close_origin_y + sequoia.close_height * 0.5);
         assert_eq!(seq_center_y, TOPBAR_HEIGHT * 0.5);
         assert_eq!(layout_seq.zoom_right_px, 69.0);
+    }
+
+    #[test]
+    fn only_the_last_uninterrupted_close_releases_the_window() {
+        assert_eq!(RELEASE_AFTER, Duration::from_secs(180));
+        let mut state = Lifecycle::default();
+        let generation = state.open().unwrap();
+        assert!(state.open().is_none());
+        assert!(state.ready(generation));
+        let old = state.close();
+        assert!(!state.ready(generation));
+        assert_eq!(state.open(), Some(generation));
+        assert!(!state.release(old));
+        let latest = state.close();
+        assert!(!state.release(old));
+        assert!(state.release(latest));
+        assert!(!state.release(latest));
+        assert!(!state.destroyed());
+        let new = state.open().unwrap();
+        assert!(!state.ready(generation));
+        assert!(state.ready(new));
+    }
+
+    #[test]
+    fn reopening_during_asynchronous_destroy_is_deferred() {
+        let main = MainWindow::default();
+        let generation = main.0.lock().open().unwrap();
+        assert!(main.0.lock().ready(generation));
+        let ticket = main.0.lock().close();
+        assert!(!main.is_loading());
+        assert!(main.0.lock().release(ticket));
+        assert!(main.0.lock().open().is_none());
+        assert!(main.0.lock().open().is_none());
+        assert!(!main.can_receive_navigation());
+        assert!(main.0.lock().destroyed());
+        assert!(!main.can_receive_navigation());
+        let next = main.0.lock().open().unwrap();
+        assert_ne!(next, generation);
+        assert!(main.is_loading());
+        assert!(main.can_receive_navigation());
+        assert!(main.0.lock().ready(next));
+        assert!(!main.is_loading());
+        assert!(main.can_receive_navigation());
+    }
+
+    #[test]
+    fn controls_survive_recreation_and_stale_messages_cannot_overwrite_them() {
+        let main = MainWindow::default();
+        let generation = main.0.lock().open().unwrap();
+        let controls = serde_json::json!({"page":"connections","connections":{"protocol":"udp"}});
+        let session = WindowSession {
+            generation,
+            revision: 2,
+            controls: Some(controls.clone()),
+        };
+        main.save(session.clone()).unwrap();
+        main.save(WindowSession {
+            revision: 1,
+            controls: Some(serde_json::json!({})),
+            ..session.clone()
+        })
+        .unwrap();
+        assert_eq!(main.session().controls, Some(controls.clone()));
+        main.0.lock().destroyed();
+        main.0.lock().open();
+        main.save(WindowSession {
+            revision: 3,
+            controls: Some(serde_json::json!({})),
+            ..session
+        })
+        .unwrap();
+        let next = main.session();
+        assert_eq!(next.controls, Some(controls));
+        assert_eq!(next.revision, 0);
+        assert_ne!(next.generation, generation);
     }
 }

@@ -27,7 +27,7 @@ static CGFloat drawText(NSString *s, CGFloat w, CGFloat centerX, CGFloat centerY
 
 // AppKit can draw a status template several times per update. Rasterize only
 // changed columns and keep just the last visible set at the window's scale.
-static NSBitmapImageRep *metricImage(NSDictionary *part, CGFloat width, CGFloat scale, CGFloat centerX) {
+static NSBitmapImageRep *bitmap(CGFloat width, CGFloat scale) {
     NSBitmapImageRep *rep = [[NSBitmapImageRep alloc] initWithBitmapDataPlanes:NULL
                                                                     pixelsWide:width * scale
                                                                     pixelsHigh:22 * scale
@@ -41,6 +41,13 @@ static NSBitmapImageRep *metricImage(NSDictionary *part, CGFloat width, CGFloat 
     if (!rep)
         return nil;
     rep.size = NSMakeSize(width, 22);
+    return rep;
+}
+
+static NSBitmapImageRep *metricImage(NSDictionary *part, CGFloat width, CGFloat scale, CGFloat centerX) {
+    NSBitmapImageRep *rep = bitmap(width, scale);
+    if (!rep)
+        return nil;
     NSGraphicsContext *context = [NSGraphicsContext graphicsContextWithBitmapImageRep:rep];
     if (!context)
         return nil;
@@ -65,8 +72,10 @@ bool pico_render(NSStatusItem *item, const char *data, const char *label, bool s
     if (!parts || !original)
         return false;
     NSString *description = parts.count ? @(label) : @"Pico";
-    [button setAccessibilityLabel:description];
-    button.toolTip = description;
+    if (![button.accessibilityLabel isEqualToString:description])
+        [button setAccessibilityLabel:description];
+    if (![button.toolTip isEqualToString:description])
+        button.toolTip = description;
     if (summary.shown)
         caption.stringValue = @(label);
     NSScreen *screen = button.window.screen ?: NSScreen.mainScreen;
@@ -119,31 +128,40 @@ bool pico_render(NSStatusItem *item, const char *data, const char *label, bool s
     }
     if (regions && [regions isEqualToArray:areas])
         return true;
-    regions = areas;
     if (button.title.length)
         button.title = @"";
     if (!areas.count) {
         button.image = original;
     } else {
-        NSImage *img = [NSImage imageWithSize:NSMakeSize(width, 22)
-                                      flipped:NO
-                               drawingHandler:^BOOL(NSRect bounds) {
-                                 if (leading)
-                                     [original drawInRect:NSMakeRect(0, 0, leading, 22)];
-                                 for (NSDictionary *a in areas) {
-                                     CGFloat x = [a[@"start"] doubleValue], w = [a[@"width"] doubleValue];
-                                     if (x > leading) {
-                                         [[NSColor.blackColor colorWithAlphaComponent:0.7] setFill];
-                                         NSRectFill(NSMakeRect(x - 0.5, 3, 1, 16));
-                                     }
-                                     NSBitmapImageRep *tile = a[@"tile"];
-                                     [tile drawInRect:NSMakeRect(x, 0, w, 22)];
-                                 }
-                                 return bounds.size.width > 0;
-                               }];
+        // AppKit snapshots the status item more than once (e.g. multiple displays).
+        // Composite once at device scale; snapshots can then blit the same template.
+        NSBitmapImageRep *rep = bitmap(width, scale);
+        if (!rep)
+            return false;
+        NSGraphicsContext *context = [NSGraphicsContext graphicsContextWithBitmapImageRep:rep];
+        if (!context)
+            return false;
+        [NSGraphicsContext saveGraphicsState];
+        NSGraphicsContext.currentContext = context;
+        NSRectFillUsingOperation(NSMakeRect(0, 0, width, 22), NSCompositingOperationClear);
+        if (leading)
+            [original drawInRect:NSMakeRect(0, 0, leading, 22)];
+        for (NSDictionary *a in areas) {
+            CGFloat x = [a[@"start"] doubleValue], w = [a[@"width"] doubleValue];
+            if (x > leading) {
+                [[NSColor.blackColor colorWithAlphaComponent:0.7] setFill];
+                NSRectFill(NSMakeRect(x - 0.5, 3, 1, 16));
+            }
+            NSBitmapImageRep *tile = a[@"tile"];
+            [tile drawInRect:NSMakeRect(x, 0, w, 22)];
+        }
+        [NSGraphicsContext restoreGraphicsState];
+        NSImage *img = [[NSImage alloc] initWithSize:rep.size];
+        [img addRepresentation:rep];
         img.template = YES;
         button.image = img;
     }
+    regions = areas;
     // AppKit spaces adjacent status items. The outer columns already pad their text.
     CGFloat length = areas.count ? width : NSVariableStatusItemLength;
     if (item.length == length)

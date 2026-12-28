@@ -32,6 +32,7 @@ use crate::discovery::profiles::{
 };
 use crate::discovery::{discover_local_backends, DiscoveredBackend};
 use crate::macos::tray::refresh_tray_presentation;
+use crate::macos::window::{MainWindow, WindowSession};
 use crate::mihomo::models::{
     ProxiesSnapshotDto, ProxyNodeDto, RawProvidersResp, RawProxiesResp, SubscriptionCardDto,
     SubscriptionInfoDto,
@@ -1323,6 +1324,36 @@ pub async fn refresh_profile_userinfo(
 #[tauri::command]
 pub fn open_clash_client(client_name: String) -> Result<(), String> {
     launch_clash_client(&client_name)
+}
+
+#[tauri::command]
+pub fn get_window_session(
+    window: tauri::WebviewWindow,
+    main: State<'_, MainWindow>,
+) -> Result<WindowSession, String> {
+    require_main(&window)?;
+    Ok(main.session())
+}
+
+#[tauri::command]
+pub fn save_window_session(
+    window: tauri::WebviewWindow,
+    main: State<'_, MainWindow>,
+    session: WindowSession,
+) -> Result<(), String> {
+    require_main(&window)?;
+    main.save(session)
+}
+
+#[tauri::command]
+pub fn main_window_ready(
+    window: tauri::WebviewWindow,
+    app: AppHandle,
+    generation: u64,
+) -> Result<(), String> {
+    require_main(&window)?;
+    crate::macos::window::main_window_ready(app, generation);
+    Ok(())
 }
 
 pub(super) fn require_main(window: &tauri::WebviewWindow) -> Result<(), String> {

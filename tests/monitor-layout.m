@@ -97,8 +97,12 @@ static void checkLayout(MockStatusItem *mock, NSArray *parts, NSUInteger count, 
     assert(pico_render(item, text.UTF8String, "Pico", showIcon));
     assert(regions.count == count);
     assert(mock.image.template && [mock.accessibilityLabel isEqual:@"Pico"]);
-    // Force NSImage's deferred drawing block to run.
+    // The composed template must be reusable at the button's backing scale.
+    assert(mock.image.representations.firstObject.pixelsWide == mock.image.size.width * mock.backingScaleFactor);
     assert(mock.image.TIFFRepresentation.length > 0);
+    NSImage *cached = mock.image;
+    assert(pico_render(item, text.UTF8String, "Pico", showIcon));
+    assert(mock.image == cached);
     for (int scale = 1; scale <= 2; scale++) {
         mock.backingScaleFactor = scale;
         assert(pico_hit(item, -1, false, "") == -1);

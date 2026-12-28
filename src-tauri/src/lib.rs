@@ -26,6 +26,7 @@ use tauri_plugin_autostart::MacosLauncher;
 pub fn run() {
     #[cfg_attr(not(target_os = "macos"), allow(unused_mut))]
     let mut app = tauri::Builder::default()
+        .manage(macos::window::MainWindow::default())
         .plugin(tauri_plugin_autostart::init(
             MacosLauncher::LaunchAgent,
             Some(vec!["--silent"]),
@@ -99,6 +100,9 @@ pub fn run() {
             ipc::commands::set_process_monitor,
             ipc::commands::set_process_query,
             ipc::commands::take_pending_navigation,
+            ipc::commands::get_window_session,
+            ipc::commands::save_window_session,
+            ipc::commands::main_window_ready,
             ipc::channels::subscribe_system_monitor,
             ipc::commands::get_settings,
             ipc::commands::save_settings,
