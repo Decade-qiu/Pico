@@ -2,6 +2,7 @@ import { defaultMonitor } from "./types";
 import { invoke } from "@tauri-apps/api/core";
 import type {
   AppSettings,
+  WindowSession,
   Navigation, ProcessControl, ProcessQuery, SystemCapabilities,
   AuditDetail,
   AuditDetailResponse,
@@ -623,3 +624,9 @@ export async function getSystemCapabilities(retry = false): Promise<SystemCapabi
 }
 
 export const takePendingNavigation = () => invoke<Navigation | null>("take_pending_navigation");
+
+export const getWindowSession = () => invoke<WindowSession>("get_window_session");
+export const saveWindowSession = (session: WindowSession) =>
+  invoke<void>("save_window_session", { session });
+export const mainWindowReady = (generation: number) =>
+  invoke<void>("main_window_ready", { generation });

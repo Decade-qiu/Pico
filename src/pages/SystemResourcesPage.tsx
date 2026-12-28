@@ -15,8 +15,11 @@ import {
   nextSort,
   sortInterfaces,
   type InterfaceColumn,
-  type Sort,
 } from "../utils/systemMonitor";
+import {
+  trendSeconds as seconds, setTrendSeconds as setSeconds,
+  networkOrder as order, setNetworkOrder as setOrder,
+} from "../stores/windowSession";
 import "../styles/system.css";
 
 const bytes = (n?: number | null) => (n == null ? "—" : formatBytes(n));
@@ -75,9 +78,7 @@ function Summary(props: { id: string; title: string; main: string; sub: string; 
 
 export default function SystemResourcesPage() {
   const s = m.samples;
-  const [seconds, setSeconds] = createSignal(60);
   const [networkOpen, setNetworkOpen] = createSignal(false);
-  const [order, setOrder] = createSignal<Sort<InterfaceColumn>>({ key: "down", desc: true });
   const headings = { key: "interfaces", down: "download", up: "upload", rx: "rx", tx: "tx" };
   const cpu = () => s().cpu?.value;
   const mem = () => s().memory?.value;

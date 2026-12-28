@@ -1,4 +1,8 @@
 import {
+  appSort, setAppSort, domainSort, setDomainSort,
+  proxySort, setProxySort, ruleSort, setRuleSort,
+} from "../stores/windowSession";
+import {
   createEffect,
   createMemo,
   createResource,
@@ -531,11 +535,6 @@ export function OverviewPage() {
   const [moreChipsOpen, setMoreChipsOpen] = createSignal(false);
 
   // Per-dimension sort and bounded rankings (history mode)
-  const [appSort, setAppSort] = createSignal<RankSortMode>("total");
-  const [domainSort, setDomainSort] = createSignal<RankSortMode>("total");
-  const [proxySort, setProxySort] = createSignal<RankSortMode>("total");
-  const [ruleSort, setRuleSort] = createSignal<RankSortMode>("total");
-
   const [appDim, setAppDim] = createSignal<DimensionListState>(emptyDimState());
   const [domainDim, setDomainDim] = createSignal<DimensionListState>(emptyDimState());
   const [proxyDim, setProxyDim] = createSignal<DimensionListState>(emptyDimState());

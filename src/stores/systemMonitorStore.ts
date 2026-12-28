@@ -10,6 +10,7 @@ import {
   type Point,
 } from "../utils/systemMonitor";
 import { activePage, windowVisible } from "./appStore";
+import { networkInterface as key, setNetworkInterface as setKey } from "./windowSession";
 import { privacyMode } from "./privacyStore";
 
 // Only a visible, unfocused panel gets process grace. A reconnect replaces all trends.
@@ -26,7 +27,6 @@ export const systemMonitor = createRoot((dispose) => {
   const [cpu, setCpu] = createSignal<Point[]>([]);
   const [memory, setMemory] = createSignal<Point[]>([]);
   const [interfaces, setInterfaces] = createSignal<NetworkPoint[]>([]);
-  const [key, setKey] = createSignal("");
   // Only the expanded network chart subscribes to this projection.
   // History includes tray samples up to five seconds apart.
   const trayGapMs = 5800;

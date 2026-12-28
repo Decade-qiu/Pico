@@ -38,6 +38,8 @@ export function ConnectionsPage() {
   const [debouncedSearch, setDebouncedSearch] = createSignal(connSearch());
   const [confirmCloseAll, setConfirmCloseAll] = createSignal(false);
   const [items, setItems] = createSignal<LiveConnItem[]>([]);
+  // A rebuilt paused view still needs one initial snapshot to display.
+  const [initialized, setInitialized] = createSignal(false);
 
   const compactToolbar = createMemo(
     () => toolbarWidth() < (locale() === "en" ? 560 : 540)
@@ -60,7 +62,7 @@ export function ConnectionsPage() {
   });
 
   createEffect(() => {
-    if (connPaused() || !windowVisible()) return;
+    if (!windowVisible() || (connPaused() && initialized())) return;
     const proto = connProtocol();
     const query: ConnViewQuery = {
       tab: connTab(),
@@ -76,7 +78,9 @@ export function ConnectionsPage() {
     let disposed = false;
 
     void subscribeConnectionsView(query, (frame) => {
-      if (!disposed) setItems(frame);
+      if (disposed) return;
+      setItems(frame);
+      setInitialized(true);
     }).then((fn) => {
       if (disposed) fn();
       else unsub = fn;

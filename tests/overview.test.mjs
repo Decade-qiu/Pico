@@ -528,3 +528,50 @@ test("per-group proxy filtering, delay sorting, and pagination preserve active s
   assert.equal(pageLimitForIndex(48, 48, 48), 96);
   assert.equal(pageLimitForIndex(143, 48, 48), 144);
 });
+
+test("a rebuilt window restores only user controls without results, secrets or process activation", async () => {
+  // Use the project's module resolver for the real stores, without starting a web server.
+  const { createServer } = await import("vite");
+  const server = await createServer({
+    configFile: false,
+    server: { middlewareMode: true, hmr: false, watch: null },
+    optimizeDeps: { noDiscovery: true },
+  });
+  const storage = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+  const writes = new Map();
+  Object.defineProperty(globalThis, "localStorage", {
+    configurable: true,
+    value: { getItem: () => null, setItem: (key, value) => writes.set(key, value) },
+  });
+  try {
+    const { captureWindowControls, restoreWindowControls } =
+      await server.ssrLoadModule("/src/stores/windowSession.ts");
+    const initial = captureWindowControls();
+    const saved = structuredClone(initial);
+    saved.page = "connections";
+    saved.settingsTab = "storage";
+    Object.assign(saved.overview, {
+      range: { kind: "rolling", preset: "5m" },
+      zoom: { startTs: 120, endTs: 300 },
+      compare: "custom", custom: { date: "2026-01-02" }, overlay: true,
+      scope: "all", protocol: "udp", anchor: 300, paused: true, scale: "linear",
+      chips: [{ kind: "domain", mode: "exclude", value: "test.invalid", label: "Test" }],
+      appSort: "down", proxyMode: "group",
+    });
+    Object.assign(saved.audit, { search: "filter", minBytes: 512, group: true, hidePrivate: false });
+    Object.assign(saved.connections, { search: "test", tab: "closed", protocol: "tcp", sort: "time", onlyProxy: true });
+    Object.assign(saved.proxies, { search: "test", favorites: true });
+    Object.assign(saved.system, { network: "test", seconds: 300, search: "worker" });
+    restoreWindowControls(JSON.parse(JSON.stringify({
+      ...saved, secret: "not a control", rows: [{}], processesActive: true,
+    })));
+    assert.deepEqual(captureWindowControls(), saved);
+    assert.ok([...writes.keys()].every(key => ["pico.conn.tab", "pico.conn.onlyProxy", "pico.conn.protocol", "pico.conn.sortBy"].includes(key)));
+    restoreWindowControls(initial);
+    assert.deepEqual(captureWindowControls(), initial);
+  } finally {
+    if (storage) Object.defineProperty(globalThis, "localStorage", storage);
+    else delete globalThis.localStorage;
+    await server.close();
+  }
+});
