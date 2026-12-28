@@ -30,8 +30,8 @@ const ROLLING_PRESETS: { id: RollingPreset; labelKey: I18nKey }[] = [
   { id: "1m", labelKey: "time.1m" },
   { id: "5m", labelKey: "time.5m" },
   { id: "1h", labelKey: "time.1h" },
-  { id: "24h", labelKey: "time.24h" },
-  { id: "7d", labelKey: "time.7d" },
+  { id: "6h", labelKey: "time.6h" },
+  { id: "12h", labelKey: "time.12h" },
 ];
 
 const CALENDAR_PRESETS: { id: CalendarPreset; labelKey: I18nKey }[] = [
@@ -354,7 +354,7 @@ export function TimeRangePicker(props: TimeRangePickerProps) {
 
   return (
     <div ref={wrapperRef} class="relative inline-flex items-center gap-1.5">
-      {/* Default width: 5 rolling presets (1m / 5m / 1h / 24h / 7d) */}
+      {/* Default width: 5 rolling presets (1m / 5m / 1h / 6h / 12h) */}
       <Show when={!props.compact}>
         <div class="macos-segmented">
           <For each={ROLLING_PRESETS}>

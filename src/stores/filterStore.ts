@@ -54,7 +54,7 @@ export interface OverviewReturnContext {
 // Decoupled state: base range intent, temporary zoom, comparison, refresh anchor, dimension chips, origin
 const [rangeIntent, setRangeIntent] = createSignal<RangeIntent>({
   kind: "rolling",
-  preset: "24h",
+  preset: "12h",
 });
 const [zoomRange, setZoomRange] = createSignal<ExplicitRange | null>(null);
 const [compareMode, setCompareMode] = createSignal<CompareMode>("off");

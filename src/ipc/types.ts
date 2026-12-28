@@ -28,7 +28,7 @@ export type ChartPaletteId =
   | "indigoSand";
 export type VibrancyMode = "auto" | "on" | "off";
 export type ProxySortMode = "default" | "delay_asc" | "name_asc";
-export type RollingPreset = "1m" | "5m" | "1h" | "24h" | "7d" | "30d";
+export type RollingPreset = "1m" | "5m" | "1h" | "6h" | "12h" | "24h" | "7d" | "30d";
 export type CalendarPreset =
   | "today"
   | "yesterday"

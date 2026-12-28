@@ -304,6 +304,24 @@ export function CommandPalette() {
         },
       },
       {
+        key: "act:6h",
+        section: "action",
+        title: `${t("cmd.action.switchRange")} · ${t("time.6h")}`,
+        run: () => {
+          changePreset("6h");
+          closeCommandPalette();
+        },
+      },
+      {
+        key: "act:12h",
+        section: "action",
+        title: `${t("cmd.action.switchRange")} · ${t("time.12h")}`,
+        run: () => {
+          changePreset("12h");
+          closeCommandPalette();
+        },
+      },
+      {
         key: "act:24h",
         section: "action",
         title: `${t("cmd.action.switchRange")} · ${t("time.24h")}`,

@@ -851,6 +851,8 @@ fn resolve_parent_bounds<T: CalendarTz>(
                 "1m" => 60,
                 "5m" => 300,
                 "1h" => 3600,
+                "6h" => 6 * 3600,
+                "12h" => 12 * 3600,
                 "24h" => 24 * 3600,
                 "7d" => 7 * 86400,
                 "30d" => 30 * 86400,
@@ -2317,5 +2319,44 @@ mod tests {
         assert!(plan.is_clipped_to_now);
         assert_eq!(plan.display_end_ts, now_ts);
         assert_eq!(plan.requested_end_ts, jun_16);
+    }
+
+    #[test]
+    fn rolling_6h_and_12h_presets_resolve_buckets_and_compare_windows() {
+        let tz = FixedTz(8 * 3600);
+        let LocalResult::Single((now_ts, _)) = tz.resolve_local_datetime(
+            NaiveDate::from_ymd_opt(2025, 6, 15)
+                .unwrap()
+                .and_hms_opt(18, 25, 30)
+                .unwrap(),
+        ) else {
+            panic!();
+        };
+        let cur_min = floor_to(now_ts, 60);
+
+        for (preset, span_sec, expected_step) in [("6h", 6 * 3600, 300), ("12h", 12 * 3600, 900)] {
+            let plan = resolve_time_plan_with_tz(
+                &tz,
+                &RangeIntent::Rolling {
+                    preset: preset.to_string(),
+                },
+                None,
+                &CompareConfig {
+                    mode: "previous_period".to_string(),
+                    ..Default::default()
+                },
+                now_ts,
+                7,
+                90,
+            )
+            .unwrap();
+            assert_eq!(plan.display_start_ts, cur_min - (span_sec - 60));
+            assert_eq!(plan.display_end_ts, now_ts);
+            assert_eq!(plan.step_sec, expected_step);
+            let cmp = plan.compare.expect("compare enabled");
+            assert!(cmp.comparable);
+            assert_eq!(cmp.compare_end_ts, plan.display_start_ts);
+            assert_eq!(cmp.compare_end_ts - cmp.compare_start_ts, span_sec - 60);
+        }
     }
 }
