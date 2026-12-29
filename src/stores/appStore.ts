@@ -1,9 +1,17 @@
 import { defaultMonitor } from "../ipc/types";
 import { batch, createSignal } from "solid-js";
 import { setLocale, type Locale } from "../i18n";
-import { getSettings, saveSettings } from "../ipc/commands";
+import { getSettings, saveSettings, setProxyMode } from "../ipc/commands";
 import { syncAppearanceFromSettings } from "./appearanceStore";
-import type { Metric, AppSettings, NavPage, RealtimeWaveTick, SettingsTab } from "../ipc/types";
+import type {
+  Metric,
+  AppSettings,
+  NavPage,
+  RealtimeWaveTick,
+  RoutingMode,
+  SettingsTab,
+} from "../ipc/types";
+import { normalizeRoutingMode } from "../utils/proxies";
 import { setConnSearch, setConnTab } from "./connectionsStore";
 import {
   bumpRefresh,
@@ -158,12 +166,49 @@ const [latestTick, setLatestTick] = createSignal<RealtimeWaveTick>({
   findProcessOff: false,
 });
 
+const [switchingRoutingMode, setSwitchingRoutingMode] = createSignal<RoutingMode | null>(null);
+const [routingModeError, setRoutingModeError] = createSignal<string | null>(null);
+let routingModeErrTimer: number | undefined;
+
+export function routingMode(): RoutingMode {
+  return normalizeRoutingMode(latestTick().backendMode);
+}
+
+export async function switchRoutingMode(target: RoutingMode): Promise<boolean> {
+  if (switchingRoutingMode() || routingMode() === target) return false;
+  const inTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+  if (inTauri && !latestTick().connected) return false;
+
+  setSwitchingRoutingMode(target);
+  setRoutingModeError(null);
+  if (routingModeErrTimer !== undefined) {
+    window.clearTimeout(routingModeErrTimer);
+    routingModeErrTimer = undefined;
+  }
+
+  try {
+    const displayMode = await setProxyMode(target);
+    setLatestTick((prev) => ({ ...prev, backendMode: displayMode }));
+    return true;
+  } catch (err) {
+    setRoutingModeError(String(err));
+    routingModeErrTimer = window.setTimeout(() => {
+      setRoutingModeError(null);
+      routingModeErrTimer = undefined;
+    }, 3200);
+    return false;
+  } finally {
+    setSwitchingRoutingMode(null);
+  }
+}
+
 export {
   activePage,
   appSettings,
   commandPaletteOpen,
   exportPreviewOpen,
   latestTick,
+  routingModeError,
   setActivePage,
   setAppSettings,
   setExportPreviewOpen,
@@ -172,6 +217,7 @@ export {
   setWindowVisible,
   settingsTab,
   sidebarCollapsed,
+  switchingRoutingMode,
   windowVisible,
 };
 

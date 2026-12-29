@@ -72,6 +72,11 @@ pub struct TrayRenderCache {
     pub proxy: String,
     pub direct: String,
     pub top_apps: String,
+    pub mode_rule: String,
+    pub mode_direct: String,
+    pub mode_global: String,
+    pub mode_checked: Option<String>,
+    pub mode_enabled: Option<bool>,
     pub open: String,
     pub proxies: String,
     pub pause: String,
@@ -88,6 +93,9 @@ pub struct TrayHandles {
     pub summary_item: tauri::menu::MenuItem<tauri::Wry>,
     pub system_item: tauri::menu::MenuItem<tauri::Wry>,
     pub top_apps_item: tauri::menu::MenuItem<tauri::Wry>,
+    pub mode_rule_item: tauri::menu::CheckMenuItem<tauri::Wry>,
+    pub mode_direct_item: tauri::menu::CheckMenuItem<tauri::Wry>,
+    pub mode_global_item: tauri::menu::CheckMenuItem<tauri::Wry>,
     pub open_item: tauri::menu::MenuItem<tauri::Wry>,
     pub proxies_item: tauri::menu::MenuItem<tauri::Wry>,
     pub pause_item: tauri::menu::MenuItem<tauri::Wry>,
@@ -308,6 +316,8 @@ pub struct AppState {
     pub settings_tx: watch::Sender<AppSettings>,
     pub rest_client: MihomoRestClient,
     pub backend_mode: RwLock<String>,
+    pub backend_mode_epoch: AtomicU64,
+    pub mode_switch_lock: tokio::sync::Mutex<()>,
     pub live_profile_quotas: RwLock<FxHashMap<String, LiveProfileQuota>>,
     pub runtime: RwLock<LiveRuntimeStore>,
     pub wave_subs: RwLock<FxHashMap<u64, Channel<RealtimeWaveTick>>>,
@@ -360,6 +370,8 @@ impl AppState {
             settings_tx,
             rest_client: MihomoRestClient::new(),
             backend_mode: RwLock::new("Rule".to_string()),
+            backend_mode_epoch: AtomicU64::new(0),
+            mode_switch_lock: tokio::sync::Mutex::new(()),
             live_profile_quotas: RwLock::new(FxHashMap::default()),
             runtime: RwLock::new(LiveRuntimeStore::default()),
             wave_subs: RwLock::new(FxHashMap::default()),
@@ -390,6 +402,24 @@ impl AppState {
     pub fn invalidate_switch_check_on_reconnect(&self) {
         self.ws_session_epoch.fetch_add(1, Ordering::AcqRel);
         self.switch_check.write().take();
+    }
+
+    pub fn dispatch_wave_tick(&self, wave_tick: &RealtimeWaveTick) {
+        if self.wave_subs.read().is_empty() {
+            return;
+        }
+        let mut dead = Vec::new();
+        for (&id, ch) in self.wave_subs.read().iter() {
+            if ch.send(wave_tick.clone()).is_err() {
+                dead.push(id);
+            }
+        }
+        if !dead.is_empty() {
+            let mut w = self.wave_subs.write();
+            for id in dead {
+                w.remove(&id);
+            }
+        }
     }
 
     /// Captures a one-shot in-memory snapshot of currently tracked active connections

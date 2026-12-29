@@ -1,7 +1,25 @@
-import type { ProxyNodeDto, ProxySortMode } from "../ipc/types";
+import type { ProxyNodeDto, ProxySortMode, RoutingMode } from "../ipc/types";
 
 export const GROUP_PAGE_SIZE = 48;
 export const DELAY_BATCH_MS = 180;
+export const ROUTING_MODES: readonly RoutingMode[] = ["rule", "direct", "global"] as const;
+
+export function normalizeRoutingMode(raw?: string | null): RoutingMode {
+  const lower = (raw ?? "").trim().toLowerCase();
+  if (lower === "direct") return "direct";
+  if (lower === "global") return "global";
+  return "rule";
+}
+
+export function formatRoutingModeDisplay(mode: RoutingMode): "Rule" | "Direct" | "Global" {
+  if (mode === "direct") return "Direct";
+  if (mode === "global") return "Global";
+  return "Rule";
+}
+
+export function nextQuickToggleMode(current: RoutingMode): RoutingMode {
+  return current === "rule" ? "direct" : "rule";
+}
 
 const BUILTIN_NODES = new Set(["DIRECT", "REJECT", "REJECT-DROP", "PASS", "COMPATIBLE"]);
 

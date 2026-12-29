@@ -7,6 +7,23 @@ use std::fmt::Write as _;
 use std::time::Duration;
 use url::Url;
 
+pub fn normalize_proxy_mode(raw: &str) -> Option<&'static str> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "rule" => Some("rule"),
+        "global" => Some("global"),
+        "direct" => Some("direct"),
+        _ => None,
+    }
+}
+
+pub fn format_display_mode(mode: &str) -> String {
+    match mode.trim().to_ascii_lowercase().as_str() {
+        "global" => "Global".to_string(),
+        "direct" => "Direct".to_string(),
+        _ => "Rule".to_string(),
+    }
+}
+
 /// RFC 3986 strict path-segment percent encoding.
 /// Ensures node/group/provider names containing CJK, flag emojis, spaces, `/`, `|`, `%`, `#`, `?`
 /// are safely encoded in Mihomo REST paths.
@@ -78,6 +95,32 @@ impl MihomoRestClient {
         resp.json::<MihomoConfigResp>()
             .await
             .map_err(|e| e.to_string())
+    }
+
+    pub async fn set_proxy_mode(
+        &self,
+        base_url: &str,
+        secret: &str,
+        mode: &str,
+    ) -> Result<(), String> {
+        let canonical =
+            normalize_proxy_mode(mode).ok_or_else(|| format!("unsupported proxy mode: {mode}"))?;
+        let url = format!("{}/configs", base_url.trim_end_matches('/'));
+        let mut req = self.http.patch(url).json(&json!({ "mode": canonical }));
+        if !secret.is_empty() {
+            req = req.bearer_auth(secret);
+        }
+        let resp = req.send().await.map_err(|e| e.to_string())?;
+        if !resp.status().is_success() {
+            let status = resp.status();
+            let detail = resp.text().await.unwrap_or_default();
+            return Err(if detail.is_empty() {
+                format!("HTTP {status}")
+            } else {
+                format!("HTTP {status}: {detail}")
+            });
+        }
+        Ok(())
     }
 
     pub async fn fetch_proxies(
@@ -378,7 +421,7 @@ impl MihomoRestClient {
 
 #[cfg(test)]
 mod tests {
-    use super::encode_path_segment;
+    use super::{encode_path_segment, format_display_mode, normalize_proxy_mode};
 
     #[test]
     fn encodes_special_proxy_names() {
@@ -390,5 +433,19 @@ mod tests {
             encode_path_segment("🇭🇰 香港 | IPLC/01 %20"),
             "%F0%9F%87%AD%F0%9F%87%B0%20%E9%A6%99%E6%B8%AF%20%7C%20IPLC%2F01%20%2520"
         );
+    }
+
+    #[test]
+    fn normalizes_and_formats_proxy_modes() {
+        assert_eq!(normalize_proxy_mode("Rule"), Some("rule"));
+        assert_eq!(normalize_proxy_mode("  DIRECT "), Some("direct"));
+        assert_eq!(normalize_proxy_mode("global"), Some("global"));
+        assert_eq!(normalize_proxy_mode("script"), None);
+        assert_eq!(normalize_proxy_mode(""), None);
+
+        assert_eq!(format_display_mode("rule"), "Rule");
+        assert_eq!(format_display_mode("DIRECT"), "Direct");
+        assert_eq!(format_display_mode("Global"), "Global");
+        assert_eq!(format_display_mode("unknown"), "Rule");
     }
 }

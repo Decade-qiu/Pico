@@ -26,6 +26,7 @@ import type {
   ResolvedSavedViewChipsDto,
   RoutingAuditRequest,
   RoutingAuditResponse,
+  RoutingMode,
   SavedFilterChip,
   SavedViewDto,
   StorageStats,
@@ -491,6 +492,13 @@ export async function getProxiesSnapshot(): Promise<ProxiesSnapshotDto> {
     };
   }
   return invoke<ProxiesSnapshotDto>("get_proxies_snapshot");
+}
+
+export async function setProxyMode(mode: RoutingMode): Promise<string> {
+  if (!isTauri()) {
+    return mode === "direct" ? "Direct" : mode === "global" ? "Global" : "Rule";
+  }
+  return invoke<string>("set_proxy_mode", { mode });
 }
 
 export async function selectProxyNode(

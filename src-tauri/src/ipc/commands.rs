@@ -33,6 +33,7 @@ use crate::discovery::profiles::{
 use crate::discovery::{discover_local_backends, DiscoveredBackend};
 use crate::macos::tray::refresh_tray_presentation;
 use crate::macos::window::{MainWindow, WindowSession};
+use crate::mihomo::client::{format_display_mode, normalize_proxy_mode};
 use crate::mihomo::models::{
     ProxiesSnapshotDto, ProxyNodeDto, RawProvidersResp, RawProxiesResp, SubscriptionCardDto,
     SubscriptionInfoDto,
@@ -750,23 +751,6 @@ fn validate_and_normalize_delay_url(raw: &str) -> Result<String, String> {
     }
 }
 
-fn normalize_proxy_mode(raw: &str) -> Option<&'static str> {
-    match raw.trim().to_ascii_lowercase().as_str() {
-        "rule" => Some("rule"),
-        "global" => Some("global"),
-        "direct" => Some("direct"),
-        _ => None,
-    }
-}
-
-fn format_display_mode(mode: &str) -> String {
-    match mode {
-        "global" => "Global".to_string(),
-        "direct" => "Direct".to_string(),
-        _ => "Rule".to_string(),
-    }
-}
-
 fn is_policy_group_type(node_type: &str, has_members: bool) -> bool {
     if has_members {
         return true;
@@ -912,6 +896,7 @@ async fn fetch_proxies_snapshot_inner(
         (cfg.controller_url.clone(), cfg.secret.clone())
     };
 
+    let mode_epoch = state.backend_mode_epoch.load(Ordering::Acquire);
     let (configs_res, proxies_res, providers_res, local_meta_res) = tokio::join!(
         state.rest_client.fetch_configs(&url, &secret),
         state.rest_client.fetch_proxies(&url, &secret),
@@ -925,20 +910,24 @@ async fn fetch_proxies_snapshot_inner(
     );
 
     let raw_proxies = proxies_res?;
-    let mode = configs_res
-        .ok()
-        .and_then(|c| normalize_proxy_mode(&c.mode))
-        .unwrap_or("rule")
-        .to_string();
+    let fetched_mode = configs_res.ok().and_then(|c| normalize_proxy_mode(&c.mode));
 
-    // Sync detected mode back to live state and native tray
-    let display_mode = format_display_mode(&mode);
-    *state.backend_mode.write() = display_mode.clone();
-    {
-        let mut rt = state.runtime.write();
-        rt.latest_tick.backend_mode = display_mode;
-    }
-    refresh_tray_presentation(app_handle, state);
+    let mode = if state.backend_mode_epoch.load(Ordering::Acquire) == mode_epoch {
+        let m = fetched_mode.unwrap_or("rule").to_string();
+        // Sync detected mode back to live state and native tray
+        let display_mode = format_display_mode(&m);
+        *state.backend_mode.write() = display_mode.clone();
+        {
+            let mut rt = state.runtime.write();
+            rt.latest_tick.backend_mode = display_mode;
+        }
+        refresh_tray_presentation(app_handle, state);
+        m
+    } else {
+        normalize_proxy_mode(&state.backend_mode.read())
+            .unwrap_or("rule")
+            .to_string()
+    };
 
     let (groups, nodes) = build_proxies_and_groups(raw_proxies, &mode);
     let (verge_profiles, client_app_detected) = local_meta_res.unwrap_or_default();
@@ -975,6 +964,47 @@ async fn fetch_proxies_snapshot_inner(
         subscriptions,
         client_app_detected,
     })
+}
+
+pub async fn apply_proxy_mode(
+    app_handle: &AppHandle,
+    state: &Arc<AppState>,
+    raw_mode: &str,
+) -> Result<String, String> {
+    let canonical =
+        normalize_proxy_mode(raw_mode).ok_or_else(|| format!("不支持的路由模式: {raw_mode}"))?;
+    let _guard = state.mode_switch_lock.lock().await;
+    state.backend_mode_epoch.fetch_add(1, Ordering::AcqRel);
+
+    let (url, secret) = {
+        let cfg = state.settings.read();
+        (cfg.controller_url.clone(), cfg.secret.clone())
+    };
+    state
+        .rest_client
+        .set_proxy_mode(&url, &secret, canonical)
+        .await?;
+    state.backend_mode_epoch.fetch_add(1, Ordering::AcqRel);
+
+    let display_mode = format_display_mode(canonical);
+    *state.backend_mode.write() = display_mode.clone();
+    let wave_tick = {
+        let mut rt = state.runtime.write();
+        rt.latest_tick.backend_mode = display_mode.clone();
+        rt.latest_tick.clone()
+    };
+    state.dispatch_wave_tick(&wave_tick);
+    refresh_tray_presentation(app_handle, state);
+    Ok(display_mode)
+}
+
+#[tauri::command]
+pub async fn set_proxy_mode(
+    app_handle: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    mode: String,
+) -> Result<String, String> {
+    apply_proxy_mode(&app_handle, state.inner(), &mode).await
 }
 
 #[tauri::command]

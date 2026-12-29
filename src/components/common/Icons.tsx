@@ -618,6 +618,41 @@ export function RouteIcon(props: IconProps) {
   );
 }
 
+export function RoutingModeIcon(props: IconProps & { mode?: "rule" | "direct" | "global" }) {
+  return (
+    <svg
+      aria-hidden="true"
+      viewBox="0 0 16 16"
+      class={props.class ?? "w-4 h-4 shrink-0"}
+      fill="none"
+      stroke="currentColor"
+      stroke-width="1.5"
+      stroke-linecap="round"
+      stroke-linejoin="round"
+    >
+      {props.mode === "direct" ? (
+        <>
+          <path d="M2.4 8h10.8" />
+          <path d="M9.6 4.4L13.2 8l-3.6 3.6" />
+        </>
+      ) : props.mode === "global" ? (
+        <>
+          <circle cx="8" cy="8" r="5.5" />
+          <path d="M2.6 8h10.8" />
+          <path d="M8 2.5a8.5 8.5 0 0 1 2.2 5.5A8.5 8.5 0 0 1 8 13.5a8.5 8.5 0 0 1-2.2-5.5A8.5 8.5 0 0 1 8 2.5Z" />
+        </>
+      ) : (
+        <>
+          <path d="M2.4 8h3.4c1.3 0 2-1.1 2.7-2.2S9.9 3.6 11.2 3.6h2" />
+          <path d="M11.3 1.9l2 1.7-2 1.7" />
+          <path d="M5.8 8c1.3 0 2 1.1 2.7 2.2s1.4 2.2 2.7 2.2h2" />
+          <path d="M11.3 10.7l2 1.7-2 1.7" />
+        </>
+      )}
+    </svg>
+  );
+}
+
 export function SystemIcon(props: IconProps & { kind?: string }) {
   const paths: Record<string, string> = {
     cpu: "M4 4h10v10H4z M7 7h4v4H7z M6 2v2m3-2v2m3-2v2M6 14v2m3-2v2m3-2v2M2 6h2M2 9h2m-2 3h2m10-6h2m-2 3h2m-2 3h2",

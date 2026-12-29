@@ -94,6 +94,12 @@ html[data-appearance="light"] {
   --status-danger-soft: rgba(217, 48, 37, 0.11);
   --status-danger-border: rgba(217, 48, 37, 0.25);
 
+  /* Routing Mode Palette (Calm, low-glare emerald & amber) */
+  --mode-rule: #2f7d56;
+  --mode-rule-soft: rgba(47, 125, 86, 0.11);
+  --mode-global: #b86e0c;
+  --mode-global-soft: rgba(184, 110, 12, 0.11);
+
   /* Binary Coverage Bar Tokens (Green = Collected, Yellow = Uncollected) */
   --cov-collected: rgba(36, 161, 72, 0.72);
   --cov-uncollected: rgba(217, 138, 0, 0.68);
@@ -169,6 +175,11 @@ html[data-appearance="dark"] {
   --status-danger-soft: rgba(255, 69, 58, 0.16);
   --status-danger-border: rgba(255, 69, 58, 0.28);
 
+  --mode-rule: #5eb884;
+  --mode-rule-soft: rgba(94, 184, 132, 0.13);
+  --mode-global: #e5a13e;
+  --mode-global-soft: rgba(229, 161, 62, 0.14);
+
   --cov-collected: rgba(48, 209, 88, 0.68);
   --cov-uncollected: rgba(255, 159, 10, 0.74);
   --cov-future: rgba(255, 255, 255, 0.07);
@@ -235,6 +246,10 @@ html[data-appearance="dark"] {
     --status-danger: #ff453a;
     --status-danger-soft: rgba(255, 69, 58, 0.16);
     --status-danger-border: rgba(255, 69, 58, 0.28);
+    --mode-rule: #5eb884;
+    --mode-rule-soft: rgba(94, 184, 132, 0.13);
+    --mode-global: #e5a13e;
+    --mode-global-soft: rgba(229, 161, 62, 0.14);
     --cov-collected: rgba(48, 209, 88, 0.68);
     --cov-uncollected: rgba(255, 159, 10, 0.74);
     --cov-future: rgba(255, 255, 255, 0.07);
