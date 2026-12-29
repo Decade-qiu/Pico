@@ -74,6 +74,7 @@ import {
   groupMatchesFilter,
   isBuiltinNode,
   isNestedGroup,
+  normalizeRoutingMode,
   pageLimitForIndex,
   resolveFinalNodeName,
   resolveNodeDelay as resolveNodeDelayWith,
@@ -722,6 +723,20 @@ export function ProxiesPage() {
       void handleInspectSwitchConnections();
     }
     wasConnected = connected;
+  });
+
+  // Reload policy groups when routing mode transitions (e.g. showing/hiding GLOBAL).
+  const liveRoutingMode = createMemo(() => normalizeRoutingMode(latestTick().backendMode));
+  const isBackendConnected = createMemo(() => latestTick().connected);
+  createEffect(() => {
+    const liveMode = liveRoutingMode();
+    const connected = isBackendConnected();
+    const visible = windowVisible();
+    const onProxies = activePage() === "proxies";
+    const snap = untrack(proxiesSnapshot);
+    if (onProxies && visible && connected && snap && snap.mode !== liveMode) {
+      void loadProxiesSnapshot(true);
+    }
   });
 
   // Delay skeleton reveal by 200ms so fast local fetches never flash.

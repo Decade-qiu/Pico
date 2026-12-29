@@ -1,5 +1,6 @@
 export type DomainMode = "root" | "full";
 export type ProxyMode = "exit" | "group";
+export type RoutingMode = "rule" | "direct" | "global";
 export type DimensionKind = "app" | "domain" | "proxy" | "rule";
 export type TrafficScope = "all" | "proxy" | "direct" | "proxy_and_direct";
 export type ProtocolFilter = "all" | "tcp" | "udp";

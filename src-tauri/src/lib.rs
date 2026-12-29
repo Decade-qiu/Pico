@@ -108,6 +108,7 @@ pub fn run() {
             ipc::commands::save_settings,
             ipc::commands::apply_window_appearance,
             ipc::commands::get_proxies_snapshot,
+            ipc::commands::set_proxy_mode,
             ipc::commands::select_proxy_node,
             ipc::commands::inspect_switch_connections,
             ipc::commands::close_switch_connections,

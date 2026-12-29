@@ -13,6 +13,7 @@ use crate::db::writer::{
     flush_coverage_only, flush_minute_buckets_with_coverage, start_sampling_session,
 };
 use crate::macos::tray::refresh_tray_presentation;
+use crate::mihomo::client::{format_display_mode, normalize_proxy_mode};
 use crate::mihomo::models::ConnectionsSnapshot;
 use crate::mihomo::stream::build_ws_url;
 use crate::state::{AppState, RealtimeWaveTick};
@@ -464,24 +465,26 @@ pub fn spawn_collector_loop(app_handle: AppHandle, state: Arc<AppState>) {
             }
 
             // Probe /configs once on connect to detect mode & find-process-mode
+            let mode_epoch_before_connect = state.backend_mode_epoch.load(Ordering::Acquire);
             let (initial_mode, find_process_off) = match state
                 .rest_client
                 .fetch_configs(&cfg.controller_url, &cfg.secret)
                 .await
             {
                 Ok(c) => {
-                    let mode = match c.mode.trim().to_ascii_lowercase().as_str() {
-                        "global" => "Global".to_string(),
-                        "direct" => "Direct".to_string(),
-                        "rule" | "" => "Rule".to_string(),
-                        _ => c.mode,
-                    };
+                    let mode = normalize_proxy_mode(&c.mode)
+                        .map(format_display_mode)
+                        .unwrap_or_else(|| "Rule".to_string());
                     let fp_off = c.find_process_mode.eq_ignore_ascii_case("off");
-                    (mode, fp_off)
+                    (Some(mode), fp_off)
                 }
-                Err(_) => ("Rule".to_string(), false),
+                Err(_) => (None, false),
             };
-            *state.backend_mode.write() = initial_mode;
+            if let Some(mode) = initial_mode {
+                if state.backend_mode_epoch.load(Ordering::Acquire) == mode_epoch_before_connect {
+                    *state.backend_mode.write() = mode;
+                }
+            }
 
             let ws_url = match build_ws_url(&cfg.controller_url, "connections", &cfg.secret) {
                 Ok(url) => url,
@@ -639,6 +642,7 @@ pub fn spawn_collector_loop(app_handle: AppHandle, state: Arc<AppState>) {
                 last_flush_ts = connect_ts;
             }
             let mut last_tray_ts = 0i64;
+            let mut last_config_sync_ts = connect_ts;
 
             // Check wall-clock elapsed time every 60s so rollup still fires cleanly
             // during long-lived WS connections and after macOS sleep/wake.
@@ -1222,6 +1226,52 @@ pub fn spawn_collector_loop(app_handle: AppHandle, state: Arc<AppState>) {
                             state.monitor.changed.notify_one();
                         }
 
+                        // Lightweight non-blocking sync of Mihomo routing mode so external changes
+                        // (e.g. from Clash clients or CLI) stay reflected in sidebar & tray.
+                        let config_sync_interval = if state.monitor.is_visible() { 10 } else { 30 };
+                        if tick_ts - last_config_sync_ts >= config_sync_interval {
+                            last_config_sync_ts = tick_ts;
+                            let sync_state = Arc::clone(&state);
+                            let sync_app = app_handle.clone();
+                            let sync_url = cfg.controller_url.clone();
+                            let sync_secret = cfg.secret.clone();
+                            let sync_epoch = state.backend_mode_epoch.load(Ordering::Acquire);
+                            tokio::spawn(async move {
+                                let Ok(remote) = sync_state
+                                    .rest_client
+                                    .fetch_configs(&sync_url, &sync_secret)
+                                    .await
+                                else {
+                                    return;
+                                };
+                                let Some(canonical) = normalize_proxy_mode(&remote.mode) else {
+                                    return;
+                                };
+                                let display = format_display_mode(canonical);
+                                if sync_state.backend_mode_epoch.load(Ordering::Acquire) != sync_epoch {
+                                    return;
+                                }
+                                let changed = {
+                                    let mut cur = sync_state.backend_mode.write();
+                                    if *cur == display {
+                                        false
+                                    } else {
+                                        *cur = display.clone();
+                                        true
+                                    }
+                                };
+                                if changed {
+                                    let wave_tick = {
+                                        let mut rt = sync_state.runtime.write();
+                                        rt.latest_tick.backend_mode = display;
+                                        rt.latest_tick.clone()
+                                    };
+                                    sync_state.dispatch_wave_tick(&wave_tick);
+                                    refresh_tray_presentation(&sync_app, &sync_state);
+                                }
+                            });
+                        }
+
                         // A one-second graph refresh only reads the ring. Large accumulators
                         // and explicit requests still bypass the periodic write schedule.
                         let flush_interval_sec = if state.monitor.is_visible() {
@@ -1265,21 +1315,7 @@ fn mark_disconnected(app_handle: &AppHandle, state: &Arc<AppState>) {
 }
 
 fn dispatch_channel_streams(state: &Arc<AppState>, wave_tick: &RealtimeWaveTick) {
-    if !state.wave_subs.read().is_empty() {
-        let mut dead = Vec::new();
-        for (&id, ch) in state.wave_subs.read().iter() {
-            if ch.send(wave_tick.clone()).is_err() {
-                dead.push(id);
-            }
-        }
-        if !dead.is_empty() {
-            let mut w = state.wave_subs.write();
-            for id in dead {
-                w.remove(&id);
-            }
-        }
-    }
-
+    state.dispatch_wave_tick(wave_tick);
     dispatch_conn_streams(state);
 }
 

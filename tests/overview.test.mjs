@@ -30,9 +30,29 @@ import {
 import {
   createThrottledBatcher,
   filterAndSortGroupMembers,
+  formatRoutingModeDisplay,
   groupMatchesFilter,
+  nextQuickToggleMode,
+  normalizeRoutingMode,
   pageLimitForIndex,
 } from "../src/utils/proxies.ts";
+
+test("routing mode helpers normalize case/whitespace and format display labels", () => {
+  assert.equal(normalizeRoutingMode("Rule"), "rule");
+  assert.equal(normalizeRoutingMode("  DIRECT "), "direct");
+  assert.equal(normalizeRoutingMode("GLOBAL"), "global");
+  assert.equal(normalizeRoutingMode(""), "rule");
+  assert.equal(normalizeRoutingMode(undefined), "rule");
+  assert.equal(normalizeRoutingMode("unknown"), "rule");
+
+  assert.equal(formatRoutingModeDisplay("rule"), "Rule");
+  assert.equal(formatRoutingModeDisplay("direct"), "Direct");
+  assert.equal(formatRoutingModeDisplay("global"), "Global");
+
+  assert.equal(nextQuickToggleMode("rule"), "direct");
+  assert.equal(nextQuickToggleMode("direct"), "rule");
+  assert.equal(nextQuickToggleMode("global"), "rule");
+});
 
 test("traffic shares preserve small nonzero exits and distinguish them from 100%", () => {
   assert.equal(formatTrafficShare(0, 0), "0%");

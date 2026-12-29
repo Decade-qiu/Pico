@@ -5,7 +5,7 @@ use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::Duration;
 use tauri::image::Image;
-use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
+use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Emitter, Manager};
 
@@ -38,6 +38,20 @@ fn display_mode_label(mode: &str) -> &'static str {
         "global" => "Global",
         "direct" => "Direct",
         _ => "Rule",
+    }
+}
+
+fn mode_item_labels(is_en: bool) -> (&'static str, &'static str, &'static str) {
+    if is_en {
+        ("Rule Mode", "Direct Mode", "Global Mode")
+    } else {
+        ("规则模式 (Rule)", "直连模式 (Direct)", "全局模式 (Global)")
+    }
+}
+
+fn invalidate_tray_mode_cache(state: &AppState) {
+    if let Some(handles) = state.tray_handles.read().as_ref() {
+        handles.render_cache.lock().mode_checked = None;
     }
 }
 
@@ -100,6 +114,37 @@ pub fn setup_native_tray(app: &AppHandle, state: Arc<AppState>) -> Result<(), St
     let top_apps_item = MenuItem::with_id(app, "top_apps", top_apps_init, true, None::<&str>)
         .map_err(|e| e.to_string())?;
 
+    let (mode_rule_init, mode_direct_init, mode_global_init) = mode_item_labels(is_en);
+    let init_mode = display_mode_label(&state.backend_mode.read());
+    let sep_mode = PredefinedMenuItem::separator(app).map_err(|e| e.to_string())?;
+    let mode_rule_item = CheckMenuItem::with_id(
+        app,
+        "mode_rule",
+        mode_rule_init,
+        false,
+        init_mode == "Rule",
+        None::<&str>,
+    )
+    .map_err(|e| e.to_string())?;
+    let mode_direct_item = CheckMenuItem::with_id(
+        app,
+        "mode_direct",
+        mode_direct_init,
+        false,
+        init_mode == "Direct",
+        None::<&str>,
+    )
+    .map_err(|e| e.to_string())?;
+    let mode_global_item = CheckMenuItem::with_id(
+        app,
+        "mode_global",
+        mode_global_init,
+        false,
+        init_mode == "Global",
+        None::<&str>,
+    )
+    .map_err(|e| e.to_string())?;
+
     let sep1 = PredefinedMenuItem::separator(app).map_err(|e| e.to_string())?;
     let open_item = MenuItem::with_id(app, "open_main", open_init, true, Some("CmdOrCtrl+O"))
         .map_err(|e| e.to_string())?;
@@ -124,6 +169,10 @@ pub fn setup_native_tray(app: &AppHandle, state: Arc<AppState>) -> Result<(), St
             &direct_item,
             &top_apps_item,
             &summary_item,
+            &sep_mode,
+            &mode_rule_item,
+            &mode_direct_item,
+            &mode_global_item,
             &sep1,
             &open_item,
             &proxies_item,
@@ -145,6 +194,9 @@ pub fn setup_native_tray(app: &AppHandle, state: Arc<AppState>) -> Result<(), St
         top_apps_item,
         system_item,
         summary_item,
+        mode_rule_item,
+        mode_direct_item,
+        mode_global_item,
         open_item,
         proxies_item,
         pause_item,
@@ -156,6 +208,11 @@ pub fn setup_native_tray(app: &AppHandle, state: Arc<AppState>) -> Result<(), St
             proxy: proxy_init.to_string(),
             direct: direct_init.to_string(),
             top_apps: top_apps_init.to_string(),
+            mode_rule: mode_rule_init.to_string(),
+            mode_direct: mode_direct_init.to_string(),
+            mode_global: mode_global_init.to_string(),
+            mode_checked: Some(init_mode.to_string()),
+            mode_enabled: Some(false),
             open: open_init.to_string(),
             proxies: proxies_init.to_string(),
             pause: pause_init.to_string(),
@@ -212,6 +269,34 @@ pub fn setup_native_tray(app: &AppHandle, state: Arc<AppState>) -> Result<(), St
             }
             "top_apps" => {
                 open_main_at_page(app_handle, "connections");
+            }
+            "mode_rule" | "mode_direct" | "mode_global" => {
+                let target = match event.id().as_ref() {
+                    "mode_direct" => "direct",
+                    "mode_global" => "global",
+                    _ => "rule",
+                };
+                // macOS NSMenu toggles CheckMenuItem state on click before this handler runs;
+                // force-reconcile checkmarks from authoritative state on both hit and error.
+                invalidate_tray_mode_cache(&state_for_menu);
+                let current = display_mode_label(&state_for_menu.backend_mode.read());
+                if current == display_mode_label(target) {
+                    refresh_tray_presentation(app_handle, &state_for_menu);
+                } else {
+                    let app = app_handle.clone();
+                    let state = Arc::clone(&state_for_menu);
+                    tauri::async_runtime::spawn(async move {
+                        if let Err(err) =
+                            crate::ipc::commands::apply_proxy_mode(&app, &state, target).await
+                        {
+                            eprintln!(
+                                "[pico] tray routing mode switch to '{target}' failed: {err}"
+                            );
+                            invalidate_tray_mode_cache(&state);
+                            refresh_tray_presentation(&app, &state);
+                        }
+                    });
+                }
             }
             "open_proxies" => {
                 open_main_at_page(app_handle, "proxies");
@@ -394,9 +479,14 @@ pub fn refresh_tray_presentation(_app: &AppHandle, state: &Arc<AppState>) {
     } else {
         "打开系统资源"
     };
+    let (mode_rule_text, mode_direct_text, mode_global_text) = mode_item_labels(is_en);
 
     if let Some(handles) = state.tray_handles.read().as_ref() {
         let mut pending_updates: Vec<(&tauri::menu::MenuItem<tauri::Wry>, String)> = Vec::new();
+        let mut pending_check_texts: Vec<(&tauri::menu::CheckMenuItem<tauri::Wry>, String)> =
+            Vec::new();
+        let mut update_mode_checked = false;
+        let mut update_mode_enabled = false;
         {
             let mut cache = handles.render_cache.lock();
 
@@ -415,6 +505,29 @@ pub fn refresh_tray_presentation(_app: &AppHandle, state: &Arc<AppState>) {
             if cache.top_apps != top_text {
                 cache.top_apps = top_text.clone();
                 pending_updates.push((&handles.top_apps_item, top_text));
+            }
+            if cache.mode_rule != mode_rule_text {
+                cache.mode_rule.clear();
+                cache.mode_rule.push_str(mode_rule_text);
+                pending_check_texts.push((&handles.mode_rule_item, mode_rule_text.to_string()));
+            }
+            if cache.mode_direct != mode_direct_text {
+                cache.mode_direct.clear();
+                cache.mode_direct.push_str(mode_direct_text);
+                pending_check_texts.push((&handles.mode_direct_item, mode_direct_text.to_string()));
+            }
+            if cache.mode_global != mode_global_text {
+                cache.mode_global.clear();
+                cache.mode_global.push_str(mode_global_text);
+                pending_check_texts.push((&handles.mode_global_item, mode_global_text.to_string()));
+            }
+            if cache.mode_checked.as_deref() != Some(current_mode) {
+                cache.mode_checked = Some(current_mode.to_string());
+                update_mode_checked = true;
+            }
+            if cache.mode_enabled != Some(connected) {
+                cache.mode_enabled = Some(connected);
+                update_mode_enabled = true;
             }
             if cache.open != open_text {
                 cache.open.clear();
@@ -454,6 +567,23 @@ pub fn refresh_tray_presentation(_app: &AppHandle, state: &Arc<AppState>) {
         }
         for (item, text) in pending_updates {
             let _ = item.set_text(text);
+        }
+        for (item, text) in pending_check_texts {
+            let _ = item.set_text(text);
+        }
+        if update_mode_checked {
+            let _ = handles.mode_rule_item.set_checked(current_mode == "Rule");
+            let _ = handles
+                .mode_direct_item
+                .set_checked(current_mode == "Direct");
+            let _ = handles
+                .mode_global_item
+                .set_checked(current_mode == "Global");
+        }
+        if update_mode_enabled {
+            let _ = handles.mode_rule_item.set_enabled(connected);
+            let _ = handles.mode_direct_item.set_enabled(connected);
+            let _ = handles.mode_global_item.set_enabled(connected);
         }
     }
 }

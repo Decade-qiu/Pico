@@ -1,20 +1,29 @@
-import { For, type JSX, Show } from "solid-js";
+import { createEffect, createSignal, For, type JSX, on, onCleanup, Show } from "solid-js";
+import { Portal } from "solid-js/web";
 import picoLogoUrl from "../../assets/pico-logo.png";
 import { t, type I18nKey } from "../../i18n";
-import type { NavPage } from "../../ipc/types";
+import type { NavPage, RoutingMode } from "../../ipc/types";
 import {
   activePage,
   latestTick,
+  routingMode,
+  routingModeError,
   setActivePage,
   sidebarCollapsed,
+  switchingRoutingMode,
+  switchRoutingMode,
 } from "../../stores/appStore";
 import { privacyMode, togglePrivacyMode } from "../../stores/privacyStore";
 import { formatBytes, formatCompactBytes, formatRate } from "../../utils/format";
+import { nextQuickToggleMode } from "../../utils/proxies";
 import {
+  CheckIcon,
+  ChevronDownIcon,
   ConnectionsIcon,
   OverviewIcon,
   ProxiesIcon,
   RouteIcon,
+  RoutingModeIcon,
   SettingsIcon,
   SystemIcon,
   ShieldIcon,
@@ -64,8 +73,148 @@ const PRIMARY_NAV: NavDef[] = [
   },
 ];
 
+interface RoutingModeOption {
+  id: RoutingMode;
+  fullKey: I18nKey;
+  descKey: I18nKey;
+  accentColor: string;
+  softBg: string;
+}
+
+const ROUTING_MODE_OPTIONS: RoutingModeOption[] = [
+  {
+    id: "rule",
+    fullKey: "mode.ruleFull",
+    descKey: "mode.ruleDesc",
+    accentColor: "var(--mode-rule)",
+    softBg: "var(--mode-rule-soft)",
+  },
+  {
+    id: "direct",
+    fullKey: "mode.directFull",
+    descKey: "mode.directDesc",
+    accentColor: "var(--label-primary)",
+    softBg: "var(--surface-control)",
+  },
+  {
+    id: "global",
+    fullKey: "mode.globalFull",
+    descKey: "mode.globalDesc",
+    accentColor: "var(--mode-global)",
+    softBg: "var(--mode-global-soft)",
+  },
+];
+
 export function VibrancySidebar() {
   const collapsed = () => sidebarCollapsed();
+  const [modeMenuOpen, setModeMenuOpen] = createSignal(false);
+  const [modeMenuPos, setModeMenuPos] = createSignal<{
+    left: number;
+    bottom: number;
+    width: number;
+  }>({
+    left: 10,
+    bottom: 140,
+    width: 204,
+  });
+  let expandedModeRowRef: HTMLDivElement | undefined;
+  let collapsedModeBtnRef: HTMLButtonElement | undefined;
+  let modeMenuRef: HTMLDivElement | undefined;
+
+  const activeModeOption = () =>
+    ROUTING_MODE_OPTIONS.find((opt) => opt.id === routingMode()) ?? ROUTING_MODE_OPTIONS[0];
+
+  const canSwitchMode = () => {
+    const inTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+    return (!inTauri || latestTick().connected) && switchingRoutingMode() === null;
+  };
+
+  const openModeMenuFromAnchor = (anchor: HTMLElement | undefined, side: "above" | "right") => {
+    if (!canSwitchMode()) return;
+    if (anchor) {
+      const rect = anchor.getBoundingClientRect();
+      const width = side === "above" ? Math.max(204, Math.round(rect.width)) : 212;
+      const rawLeft = side === "above" ? Math.round(rect.left) : Math.round(rect.right + 10);
+      const clampedLeft = Math.max(8, Math.min(rawLeft, window.innerWidth - width - 8));
+      const bottom =
+        side === "above"
+          ? Math.max(12, Math.round(window.innerHeight - rect.top + 6))
+          : Math.max(12, Math.round(window.innerHeight - rect.bottom));
+      setModeMenuPos({ left: clampedLeft, bottom, width });
+    }
+    setModeMenuOpen(true);
+  };
+
+  const toggleModeMenu = (side: "above" | "right") => {
+    if (!canSwitchMode()) return;
+    if (modeMenuOpen()) {
+      setModeMenuOpen(false);
+      return;
+    }
+    openModeMenuFromAnchor(side === "above" ? expandedModeRowRef : collapsedModeBtnRef, side);
+  };
+
+  createEffect(
+    on(
+      collapsed,
+      () => {
+        setModeMenuOpen(false);
+      },
+      { defer: true }
+    )
+  );
+
+  createEffect(() => {
+    if (!canSwitchMode() && modeMenuOpen()) {
+      setModeMenuOpen(false);
+    }
+  });
+
+  createEffect(() => {
+    if (!modeMenuOpen()) return;
+    const onPointerDown = (ev: MouseEvent) => {
+      const target = ev.target as Node | null;
+      if (!target) return;
+      if (
+        modeMenuRef?.contains(target) ||
+        expandedModeRowRef?.contains(target) ||
+        collapsedModeBtnRef?.contains(target)
+      ) {
+        return;
+      }
+      setModeMenuOpen(false);
+    };
+    const onKeyDown = (ev: KeyboardEvent) => {
+      if (ev.key === "Escape") {
+        ev.stopPropagation();
+        setModeMenuOpen(false);
+      }
+    };
+    window.addEventListener("mousedown", onPointerDown, true);
+    window.addEventListener("keydown", onKeyDown, true);
+    onCleanup(() => {
+      window.removeEventListener("mousedown", onPointerDown, true);
+      window.removeEventListener("keydown", onKeyDown, true);
+    });
+  });
+
+  const handleSelectMode = (mode: RoutingMode) => {
+    setModeMenuOpen(false);
+    void switchRoutingMode(mode);
+  };
+
+  const handleQuickToggleMode = () => {
+    if (!canSwitchMode()) return;
+    setModeMenuOpen(false);
+    void switchRoutingMode(nextQuickToggleMode(routingMode()));
+  };
+
+  const quickToggleTooltip = () => {
+    if (!latestTick().connected) return t("mode.disconnectedHint");
+    const cur = routingMode();
+    if (cur === "rule") return t("mode.quickToggleToDirect");
+    return t("mode.quickToggleToRule").replace("{mode}", t(activeModeOption().fullKey));
+  };
 
   const renderNavButton = (item: NavDef) => {
     const isActive = () => activePage() === item.id;
@@ -194,7 +343,7 @@ export function VibrancySidebar() {
         <For each={PRIMARY_NAV}>{(item) => renderNavButton(item)}</For>
       </nav>
 
-      {/* Bottom Utility Zone: Privacy Mode + Settings + Live Telemetry Card */}
+      {/* Bottom Utility Zone: Routing Mode + Privacy Mode + Settings + Live Telemetry Card */}
       <div
         class={`px-2 pb-2.5 pt-2 space-y-2 ${
           collapsed() ? "flex flex-col items-center" : ""
@@ -204,6 +353,129 @@ export function VibrancySidebar() {
           class={`border-t pt-2 space-y-1 ${collapsed() ? "w-[42px] flex flex-col items-center" : "w-full"}`}
           style={{ "border-color": "var(--separator)" }}
         >
+          {/* Routing Mode Row: 1-click Rule <-> Direct toggle + right-aligned mode badge picker */}
+          <Show
+            when={!collapsed()}
+            fallback={
+              <button
+                ref={collapsedModeBtnRef}
+                type="button"
+                disabled={!canSwitchMode()}
+                aria-haspopup="menu"
+                aria-expanded={modeMenuOpen()}
+                aria-label={`${t("mode.label")}: ${t(activeModeOption().fullKey)}`}
+                title={
+                  latestTick().connected
+                    ? `${t("mode.label")}: ${t(activeModeOption().fullKey)} · ${t(
+                        activeModeOption().descKey
+                      )}`
+                    : t("mode.disconnectedHint")
+                }
+                onClick={() => toggleModeMenu("right")}
+                onContextMenu={(ev) => {
+                  ev.preventDefault();
+                  openModeMenuFromAnchor(collapsedModeBtnRef, "right");
+                }}
+                class="w-[42px] h-[36px] shrink-0 mx-auto flex items-center justify-center rounded-[10px] relative transition-colors cursor-pointer hover:bg-black/[0.045] dark:hover:bg-white/[0.06] disabled:opacity-45 disabled:cursor-not-allowed"
+                style={{
+                  background:
+                    routingMode() === "rule"
+                      ? "var(--mode-rule-soft)"
+                      : routingMode() === "global"
+                        ? "var(--mode-global-soft)"
+                        : modeMenuOpen()
+                          ? "var(--surface-nav-hover)"
+                          : "transparent",
+                  color:
+                    routingMode() === "rule"
+                      ? "var(--mode-rule)"
+                      : routingMode() === "global"
+                        ? "var(--mode-global)"
+                        : "var(--label-secondary)",
+                }}
+              >
+                <RoutingModeIcon mode={routingMode()} class="w-4 h-4 shrink-0" />
+                <Show when={routingMode() === "global"}>
+                  <span
+                    class="absolute top-1.5 right-1.5 w-1.5 h-1.5 rounded-full"
+                    style={{ background: "var(--mode-global)" }}
+                  />
+                </Show>
+              </button>
+            }
+          >
+            <div class="space-y-1">
+              <div
+                ref={expandedModeRowRef}
+                onContextMenu={(ev) => {
+                  ev.preventDefault();
+                  openModeMenuFromAnchor(expandedModeRowRef, "above");
+                }}
+                class={`w-full flex items-center justify-between rounded-lg transition-colors ${
+                  !latestTick().connected ? "opacity-45" : ""
+                } ${switchingRoutingMode() ? "opacity-75" : ""}`}
+                style={{
+                  background:
+                    routingMode() === "rule"
+                      ? "var(--mode-rule-soft)"
+                      : routingMode() === "global"
+                        ? "var(--mode-global-soft)"
+                        : modeMenuOpen()
+                          ? "var(--surface-nav-hover)"
+                          : "transparent",
+                  color:
+                    routingMode() === "rule"
+                      ? "var(--mode-rule)"
+                      : routingMode() === "global"
+                        ? "var(--mode-global)"
+                        : "var(--label-secondary)",
+                }}
+              >
+                <button
+                  type="button"
+                  disabled={!canSwitchMode()}
+                  title={quickToggleTooltip()}
+                  onClick={handleQuickToggleMode}
+                  class="flex-1 min-w-0 flex items-center gap-2 pl-2.5 pr-1 py-1.5 rounded-l-lg text-[12px] font-medium text-left transition-colors cursor-pointer hover:bg-black/[0.04] dark:hover:bg-white/[0.05] disabled:cursor-not-allowed"
+                >
+                  <RoutingModeIcon mode={routingMode()} class="w-4 h-4 shrink-0" />
+                  <span class="truncate">{t(activeModeOption().fullKey)}</span>
+                </button>
+
+                <button
+                  type="button"
+                  disabled={!canSwitchMode()}
+                  aria-haspopup="menu"
+                  aria-expanded={modeMenuOpen()}
+                  aria-label={t("mode.chooseTooltip")}
+                  title={latestTick().connected ? t("mode.chooseTooltip") : t("mode.disconnectedHint")}
+                  onClick={() => toggleModeMenu("above")}
+                  class="shrink-0 self-stretch flex items-center justify-center pl-2 pr-2.5 rounded-r-lg transition-colors cursor-pointer hover:bg-black/[0.05] dark:hover:bg-white/[0.07] disabled:cursor-not-allowed"
+                >
+                  <ChevronDownIcon
+                    class={`w-3 h-3 shrink-0 transition-transform duration-150 ${
+                      modeMenuOpen() ? "rotate-180 opacity-100" : "opacity-75"
+                    }`}
+                  />
+                </button>
+              </div>
+              <Show when={routingModeError()}>
+                {(err) => (
+                  <div
+                    class="px-2.5 py-1 rounded-md text-[10.5px] leading-tight truncate"
+                    title={privacyMode() ? t("privacy.error") : err()}
+                    style={{
+                      background: "var(--status-danger-soft)",
+                      color: "var(--status-danger)",
+                    }}
+                  >
+                    {privacyMode() ? t("privacy.error") : t("mode.switchFailed")}
+                  </div>
+                )}
+              </Show>
+            </div>
+          </Show>
+
           {/* Privacy Mode Toggle */}
           <button
             type="button"
@@ -354,6 +626,80 @@ export function VibrancySidebar() {
           </button>
         </Show>
       </div>
+
+      <Show when={modeMenuOpen()}>
+        <Portal>
+          <div
+            ref={modeMenuRef}
+            role="menu"
+            aria-label={t("mode.label")}
+            class="fixed z-50 p-1.5 rounded-xl border space-y-0.5 select-none"
+            style={{
+              left: `${modeMenuPos().left}px`,
+              bottom: `${modeMenuPos().bottom}px`,
+              width: `${modeMenuPos().width}px`,
+              background: "var(--surface-popover)",
+              "border-color": "var(--popover-border)",
+              "box-shadow": "var(--shadow-popover)",
+              "backdrop-filter": "blur(20px)",
+            }}
+          >
+            <div
+              class="px-2 py-1 text-[10.5px] font-medium"
+              style={{ color: "var(--label-tertiary)" }}
+            >
+              {t("mode.label")}
+            </div>
+            <For each={ROUTING_MODE_OPTIONS}>
+              {(opt) => {
+                const isActive = () => routingMode() === opt.id;
+                return (
+                  <button
+                    type="button"
+                    role="menuitemradio"
+                    aria-checked={isActive()}
+                    onClick={() => handleSelectMode(opt.id)}
+                    class="w-full px-2 py-1.5 rounded-lg flex items-start justify-between gap-2 text-left transition-colors hover:bg-black/[0.05] dark:hover:bg-white/[0.08] cursor-pointer"
+                    style={{
+                      background: isActive() ? opt.softBg : undefined,
+                    }}
+                  >
+                    <div class="flex items-start gap-2 min-w-0">
+                      <span
+                        class="mt-0.5 shrink-0"
+                        style={{ color: isActive() ? opt.accentColor : "var(--label-secondary)" }}
+                      >
+                        <RoutingModeIcon mode={opt.id} class="w-3.5 h-3.5" />
+                      </span>
+                      <div class="min-w-0">
+                        <div
+                          class="text-[12px] font-medium leading-snug"
+                          style={{
+                            color: isActive() ? opt.accentColor : "var(--label-primary)",
+                          }}
+                        >
+                          {t(opt.fullKey)}
+                        </div>
+                        <div
+                          class="text-[10.5px] leading-snug"
+                          style={{ color: "var(--label-tertiary)" }}
+                        >
+                          {t(opt.descKey)}
+                        </div>
+                      </div>
+                    </div>
+                    <Show when={isActive()}>
+                      <span class="mt-0.5 shrink-0" style={{ color: opt.accentColor }}>
+                        <CheckIcon class="w-3.5 h-3.5" />
+                      </span>
+                    </Show>
+                  </button>
+                );
+              }}
+            </For>
+          </div>
+        </Portal>
+      </Show>
     </aside>
   );
 }

@@ -7,8 +7,11 @@ import {
   closeCommandPalette,
   commandPaletteOpen,
   inspectInConnections,
+  latestTick,
+  routingMode,
   setActivePage,
   setExportPreviewOpen,
+  switchRoutingMode,
   toggleSidebar,
 } from "../../stores/appStore";
 import {
@@ -286,6 +289,43 @@ export function CommandPalette() {
           closeCommandPalette();
         },
       },
+      ...(latestTick().connected
+        ? ([
+            {
+              key: "act:mode-rule",
+              section: "action" as const,
+              title: t("cmd.action.modeRule"),
+              subtitle: t("mode.ruleDesc"),
+              badge: routingMode() === "rule" ? t("mode.currentBadge") : undefined,
+              run: () => {
+                void switchRoutingMode("rule");
+                closeCommandPalette();
+              },
+            },
+            {
+              key: "act:mode-direct",
+              section: "action" as const,
+              title: t("cmd.action.modeDirect"),
+              subtitle: t("mode.directDesc"),
+              badge: routingMode() === "direct" ? t("mode.currentBadge") : undefined,
+              run: () => {
+                void switchRoutingMode("direct");
+                closeCommandPalette();
+              },
+            },
+            {
+              key: "act:mode-global",
+              section: "action" as const,
+              title: t("cmd.action.modeGlobal"),
+              subtitle: t("mode.globalDesc"),
+              badge: routingMode() === "global" ? t("mode.currentBadge") : undefined,
+              run: () => {
+                void switchRoutingMode("global");
+                closeCommandPalette();
+              },
+            },
+          ] as PaletteEntry[])
+        : []),
       {
         key: "act:export-preview",
         section: "action",
