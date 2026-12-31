@@ -32,7 +32,7 @@
 
 ## What is Pico?
 
-Pico is a local-first desktop companion for **Mihomo / Clash** traffic analytics. It connects to your local External Controller, records traffic in the background, and shows which apps, domains, routing rules, and proxy nodes use your bandwidth.
+Pico is a local-first desktop companion for **Mihomo / Clash** traffic analytics. It can run the bundled Mihomo core or connect to an existing controller. A single collector records traffic in the background and shows which apps, domains, routing rules, and proxy nodes use your bandwidth.
 
 Use **Overview** (`⌘1`) for totals, traffic curves, and cross-dimensional drill-down; **Connections** (`⌘2`) for the live 60-second wave and active connections; **Routing Audit** (`⌘4`) for `MATCH` fallbacks, split routes, and unattributed traffic; and **Settings** (`⌘,`) for controller setup and local storage. **Proxies** (`⌘3`) switches nodes and tracks subscription quotas. **System Resources** (`⌘5`) shows local CPU, memory, and network readings even when Mihomo is offline. Press `⌘K` for the Command Palette, `⇧⌘P` for Privacy Mode, or `⌘W` to hide the window.
 
@@ -43,12 +43,22 @@ Use **Overview** (`⌘1`) for totals, traffic curves, and cross-dimensional dril
 - **Local-first, zero telemetry.** History stays on your machine in tiered SQLite storage. There is no account, and exports can redact names before sharing.
 - **Lightweight and ready to use.** Pico discovers local Clash / Mihomo controllers, stays resident with low idle overhead, and switches between English and Simplified Chinese.
 
+## Using the built-in core
+
+1. Open **Settings → Connection** and select a native Mihomo YAML file or import a URL. URL imports use a direct connection. Pico saves a private draft and shows the fields it manages.
+2. Review the draft and choose **Verify and activate**. Activation downloads any supported HTTP providers directly. Profiles that require TUN, additional listeners, scripts or local file dependencies need the external client.
+3. Point an application at the displayed loopback **Mixed** port using HTTP or SOCKS5, or on macOS optionally enable **System Proxy** from **Settings → Connection**, the sidebar, or the menu bar. System proxy takeover stays off by default, supports custom bypass rules and Proxy Guard, and restores the original OS proxy settings when turned off or when Pico quits. Only requests routed through this port appear in managed traffic totals.
+4. Use **Proxies** to change the mode or selection. Use **Settings → Connection** to stop the child or switch back to the saved external controller.
+
+Fresh installations wait for an explicit choice. Existing installations keep their external connection and history. Profile checks use local targets only. If the rules do not provide a safe local test route, the UI reports the limited verification scope. A running configuration is preserved when a replacement cannot be verified.
+
 ## Supported Clients
 
 | Category | Supported Clients / Requirements |
 |---|---|
-| **Auto-Discovery** | Clash Verge Rev, Clash Party, FlClash, Stash, Mihomo CLI, Clash CLI |
-| **Core Requirements** | HTTP `external-controller` enabled (`find-process-mode: always` recommended for complete app attribution) |
+| **Built-in** | Bundled Mihomo, private control socket or named pipe, loopback Mixed port |
+| **External discovery** | Clash Verge Rev, Clash Party, FlClash, Stash, Mihomo CLI, Clash CLI |
+| **External requirements** | HTTP `external-controller` enabled (`find-process-mode: always` recommended for complete app attribution) |
 
 See [docs/DATA_AND_COUNTING.md](docs/DATA_AND_COUNTING.md) for capture boundaries and counting semantics.
 
@@ -57,12 +67,15 @@ See [docs/DATA_AND_COUNTING.md](docs/DATA_AND_COUNTING.md) for capture boundarie
 ### Requirements
 
 - **Node.js 22+** and **pnpm**
-- **Rust stable** (with `rustfmt` and `clippy`)
+- **Rust stable** (with `rustfmt` and `clippy`) and **curl**
 - **Linux only**: `libwebkit2gtk-4.1-dev`, `libappindicator3-dev`, `librsvg2-dev`, `patchelf`
 
 ### Commands
 
+The first build, test or development run prepares the pinned [Mihomo and Geo assets](src-tauri/core-assets.json). Later runs verify the local cache. For a cross-build, pass the Rust target triple to `make fetch-core TARGET=...`. See [third-party notices](THIRD_PARTY_NOTICES.md) for sources and licenses.
+
 ```bash
+make fetch-core    # Preload and verify the target binary and offline Geo resources
 make dev-isolated  # Start dev mode with an isolated DB (safe while Pico.app is running)
 make check         # Run all gates: tsc, vite build, node tests, cargo fmt --check, cargo clippy, cargo test
 make test          # Run frontend Node and Rust unit tests
