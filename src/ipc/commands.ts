@@ -30,7 +30,18 @@ import type {
   SavedFilterChip,
   SavedViewDto,
   StorageStats,
-  SubscriptionInfoDto,
+  ProfileOptions, ProfileChange, ProfileDocument, ProfileEditSession, ProfileSummary,
+  ProfileList,
+  PreviewRuntime,
+  ActiveRuntimeYaml,
+  EditorDocKind,
+  EditorPayload,
+  EditorPreview,
+  EditorScope,
+  EditorWorkspace,
+  PicoRule,
+  ScriptTestResult,
+  GeoStatus,
   SwitchCheckReportDto,
   SwitchCheckSummaryDto,
   TrafficFilter,
@@ -502,6 +513,104 @@ export const importCoreProfile = (url?: string) =>
   invoke<CoreStatus>("import_core_profile", { url, generation });
 export const activateProfile = (draft: string, port?: number) =>
   invoke<CoreStatus>("activate_profile", { draft, generation, port: port ?? null });
+export const listProfiles = () => invoke<ProfileList>("list_profiles");
+export const importRemoteProfile = (url:string,options:ProfileOptions,copy=false) =>
+  invoke<string>("import_remote_profile",{url,options,copy,generation});
+export const importLocalProfileFile = () =>
+  invoke<ProfileList>("import_local_profile_file", { generation });
+export const updateProfile = (uid: string) =>
+  invoke<ProfileList>("update_profile", { uid, generation });
+export const updateProfileMeta = ({uid,version}:ProfileSummary, options:ProfileOptions) =>
+  invoke<ProfileList>("update_profile_meta", {uid,version,options});
+export const deleteProfile = ({uid,version}:ProfileSummary) => invoke<ProfileList>("delete_profile", {uid,version});
+export const previewRuntimeConfig = (uid: string, current = false) =>
+  invoke<PreviewRuntime>("preview_runtime_config", { uid, current });
+export const readActiveRuntimeYaml = () =>
+  invoke<ActiveRuntimeYaml>("read_active_runtime_yaml");
+export const authorizeProfileScript = (
+  target: { uid?: string | null; version: string },
+  scope: string,
+  digest: string,
+) =>
+  invoke<ProfileList>("authorize_profile_script", {
+    scope,
+    uid: target.uid ?? null,
+    version: target.version,
+    digest,
+  });
+export const revokeProfileScriptAuthorization = (
+  scope: EditorScope,
+  uid: string | null,
+  digest?: string | null,
+) =>
+  invoke<ProfileList>("revoke_profile_script_authorization", {
+    scope,
+    uid,
+    digest: digest ?? null,
+  });
+export const readProfileWorkspace = (scope: EditorScope, uid: string | null = null) =>
+  invoke<EditorWorkspace>("read_profile_workspace", { scope, uid });
+export const saveProfileWorkspaceDraft = (
+  scope: EditorScope,
+  uid: string | null,
+  version: string,
+  docKind: EditorDocKind,
+  body: string | null = null,
+  picoRules: PicoRule[] | null = null,
+) =>
+  invoke<EditorWorkspace>("save_profile_workspace_draft", {
+    request: {
+      scope,
+      uid,
+      version,
+      docKind,
+      body,
+      picoRules,
+    },
+  });
+export const previewProfileWorkspace = (
+  scope: EditorScope,
+  uid: string | null,
+  version: string,
+  payload: EditorPayload,
+) =>
+  invoke<EditorPreview>("preview_profile_workspace", {
+    scope,
+    uid,
+    version,
+    payload,
+    generation,
+  });
+export const applyProfileWorkspace = (previewToken: string) =>
+  invoke<CoreStatus>("apply_profile_workspace", { previewToken, generation });
+export const testProfileWorkspaceScript = (
+  scope: EditorScope,
+  uid: string | null,
+  sampleUid: string,
+  body: string,
+) =>
+  invoke<ScriptTestResult>("test_profile_workspace_script", {
+    scope,
+    uid,
+    sampleUid,
+    body,
+    generation,
+  });
+export const testProfileScript = (uid: string) =>
+  invoke<PreviewRuntime>("test_profile_script", { uid });
+export const activateSavedProfile = ({uid,previewToken,revision}:PreviewRuntime) =>
+  invoke<CoreStatus>("activate_saved_profile", {uid,generation,previewToken,revision});
+export const setProfileEditing = (session: ProfileEditSession, editing: boolean) =>
+  invoke<void>("set_profile_editing", { ...session, editing });
+export const readProfileDocument = (uid:string) => invoke<ProfileDocument>("read_profile_document",{uid});
+export const saveProfileDraft = (uid:string,version:string,body:string|null) =>
+  invoke<ProfileDocument>("save_profile_draft",{uid,version,body});
+export const copyProfileLocal = (uid:string,version:string,body:string) =>
+  invoke<string>("copy_profile_local",{uid,version,body});
+export const previewProfileChange = (uid:string,version:string,change:ProfileChange) =>
+  invoke<PreviewRuntime>("preview_profile_change",{uid,version,change,generation});
+export const getGeoStatus = () => invoke<GeoStatus>("get_geo_status");
+export const updateGeo = () => invoke<GeoStatus>("update_geo", { generation });
 export const restartCore = (port?: number) =>
   invoke<CoreStatus>("restart_core", { generation, port: port ?? null });
 export const clearCoreOwnerConflict = () =>
@@ -579,6 +688,7 @@ export async function saveSettings(settings: AppSettings, patch: Partial<AppSett
   return invoke<AppSettings>("save_settings", { patch, revision: settings.revision, discovered });
 }
 
+/** Preserve zero-valued probes for the timeout filter. */
 export async function getProxiesSnapshot(): Promise<ProxiesSnapshotDto> {
   if (!isTauri()) {
     return {
@@ -697,18 +807,6 @@ export async function testGroupDelay(group: string): Promise<Record<string, numb
 export async function updateProxyProvider(name: string): Promise<ProxiesSnapshotDto> {
   if (!isTauri()) return getProxiesSnapshot();
   return invoke<ProxiesSnapshotDto>("update_proxy_provider", { generation, name });
-}
-
-export async function refreshProfileUserinfo(
-  profileId: string
-): Promise<SubscriptionInfoDto | null> {
-  if (!isTauri()) return null;
-  return invoke<SubscriptionInfoDto | null>("refresh_profile_userinfo", { profileId });
-}
-
-export async function openClashClient(clientName: string): Promise<void> {
-  if (!isTauri()) return;
-  return invoke<void>("open_clash_client", { clientName });
 }
 
 export function setProcessMonitor(subId: number, control: ProcessControl): Promise<void> {

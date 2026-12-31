@@ -94,10 +94,6 @@ export function SysProxySettings() {
     setIntervalInput(String(cur.guardIntervalSec));
   });
 
-  const button =
-    "shrink-0 inline-flex items-center gap-1.5 cursor-pointer rounded-lg px-3 py-1.5 font-medium disabled:opacity-45 disabled:cursor-default";
-  const secondary = { background: "var(--surface-control)", color: "var(--label-primary)" };
-  const primary = { background: "var(--accent-soft)", color: "var(--accent)" };
   const muted = { color: "var(--label-secondary)" };
 
   async function runAction(task: () => Promise<SysProxyStatus>): Promise<boolean> {
@@ -215,23 +211,20 @@ export function SysProxySettings() {
 
   return (
     <section class="space-y-2 text-xs">
-      <div
-        class="px-1 flex items-center justify-between text-[11px] font-semibold tracking-wider"
-        style={{ color: "var(--label-tertiary)" }}
-      >
-        <span class="inline-flex items-center gap-2">
+      <div class="px-1 flex items-center justify-between">
+        <h2 class="text-[13px] font-semibold inline-flex items-center gap-2">
           <span>{t("sysproxy.title")}</span>
           <Show when={sp()?.simulated}>
             <span
-              class="px-1.5 py-0.5 rounded text-[10px] font-medium normal-case tracking-normal"
+              class="px-1.5 py-0.5 rounded text-[10px] font-medium"
               style={{ background: "var(--accent-soft)", color: "var(--accent)" }}
             >
               {t("sysproxy.simulated")}
             </span>
           </Show>
-        </span>
+        </h2>
         <Show when={pending()}>
-          <span class="inline-flex items-center gap-1">
+          <span class="inline-flex items-center gap-1 text-[11px]" style={muted}>
             <RefreshIcon class="w-3 h-3 animate-spin" />
             {t("core.working")}
           </span>
@@ -241,7 +234,7 @@ export function SysProxySettings() {
       <div class="macos-settings-group">
         {/* Main Takeover Row */}
         <div class="macos-settings-row">
-          <div class="min-w-0 space-y-1">
+          <div class="min-w-0 space-y-0.5">
             <div class="text-[13px] font-medium flex items-center gap-2 flex-wrap tabular-nums">
               <span
                 class="w-2 h-2 rounded-full shrink-0"
@@ -258,45 +251,19 @@ export function SysProxySettings() {
               />
               <span>{stateTitle()}</span>
               <Show when={sp()?.state === "active" && sp()?.activePort && !privacyMode()}>
-                <code class="text-xs select-text" style={{ color: "var(--accent)" }}>
+                <code class="text-xs select-text font-mono" style={{ color: "var(--accent)" }}>
                   127.0.0.1:{sp()?.activePort}
                 </code>
               </Show>
               <Show when={sp()?.serviceName && !privacyMode()}>
-                <span class="text-[11px] font-normal" style={muted}>
+                <span class="text-[11.5px] font-normal" style={muted}>
                   · {sp()?.serviceName}
                 </span>
               </Show>
             </div>
-            <div class="leading-4" style={muted}>
-              {sp()?.supported ? t("sysproxy.desc") : t("sysproxy.unsupportedDesc")}
-            </div>
-            <Show when={sp()?.supported}>
-              <div class="flex items-center gap-1.5 flex-wrap pt-0.5 text-[10.5px]">
-                <span style={muted}>{t("sysproxy.osReadback")}:</span>
-                <For
-                  each={[
-                    { label: "HTTP", on: !!sp()?.osHttpEnabled },
-                    { label: "HTTPS", on: !!sp()?.osHttpsEnabled },
-                    { label: "SOCKS", on: !!sp()?.osSocksEnabled },
-                    { label: "PAC", on: !!sp()?.osPacEnabled },
-                    { label: "Auto", on: !!sp()?.osAutoDiscovery },
-                  ]}
-                >
-                  {(item) => (
-                    <span
-                      class="px-1.5 py-0.2 rounded font-medium"
-                      style={{
-                        background: item.on
-                          ? "var(--status-ok-soft)"
-                          : "var(--surface-control)",
-                        color: item.on ? "var(--status-ok)" : "var(--label-tertiary)",
-                      }}
-                    >
-                      {item.label}
-                    </span>
-                  )}
-                </For>
+            <Show when={!sp()?.supported}>
+              <div class="text-[11.5px]" style={muted}>
+                {t("sysproxy.unsupportedDesc")}
               </div>
             </Show>
           </div>
@@ -351,8 +318,8 @@ export function SysProxySettings() {
                 <div class="flex items-center gap-2 pt-0.5 flex-wrap">
                   <button
                     type="button"
-                    class={button}
-                    style={primary}
+                    class="pico-btn"
+                    data-primary="true"
                     disabled={pending()}
                     onClick={() => void runAction(() => setSystemProxy(true, c().confirmToken ?? null))}
                   >
@@ -360,8 +327,7 @@ export function SysProxySettings() {
                   </button>
                   <button
                     type="button"
-                    class={button}
-                    style={secondary}
+                    class="pico-btn"
                     disabled={pending()}
                     onClick={() => void runAction(() => cancelSystemProxyPacConfirmation())}
                   >
@@ -400,8 +366,7 @@ export function SysProxySettings() {
                 <div class="flex items-center gap-2 pt-0.5 flex-wrap">
                   <button
                     type="button"
-                    class={button}
-                    style={secondary}
+                    class="pico-btn"
                     disabled={pending()}
                     onClick={() => void runAction(() => setSystemProxy(false, null))}
                   >
@@ -409,8 +374,8 @@ export function SysProxySettings() {
                   </button>
                   <button
                     type="button"
-                    class={button}
-                    style={primary}
+                    class="pico-btn"
+                    data-primary="true"
                     disabled={pending() || !sp()?.canEnable}
                     onClick={() => void runAction(() => setSystemProxy(true, null))}
                   >
@@ -434,8 +399,7 @@ export function SysProxySettings() {
                 <div class="flex items-center gap-2 pt-0.5 flex-wrap">
                   <button
                     type="button"
-                    class={button}
-                    style={secondary}
+                    class="pico-btn"
                     disabled={pending()}
                     onClick={() => void runAction(() => setSystemProxy(false, null))}
                   >
@@ -443,8 +407,8 @@ export function SysProxySettings() {
                   </button>
                   <button
                     type="button"
-                    class={button}
-                    style={primary}
+                    class="pico-btn"
+                    data-primary="true"
                     disabled={pending() || !sp()?.canEnable}
                     onClick={() => void runAction(() => setSystemProxy(true, null))}
                   >
@@ -466,8 +430,8 @@ export function SysProxySettings() {
                 <div class="flex items-center gap-2 pt-0.5">
                   <button
                     type="button"
-                    class={button}
-                    style={primary}
+                    class="pico-btn"
+                    data-primary="true"
                     disabled={pending()}
                     onClick={() => void runAction(() => restoreSystemProxy())}
                   >
@@ -489,8 +453,7 @@ export function SysProxySettings() {
                 <div class="flex items-center gap-2 pt-0.5 flex-wrap">
                   <button
                     type="button"
-                    class={button}
-                    style={secondary}
+                    class="pico-btn"
                     disabled={pending()}
                     onClick={() => void runAction(() => restoreSystemProxy(false))}
                   >
@@ -498,8 +461,8 @@ export function SysProxySettings() {
                   </button>
                   <button
                     type="button"
-                    class={button}
-                    style={primary}
+                    class="pico-btn"
+                    data-primary="true"
                     disabled={pending()}
                     onClick={() => void runAction(() => restoreSystemProxy(true))}
                   >
@@ -535,6 +498,7 @@ export function SysProxySettings() {
               class="px-4 py-2 border-t leading-4"
               style={{
                 "border-color": "var(--separator)",
+                background: "var(--status-danger-soft)",
                 color: "var(--status-danger)",
               }}
             >
@@ -546,24 +510,19 @@ export function SysProxySettings() {
         <Show when={sp()?.supported}>
           {/* Proxy Guard Row */}
           <div class="macos-settings-row flex-wrap gap-3">
-            <div class="min-w-0 flex-1 space-y-0.5">
-              <div class="font-medium flex items-center gap-2">
-                <span>{t("sysproxy.guard")}</span>
-                <Show when={sp()?.guardPaused}>
-                  <span
-                    class="px-1.5 py-0.2 rounded text-[10px] font-medium"
-                    style={{
-                      background: "var(--status-warn-soft)",
-                      color: "var(--status-warn)",
-                    }}
-                  >
-                    {t("sysproxy.guardPaused")}
-                  </span>
-                </Show>
-              </div>
-              <div class="leading-4" style={muted}>
-                {t("sysproxy.guardDesc")}
-              </div>
+            <div class="min-w-0 flex-1 flex items-center gap-2">
+              <span class="text-[13px] font-medium">{t("sysproxy.guard")}</span>
+              <Show when={sp()?.guardPaused}>
+                <span
+                  class="px-1.5 py-0.5 rounded text-[10px] font-medium"
+                  style={{
+                    background: "var(--status-warn-soft)",
+                    color: "var(--status-warn)",
+                  }}
+                >
+                  {t("sysproxy.guardPaused")}
+                </span>
+              </Show>
             </div>
             <button
               type="button"
@@ -581,9 +540,7 @@ export function SysProxySettings() {
           {/* Guard Interval Row (shown when Guard is enabled) */}
           <Show when={sp()?.guardEnabled}>
             <div class="macos-settings-row flex-wrap gap-3">
-              <div class="min-w-0">
-                <div class="font-medium">{t("sysproxy.guardInterval")}</div>
-              </div>
+              <div class="text-[13px] font-medium">{t("sysproxy.guardInterval")}</div>
               <div class="flex items-center gap-2 flex-wrap tabular-nums">
                 <div class="macos-segmented">
                   <For each={GUARD_INTERVAL_PRESETS}>
@@ -616,12 +573,11 @@ export function SysProxySettings() {
                     aria-label={t("sysproxy.guardInterval")}
                     value={intervalInput()}
                     onInput={(e) => setIntervalInput(e.currentTarget.value)}
-                    class="macos-input w-16 px-2 py-1 font-mono text-center tabular-nums"
+                    class="macos-input w-14 h-7 px-2 font-mono text-center tabular-nums"
                   />
                   <button
                     type="submit"
-                    class={button}
-                    style={secondary}
+                    class="pico-btn"
                     disabled={
                       pending() ||
                       parsedInterval() === null ||
@@ -637,12 +593,7 @@ export function SysProxySettings() {
 
           {/* Auto-Enable on Launch Row */}
           <div class="macos-settings-row">
-            <div class="min-w-0 space-y-0.5">
-              <div class="font-medium">{t("sysproxy.autoEnable")}</div>
-              <div class="leading-4" style={muted}>
-                {t("sysproxy.autoEnableDesc")}
-              </div>
-            </div>
+            <div class="text-[13px] font-medium">{t("sysproxy.autoEnable")}</div>
             <button
               type="button"
               role="switch"
@@ -657,14 +608,9 @@ export function SysProxySettings() {
           </div>
 
           {/* Bypass Domains Row */}
-          <div class="macos-settings-row !items-start flex-col gap-2">
+          <div class="macos-settings-row !items-start flex-col gap-2.5">
             <div class="w-full flex items-center justify-between gap-2 flex-wrap">
-              <div class="min-w-0 space-y-0.5">
-                <div class="font-medium">{t("sysproxy.bypass")}</div>
-                <div class="leading-4" style={muted}>
-                  {t("sysproxy.bypassDesc")}
-                </div>
-              </div>
+              <div class="text-[13px] font-medium">{t("sysproxy.bypass")}</div>
               <div class="flex items-center gap-2">
                 <Show when={bypassToast()}>
                   <span class="text-[11px] font-medium" style={{ color: "var(--status-ok)" }}>
@@ -673,8 +619,7 @@ export function SysProxySettings() {
                 </Show>
                 <button
                   type="button"
-                  class={button}
-                  style={secondary}
+                  class="pico-btn"
                   disabled={pending()}
                   onClick={() => void handleResetBypass()}
                 >
@@ -682,8 +627,8 @@ export function SysProxySettings() {
                 </button>
                 <button
                   type="button"
-                  class={button}
-                  style={primary}
+                  class="pico-btn"
+                  data-primary="true"
                   disabled={pending() || !bypassDirty()}
                   onClick={() => void handleSaveBypass()}
                 >
@@ -700,7 +645,7 @@ export function SysProxySettings() {
                 setBypassText(e.currentTarget.value);
                 setBypassDirty(true);
               }}
-              class="macos-input w-full px-2.5 py-1.5 font-mono text-[11px] leading-4 resize-y"
+              class="macos-input no-scrollbar w-full px-2.5 py-2 font-mono text-[11.5px] leading-4 resize-y"
             />
           </div>
         </Show>

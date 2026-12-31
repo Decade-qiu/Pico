@@ -163,7 +163,11 @@ pub fn geo(home: &Path, bundle: &Path, v: &Version, yaml: &[u8]) -> Result<()> {
             return Err("geo".into());
         }
         if dst.exists() {
+            if crate::core_manager::geo::keep_updated(home, file, &dst)? {
+                continue;
+            }
             if checked_bytes(&dst, hash).is_ok() {
+                let _ = crate::core_manager::geo::record_file(home, file, "bundle");
                 continue;
             }
             // Existing Geo file does not match the current pinned digest (e.g. after a Pico
@@ -180,6 +184,7 @@ pub fn geo(home: &Path, bundle: &Path, v: &Version, yaml: &[u8]) -> Result<()> {
             return Err("geo".into());
         }
         atomic(&dst, &bytes)?;
+        crate::core_manager::geo::record_file(home, file, "bundle")?;
     }
     Ok(())
 }

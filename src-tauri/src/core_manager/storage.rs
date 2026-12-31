@@ -337,13 +337,27 @@ impl Index {
         let versions = [self.active.as_ref(), self.previous.as_ref()];
         let mut keep = std::collections::HashSet::new();
         if let Some(d) = &self.draft {
-            keep.insert(&d.id);
+            keep.insert(d.id.clone());
         }
         for v in versions.into_iter().flatten() {
-            keep.insert(&v.draft.id);
-            keep.insert(&v.id);
+            keep.insert(v.draft.id.clone());
+            keep.insert(v.id.clone());
         }
+        let catalog_ok = match crate::profiles::Catalog::load(root) {
+            Ok(catalog) => {
+                for item in &catalog.items {
+                    keep.insert(item.uid.clone());
+                }
+                true
+            }
+            // A missing catalog already loads as empty. For every other read
+            // failure, keep profile data until we can verify its ownership.
+            Err(_) => false,
+        };
         for name in ["profiles", "mihomo/revisions", "mihomo/providers"] {
+            if name == "profiles" && !catalog_ok {
+                continue;
+            }
             let dir = root.join(name);
             if check(&dir, true).is_err() {
                 continue;
@@ -351,6 +365,9 @@ impl Index {
             if let Ok(entries) = fs::read_dir(dir) {
                 for item in entries.flatten() {
                     let id = item.file_name().to_string_lossy().into_owned();
+                    if id == "global" {
+                        continue;
+                    }
                     if valid_id(&id) && !keep.contains(&id) && check(&item.path(), true).is_ok() {
                         let _ = fs::remove_dir_all(item.path());
                     }
@@ -416,6 +433,7 @@ impl Index {
 pub fn init_dirs(root: &Path) -> Result<()> {
     for name in [
         "profiles",
+        "profiles/global",
         "staging",
         "recovery",
         "mihomo",

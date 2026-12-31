@@ -4,9 +4,11 @@ mod config;
 mod core_manager;
 mod db;
 mod discovery;
+mod enhance;
 mod ipc;
 mod macos;
 mod mihomo;
+mod profiles;
 mod state;
 mod sysproxy_mgr;
 mod system_monitor;
@@ -22,6 +24,15 @@ use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use tauri::{Emitter, Manager, RunEvent};
 use tauri_plugin_autostart::MacosLauncher;
+
+pub fn maybe_run_script_worker() -> bool {
+    if std::env::args().any(|arg| arg == "--pico-script-worker") {
+        crate::enhance::run_worker_stdio();
+        true
+    } else {
+        false
+    }
+}
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -57,6 +68,17 @@ pub fn run() {
                     let _ = events.emit_to("main", "pico://core-state", notify.core.status());
                 }
             });
+            let mut profiles_changed = profiles::CHANGES.subscribe();
+            let profile_events = app.handle().clone();
+            tauri::async_runtime::spawn(async move {
+                while profiles_changed.changed().await.is_ok() {
+                    let _ = profile_events.emit_to(
+                        "main",
+                        "pico://profiles-updated",
+                        profiles_changed.borrow_and_update().clone(),
+                    );
+                }
+            });
             let mut sp_changed = state.sysproxy.changed.subscribe();
             let sp_events = app.handle().clone();
             let sp_notify = state.clone();
@@ -72,6 +94,7 @@ pub fn run() {
             });
             tauri::async_runtime::spawn(state.sysproxy.clone().run_guard_loop(state.clone()));
             tauri::async_runtime::spawn(state.clone().supervise());
+            tauri::async_runtime::spawn(crate::profiles::run_update_loop(state.clone()));
             #[cfg(unix)]
             {
                 let signals = app.handle().clone();
@@ -133,6 +156,31 @@ pub fn run() {
             ipc::commands::get_core_status,
             ipc::commands::import_core_profile,
             ipc::commands::activate_profile,
+            ipc::commands::list_profiles,
+            // Editor sessions hold remote revisions until the matching close.
+            ipc::commands::set_profile_editing,
+            ipc::commands::read_profile_document,
+            ipc::commands::save_profile_draft,
+            ipc::commands::copy_profile_local,
+            ipc::commands::preview_profile_change,
+            ipc::commands::import_remote_profile,
+            ipc::commands::import_local_profile_file,
+            ipc::commands::update_profile,
+            ipc::commands::update_profile_meta,
+            ipc::commands::delete_profile,
+            ipc::commands::preview_runtime_config,
+            ipc::commands::read_active_runtime_yaml,
+            ipc::commands::authorize_profile_script,
+            ipc::commands::revoke_profile_script_authorization,
+            ipc::commands::read_profile_workspace,
+            ipc::commands::save_profile_workspace_draft,
+            ipc::commands::preview_profile_workspace,
+            ipc::commands::apply_profile_workspace,
+            ipc::commands::test_profile_workspace_script,
+            ipc::commands::test_profile_script,
+            ipc::commands::activate_saved_profile,
+            ipc::commands::get_geo_status,
+            ipc::commands::update_geo,
             ipc::commands::restart_core,
             ipc::commands::clear_core_owner_conflict,
             ipc::commands::reclaim_core_owner_conflict,
@@ -145,6 +193,7 @@ pub fn run() {
             ipc::commands::get_settings,
             ipc::commands::save_settings,
             ipc::commands::apply_window_appearance,
+            // Controller groups, probe history and provider metadata only.
             ipc::commands::get_proxies_snapshot,
             ipc::commands::set_proxy_mode,
             ipc::commands::select_proxy_node,
@@ -159,8 +208,6 @@ pub fn run() {
             ipc::commands::test_proxy_delay,
             ipc::commands::test_group_delay,
             ipc::commands::update_proxy_provider,
-            ipc::commands::refresh_profile_userinfo,
-            ipc::commands::open_clash_client,
             ipc::channels::subscribe_realtime_wave,
             ipc::channels::subscribe_connections_view,
             ipc::channels::unsubscribe_stream,

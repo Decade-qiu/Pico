@@ -4,9 +4,9 @@ export type RoutingMode = "rule" | "direct" | "global";
 export type DimensionKind = "app" | "domain" | "proxy" | "rule";
 export type TrafficScope = "all" | "proxy" | "direct" | "proxy_and_direct";
 export type ProtocolFilter = "all" | "tcp" | "udp";
-export const navPages = ["overview", "audit", "connections", "proxies", "system", "settings"] as const;
+export const navPages = ["overview", "audit", "connections", "proxies", "profiles", "system", "settings"] as const;
 export type NavPage = typeof navPages[number];
-export type SettingsTab = "connection" | "general" | "appearance" | "storage";
+export type SettingsTab = "general" | "connection" | "menubar" | "appearance" | "storage";
 export type AppearanceMode = "system" | "light" | "dark";
 export type ThemeId = "native" | "oled" | "graphite" | "paper";
 export type AccentId =
@@ -504,6 +504,269 @@ export interface CoreProfile {
   issue: string | null;
 }
 
+export type ProfileDownloadPolicy = "direct" | "system" | "pico";
+export type ProfileKind = "remote" | "local";
+export interface ProfileQuota {
+  upload: number;
+  download: number;
+  total: number;
+  expire: number | null;
+}
+export interface ProfileEditSession {
+  uid: string;
+  session: string;
+}
+export interface ProfileSummary {
+  uid: string;
+  kind: ProfileKind;
+  name: string;
+  urlHost: string | null;
+  revision: string;
+  updatedAt: number;
+  quota: ProfileQuota | null;
+  download: ProfileDownloadPolicy;
+  userIntervalMin: number | null;
+  serverIntervalMin: number | null;
+  autoUpdate: boolean;
+  nextAttemptAt: number | null;
+  version: string;
+  hasDraft: boolean;
+  edited: boolean;
+  conflict: boolean;
+  updating: boolean;
+  lastError: string | null;
+  active: boolean;
+  /** Most recent confirmed application of this profile, when known. */
+  appliedAt: number | null;
+  runtimeOutdated: boolean;
+  /** Download is waiting for the editor to close. No local file conflict. */
+  deferred: boolean;
+  nodes: number;
+  rules: number;
+  needsAuth: boolean;
+}
+export type RulePosition = "top" | "beforeMatch";
+
+export interface PicoRule {
+  id: string;
+  position: RulePosition;
+  ruleType: string;
+  value: string;
+  target: string;
+  noResolve: boolean;
+  enabled: boolean;
+}
+
+export type RuleDiagnosticKind =
+  | "invalidRule"
+  | "missingTarget"
+  | "duplicate"
+  | "shadowed"
+  | "shadowedByMatch";
+
+export interface RuleDiagnostic {
+  kind: RuleDiagnosticKind;
+  severity: "error" | "warning" | string;
+  scope: string | null;
+  ruleId: string | null;
+  lineNumber: number;
+  rule: string;
+  target: string | null;
+  shadowedByLine: number | null;
+  shadowedByRule: string | null;
+}
+
+export interface RulePlacement {
+  id: string;
+  scope: string;
+  lineNumber: number;
+  rule: string;
+}
+
+export interface GlobalSummary {
+  version: string;
+  picoRulesCount: number;
+  hasMerge: boolean;
+  hasScript: boolean;
+  scriptNeedsAuth: boolean;
+  hasRulesDraft: boolean;
+  hasMergeDraft: boolean;
+  hasScriptDraft: boolean;
+}
+
+export interface ProfileList {
+  serial: number;
+  current: string | null;
+  items: ProfileSummary[];
+  globalSummary: GlobalSummary;
+}
+export interface PreviewRuntime {
+  uid: string;
+  revision: string;
+  rules: string[];
+  proxies: string[];
+  groups: { name: string; kind: string; members: string[] }[];
+  mode: string;
+  dns: unknown;
+  hosts: unknown;
+  draft: CoreProfile;
+  scripts: {
+    scope: string;
+    digest: string;
+    body: string;
+    identity: boolean;
+    authorized: boolean;
+  }[];
+  canActivate: boolean;
+  saveOnly: boolean;
+  diff: {
+    nodesAdded: string[];
+    nodesRemoved: string[];
+    rulesAdded: string[];
+    rulesRemoved: string[];
+    reordered: boolean;
+  } | null;
+  previewToken: string;
+  overrides: string[];
+  ruleDiagnostics: RuleDiagnostic[];
+  rulePlacements: RulePlacement[];
+  mergeArrayReplacements: string[];
+  affectedGroups: string[];
+  validTargets: string[];
+}
+export interface ProfileOptions {
+  name?: string;
+  download: ProfileDownloadPolicy;
+  autoUpdate: boolean;
+  userIntervalMin: number;
+}
+export interface ProfileDocument {
+  version: string;
+  saved: string;
+  baseline: string | null;
+  incoming: string | null;
+  draft: string | null;
+}
+export type ProfileChange =
+  | { kind: "file"; body: string }
+  | { kind: "replace"; url: string; options: ProfileOptions };
+
+export type EditorScope = "profile" | "global";
+export type EditorTab = "file" | "rules" | "merge" | "script";
+export type EditorDocKind =
+  | "file"
+  | "picoRules"
+  | "legacyRules"
+  | "merge"
+  | "proxiesSeq"
+  | "groupsSeq"
+  | "script";
+
+export interface DraftText {
+  saved: string;
+  draft: string | null;
+}
+
+export interface DraftPicoRules {
+  saved: PicoRule[];
+  draft: PicoRule[] | null;
+}
+
+export interface ScriptWorkspaceDoc {
+  saved: string;
+  draft: string | null;
+  savedDigest: string | null;
+  activeDigest: string | null;
+  savedAuthorized: boolean;
+  activeAuthorized: boolean;
+  identity: boolean;
+  hasAnyGrant: boolean;
+}
+
+export interface ProfileTargetSummary {
+  uid: string;
+  name: string;
+  active: boolean;
+  validTargets: string[];
+}
+
+export interface EditorWorkspace {
+  scope: EditorScope;
+  uid: string | null;
+  version: string;
+  affectedCount: number;
+  commonTargets: string[];
+  profileTargets: ProfileTargetSummary[];
+  file: ProfileDocument | null;
+  picoRules: DraftPicoRules;
+  legacyRules: DraftText | null;
+  merge: DraftText;
+  proxiesSeq: DraftText | null;
+  groupsSeq: DraftText | null;
+  script: ScriptWorkspaceDoc;
+}
+
+export interface EditorPayload {
+  file?: string;
+  picoRules?: PicoRule[];
+  legacyRules?: string;
+  merge?: string;
+  proxiesSeq?: string;
+  groupsSeq?: string;
+  script?: string;
+}
+
+export interface EditorTargetPreview {
+  uid: string;
+  name: string;
+  active: boolean;
+  ok: boolean;
+  error: string | null;
+  preview: PreviewRuntime | null;
+}
+
+export interface EditorPreview {
+  scope: EditorScope;
+  uid: string | null;
+  previewToken: string;
+  canApply: boolean;
+  scriptsSkipped: boolean;
+  applyLive: boolean;
+  targets: EditorTargetPreview[];
+}
+
+export interface ScriptTestResult {
+  sampleUid: string;
+  sampleName: string;
+  elapsedMs: number;
+  preview: PreviewRuntime;
+}
+
+export interface GeoFileStatus {
+  name: string;
+  present: boolean;
+  bytes: number;
+  sha256: string | null;
+  source: string | null;
+  updatedAt: number | null;
+}
+
+export interface GeoStatus {
+  files: GeoFileStatus[];
+  updatedAt: number | null;
+  source: "bundle" | "update" | "mixed" | string;
+  lastError: string | null;
+  canUpdate: boolean;
+  changed: string[];
+}
+
+export interface ActiveRuntimeYaml {
+  yaml: string;
+  mode: string;
+  port: number;
+  revision: string;
+}
+
 export interface CoreStatus {
   seq: number;
   generation: number;
@@ -701,7 +964,8 @@ export interface ProxyNodeDto {
   now?: string;
   all: string[];
   udp: boolean;
-  delay?: number;
+  /** Milliseconds, 0 on a failed probe, null without history. */
+  delay?: number | null;
 }
 
 export interface SubscriptionInfoDto {
@@ -714,9 +978,6 @@ export interface SubscriptionInfoDto {
 export interface SubscriptionCardDto {
   id: string;
   name: string;
-  source: "mihomo_provider" | "clash_verge_profile" | string;
-  isActive: boolean;
-  canNativeUpdate: boolean;
   updatedAt?: number;
   nodeCount?: number;
   subscriptionInfo?: SubscriptionInfoDto;
@@ -727,7 +988,6 @@ export interface ProxiesSnapshotDto {
   groups: ProxyNodeDto[];
   nodes: Record<string, ProxyNodeDto>;
   subscriptions: SubscriptionCardDto[];
-  clientAppDetected?: string;
 }
 
 // Phase 2C: Entity Profile & Routing Audit

@@ -179,12 +179,76 @@ fn dst_port_matches(spec: &str, port: u16) -> Option<bool> {
     Some(matched)
 }
 
+fn policy_resolves_to_direct(
+    doc: &serde_yaml::Value,
+    policy: &str,
+    selected: Option<&std::collections::BTreeMap<String, String>>,
+) -> bool {
+    let mut current = policy.trim();
+    let mut visited = std::collections::HashSet::new();
+    for _ in 0..8 {
+        if current.eq_ignore_ascii_case("DIRECT") {
+            return true;
+        }
+        if !visited.insert(current) {
+            return false;
+        }
+        let Some(groups) = doc["proxy-groups"].as_sequence() else {
+            return false;
+        };
+        let Some(group) = groups
+            .iter()
+            .find(|g| g["name"].as_str().is_some_and(|n| n == current))
+        else {
+            return false;
+        };
+        let Some(kind) = group["type"].as_str() else {
+            return false;
+        };
+        if !kind.eq_ignore_ascii_case("select") {
+            return false;
+        }
+        if !group["use"].is_null()
+            || group["include-all"].as_bool().unwrap_or(false)
+            || group["include-all-proxies"].as_bool().unwrap_or(false)
+            || group["include-all-providers"].as_bool().unwrap_or(false)
+        {
+            return false;
+        }
+        let next = selected
+            .and_then(|map| map.get(current).map(String::as_str))
+            .or_else(|| group["default-selected"].as_str())
+            .or_else(|| {
+                group["proxies"]
+                    .as_sequence()
+                    .and_then(|list| list.first())
+                    .and_then(serde_yaml::Value::as_str)
+            })
+            .map(str::trim);
+        match next {
+            Some(target) => current = target,
+            None => return false,
+        }
+    }
+    false
+}
+
 // Only send a nonce to our own TCP IPv4 loopback listener when the effective
 // rule is provably DIRECT. The probe uses SOCKS5 ATYP=IPv4 (empty Host) with a
 // random hex payload, so domain-only, IPv6-only, and UDP-only rules cannot
 // match it. Any ambiguous rule (e.g. classical/ipcidr RULE-SET, PROCESS-NAME,
 // or unknown GEOIP) conservatively returns false.
+#[cfg_attr(not(test), allow(dead_code))]
 pub(super) fn allows_loopback(doc: &serde_yaml::Value, mode: &str, port: u16) -> bool {
+    allows_loopback_with_selected(doc, mode, port, None)
+}
+
+pub(super) fn allows_loopback_with_selected(
+    doc: &serde_yaml::Value,
+    mode: &str,
+    port: u16,
+    selected: Option<&std::collections::BTreeMap<String, String>>,
+) -> bool {
     if !mode.eq_ignore_ascii_case("rule") {
         return mode.eq_ignore_ascii_case("direct");
     }
@@ -212,37 +276,45 @@ pub(super) fn allows_loopback(doc: &serde_yaml::Value, mode: &str, port: u16) ->
             "NETWORK" => match (fields.next(), fields.next()) {
                 (Some(net), _) if net.eq_ignore_ascii_case("udp") => continue,
                 (Some(net), Some(policy)) if net.eq_ignore_ascii_case("tcp") => {
-                    return policy.eq_ignore_ascii_case("DIRECT")
+                    return policy_resolves_to_direct(doc, policy, selected)
                 }
                 _ => return false,
             },
             "DST-PORT" => match (fields.next(), fields.next()) {
                 (Some(dst), Some(policy)) => match dst_port_matches(dst, port) {
                     Some(false) => continue,
-                    Some(true) => return policy.eq_ignore_ascii_case("DIRECT"),
+                    Some(true) => return policy_resolves_to_direct(doc, policy, selected),
                     None => return false,
                 },
                 _ => return false,
             },
-            "IP-CIDR" => match (fields.next(), fields.next()) {
+            "IP-CIDR" | "SRC-IP-CIDR" => match (fields.next(), fields.next()) {
                 (Some(cidr), Some(policy)) => match ipv4_cidr_contains_loopback(cidr) {
                     Some(false) => continue,
-                    Some(true) => return policy.eq_ignore_ascii_case("DIRECT"),
+                    Some(true) => return policy_resolves_to_direct(doc, policy, selected),
                     None => return false,
                 },
                 _ => return false,
             },
             "GEOIP" => match (fields.next(), fields.next()) {
-                // Mihomo's GEOIP,LAN is built-in (checks private + loopback IPs).
-                (Some(code), Some(policy)) if code.eq_ignore_ascii_case("LAN") => {
-                    return policy.eq_ignore_ascii_case("DIRECT")
+                // Mihomo's GEOIP,LAN and GEOIP,PRIVATE check private + loopback IPs.
+                (Some(code), Some(policy))
+                    if code.eq_ignore_ascii_case("LAN") || code.eq_ignore_ascii_case("PRIVATE") =>
+                {
+                    return policy_resolves_to_direct(doc, policy, selected)
+                }
+                // Two-letter ISO country codes (e.g. CN, US) never contain 127.0.0.1.
+                (Some(code), Some(_))
+                    if code.len() == 2 && code.bytes().all(|b| b.is_ascii_alphabetic()) =>
+                {
+                    continue
                 }
                 _ => return false,
             },
-            "MATCH" => {
+            "MATCH" | "FINAL" => {
                 return fields
                     .next()
-                    .is_some_and(|policy| policy.eq_ignore_ascii_case("DIRECT"));
+                    .is_some_and(|policy| policy_resolves_to_direct(doc, policy, selected));
             }
             _ => return false,
         }
@@ -470,10 +542,11 @@ pub async fn running(child: &Running, v: &Version, yaml: &[u8]) -> Result<bool> 
     let server = tokio::net::TcpListener::bind((HOST, 0))
         .await
         .map_err(|_| "probe_failed")?;
-    let direct = allows_loopback(
+    let direct = allows_loopback_with_selected(
         &doc,
         &v.mode,
         server.local_addr().map_err(|_| "probe_failed")?.port(),
+        Some(&v.selected),
     );
     // Never send a self-test through an unknown proxy to its own localhost.
     // Report the limited scope if the user's policy cannot prove a local path.

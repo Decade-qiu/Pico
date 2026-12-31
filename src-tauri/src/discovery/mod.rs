@@ -1,5 +1,3 @@
-pub mod profiles;
-
 use serde::Serialize;
 use serde_yaml::Value;
 use std::env;
@@ -30,10 +28,6 @@ fn candidate_yaml_files() -> Vec<(&'static str, PathBuf)> {
     #[cfg(target_os = "macos")]
     {
         let app_sup = home.join("Library/Application Support");
-        list.push((
-            "Clash Verge Rev",
-            app_sup.join("io.github.clash-verge-rev.clash-verge-rev/clash-verge.yaml"),
-        ));
         list.push(("Clash Party", app_sup.join("mihomo-party/work/config.yaml")));
         list.push(("FlClash", app_sup.join("com.follow.clash/config.yaml")));
         list.push(("Stash", app_sup.join("ws.stash.app.mac/config.yaml")));

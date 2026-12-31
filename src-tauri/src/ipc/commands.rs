@@ -26,10 +26,6 @@ use crate::db::saved_views::{
     SavedFilterChip, SavedViewDto, MAX_QUICK_SEARCH_LIMIT,
 };
 use crate::db::time_range::{resolve_time_plan, validate_custom_local_range, LocalTimeValidation};
-use crate::discovery::profiles::{
-    detect_clash_client_app, fetch_subscription_userinfo, launch_clash_client,
-    read_clash_verge_remote_profiles,
-};
 use crate::discovery::{discover_local_backends, DiscoveredBackend};
 use crate::macos::tray::refresh_tray_presentation;
 use crate::macos::window::{MainWindow, WindowSession};
@@ -39,8 +35,8 @@ use crate::mihomo::models::{
     SubscriptionInfoDto,
 };
 use crate::state::{
-    build_proxy_switch_check, classify_switch_connections, AppState, LiveProfileQuota,
-    SwitchCheckReportDto, SwitchCheckSummaryDto,
+    build_proxy_switch_check, classify_switch_connections, AppState, SwitchCheckReportDto,
+    SwitchCheckSummaryDto,
 };
 use crate::{config::Source, core_manager::Status, mihomo::transport::Endpoint};
 use chrono::DateTime;
@@ -480,10 +476,20 @@ pub async fn import_core_profile(
         return Ok(state.core.status());
     };
     let path = file.path().to_owned();
+    let name = path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("Local")
+        .to_owned();
     let text = tokio::task::spawn_blocking(move || crate::core_manager::read_profile(&path))
         .await
         .map_err(|_| "missing_file")??;
-    state.import(Some(text), None, generation).await
+    let status = state.import(Some(text.clone()), None, generation).await?;
+    {
+        let _guard = state.mode_switch_lock.lock().await;
+        let _ = crate::profiles::sync_legacy_import(&state.app_data_dir, &name, text.as_bytes());
+    }
+    Ok(status)
 }
 #[tauri::command]
 pub async fn activate_profile(
@@ -494,7 +500,378 @@ pub async fn activate_profile(
     port: Option<u16>,
 ) -> Result<Status, String> {
     require_main(&window)?;
-    state.activate(generation, Some(draft), false, port).await
+    let _guard = state.mode_switch_lock.lock().await;
+    let status = state
+        .activate_locked(generation, Some(draft.clone()), false, port, None)
+        .await?;
+    let _ = crate::profiles::bind_active(&state.app_data_dir, &draft);
+    let _ = crate::profiles::restore_selections(&state).await;
+    Ok(status)
+}
+#[tauri::command]
+pub async fn list_profiles(
+    window: tauri::WebviewWindow,
+    state: State<'_, Arc<AppState>>,
+) -> Result<crate::profiles::ProfileList, String> {
+    require_main(&window)?;
+    let _guard = state.mode_switch_lock.lock().await;
+    crate::profiles::migrate_legacy(&state.app_data_dir)?;
+    Ok(crate::profiles::Catalog::load(&state.app_data_dir)?.summaries(&state.app_data_dir))
+}
+#[tauri::command]
+pub async fn import_remote_profile(
+    window: tauri::WebviewWindow,
+    state: State<'_, Arc<AppState>>,
+    url: String,
+    options: crate::profiles::ProfileOptions,
+    copy: bool,
+    generation: u64,
+) -> Result<String, String> {
+    require_main(&window)?;
+    state.expect_core(generation)?;
+    crate::profiles::create_remote(&state, &url, options, copy, generation).await
+}
+#[tauri::command]
+pub async fn import_local_profile_file(
+    window: tauri::WebviewWindow,
+    state: State<'_, Arc<AppState>>,
+    generation: u64,
+) -> Result<crate::profiles::ProfileList, String> {
+    require_main(&window)?;
+    state.expect_core(generation)?;
+    let Some(file) = rfd::AsyncFileDialog::new()
+        .add_filter("Mihomo YAML", &["yaml", "yml"])
+        .pick_file()
+        .await
+    else {
+        return Ok(
+            crate::profiles::Catalog::load(&state.app_data_dir)?.summaries(&state.app_data_dir)
+        );
+    };
+    let path = file.path().to_owned();
+    let name = path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("Local")
+        .to_owned();
+    let text = tokio::task::spawn_blocking(move || crate::core_manager::read_profile(&path))
+        .await
+        .map_err(|_| "missing_file")??;
+    let _guard = state.mode_switch_lock.lock().await;
+    crate::profiles::import_local_bytes(&state.app_data_dir, &name, text.as_bytes())?;
+    Ok(crate::profiles::Catalog::load(&state.app_data_dir)?.summaries(&state.app_data_dir))
+}
+#[tauri::command]
+pub async fn update_profile(
+    window: tauri::WebviewWindow,
+    state: State<'_, Arc<AppState>>,
+    uid: String,
+    generation: u64,
+) -> Result<crate::profiles::ProfileList, String> {
+    require_main(&window)?;
+    state.expect_core(generation)?;
+    crate::profiles::refresh(&state, &uid, generation, false).await?;
+    Ok(crate::profiles::Catalog::load(&state.app_data_dir)?.summaries(&state.app_data_dir))
+}
+#[tauri::command]
+pub async fn set_profile_editing(
+    window: tauri::WebviewWindow,
+    state: State<'_, Arc<AppState>>,
+    uid: String,
+    session: String,
+    editing: bool,
+) -> Result<(), String> {
+    require_main(&window)?;
+    crate::profiles::set_editing(&state, &uid, &session, editing).await
+}
+#[tauri::command]
+pub async fn read_profile_document(
+    window: tauri::WebviewWindow,
+    state: State<'_, Arc<AppState>>,
+    uid: String,
+) -> Result<crate::profiles::Document, String> {
+    require_main(&window)?;
+    let _guard = state.mode_switch_lock.lock().await;
+    crate::profiles::read_document(&state.app_data_dir, &uid)
+}
+#[tauri::command]
+pub async fn save_profile_draft(
+    window: tauri::WebviewWindow,
+    state: State<'_, Arc<AppState>>,
+    uid: String,
+    version: String,
+    body: Option<String>,
+) -> Result<crate::profiles::Document, String> {
+    require_main(&window)?;
+    let _guard = state.mode_switch_lock.lock().await;
+    crate::profiles::save_draft(&state.app_data_dir, &uid, &version, body)
+}
+#[tauri::command]
+pub async fn copy_profile_local(
+    window: tauri::WebviewWindow,
+    state: State<'_, Arc<AppState>>,
+    uid: String,
+    version: String,
+    body: String,
+) -> Result<String, String> {
+    require_main(&window)?;
+    let _guard = state.mode_switch_lock.lock().await;
+    crate::profiles::copy_local(&state.app_data_dir, &uid, &version, &body)
+}
+#[tauri::command]
+pub async fn preview_profile_change(
+    window: tauri::WebviewWindow,
+    state: State<'_, Arc<AppState>>,
+    uid: String,
+    version: String,
+    change: crate::profiles::Change,
+    generation: u64,
+) -> Result<crate::profiles::PreviewRuntime, String> {
+    require_main(&window)?;
+    crate::profiles::preview_change(&state, &uid, &version, change, generation).await
+}
+#[tauri::command]
+pub async fn update_profile_meta(
+    window: tauri::WebviewWindow,
+    state: State<'_, Arc<AppState>>,
+    uid: String,
+    options: crate::profiles::ProfileOptions,
+    version: String,
+) -> Result<crate::profiles::ProfileList, String> {
+    require_main(&window)?;
+    let _guard = state.mode_switch_lock.lock().await;
+    crate::profiles::Catalog::load(&state.app_data_dir)?
+        .get(&uid)?
+        .expect(&version)?;
+    crate::profiles::update_meta(
+        &state.app_data_dir,
+        &uid,
+        options.name,
+        options.download,
+        options.user_interval_min,
+        options.auto_update,
+    )?;
+    Ok(crate::profiles::Catalog::load(&state.app_data_dir)?.summaries(&state.app_data_dir))
+}
+#[tauri::command]
+pub async fn delete_profile(
+    window: tauri::WebviewWindow,
+    state: State<'_, Arc<AppState>>,
+    uid: String,
+    version: String,
+) -> Result<crate::profiles::ProfileList, String> {
+    require_main(&window)?;
+    let _guard = state.mode_switch_lock.lock().await;
+    crate::profiles::Catalog::load(&state.app_data_dir)?
+        .get(&uid)?
+        .expect(&version)?;
+    crate::profiles::delete_profile(&state.app_data_dir, &uid)?;
+    Ok(crate::profiles::Catalog::load(&state.app_data_dir)?.summaries(&state.app_data_dir))
+}
+#[tauri::command]
+pub async fn preview_runtime_config(
+    window: tauri::WebviewWindow,
+    state: State<'_, Arc<AppState>>,
+    uid: String,
+    current: bool,
+) -> Result<crate::profiles::PreviewRuntime, String> {
+    require_main(&window)?;
+    let _guard = state.mode_switch_lock.lock().await;
+    let force_always = state.settings.read().core_find_process_mode != "profile";
+    if current {
+        return crate::profiles::current_preview(&state, &uid);
+    }
+    crate::profiles::preview_saved(
+        &state.app_data_dir,
+        &uid,
+        force_always,
+        state.core.generation(),
+    )
+    .await
+}
+#[tauri::command]
+pub async fn read_active_runtime_yaml(
+    window: tauri::WebviewWindow,
+    state: State<'_, Arc<AppState>>,
+) -> Result<crate::core_manager::ActiveRuntimeYaml, String> {
+    require_main(&window)?;
+    let _guard = state.mode_switch_lock.lock().await;
+    state.read_active_runtime_yaml()
+}
+#[tauri::command]
+pub async fn authorize_profile_script(
+    window: tauri::WebviewWindow,
+    state: State<'_, Arc<AppState>>,
+    scope: String,
+    uid: Option<String>,
+    digest: String,
+    version: String,
+) -> Result<crate::profiles::ProfileList, String> {
+    require_main(&window)?;
+    let _guard = state.mode_switch_lock.lock().await;
+    let catalog = crate::profiles::Catalog::load(&state.app_data_dir)?;
+    if let Some(uid) = uid.as_deref() {
+        catalog.get(uid)?.expect(&version)?;
+    } else if scope == "global" {
+        if catalog.global_version() != version {
+            return Err("stale".into());
+        }
+    } else {
+        return Err("missing_profile".into());
+    }
+    crate::profiles::authorize_script(&state.app_data_dir, &scope, uid.as_deref(), &digest)?;
+    Ok(crate::profiles::Catalog::load(&state.app_data_dir)?.summaries(&state.app_data_dir))
+}
+#[tauri::command]
+pub async fn revoke_profile_script_authorization(
+    window: tauri::WebviewWindow,
+    state: State<'_, Arc<AppState>>,
+    scope: String,
+    uid: Option<String>,
+    digest: Option<String>,
+) -> Result<crate::profiles::ProfileList, String> {
+    require_main(&window)?;
+    let _guard = state.mode_switch_lock.lock().await;
+    crate::profiles::revoke_script_authorization(
+        &state.app_data_dir,
+        &scope,
+        uid.as_deref(),
+        digest.as_deref(),
+    )?;
+    Ok(crate::profiles::Catalog::load(&state.app_data_dir)?.summaries(&state.app_data_dir))
+}
+#[tauri::command]
+pub async fn read_profile_workspace(
+    window: tauri::WebviewWindow,
+    state: State<'_, Arc<AppState>>,
+    scope: String,
+    uid: Option<String>,
+) -> Result<crate::profiles::EditorWorkspace, String> {
+    require_main(&window)?;
+    let _guard = state.mode_switch_lock.lock().await;
+    crate::profiles::migrate_legacy(&state.app_data_dir)?;
+    crate::profiles::read_workspace(&state.app_data_dir, &scope, uid.as_deref()).await
+}
+#[tauri::command]
+pub async fn save_profile_workspace_draft(
+    window: tauri::WebviewWindow,
+    state: State<'_, Arc<AppState>>,
+    request: crate::profiles::DraftSaveRequest,
+) -> Result<crate::profiles::EditorWorkspace, String> {
+    require_main(&window)?;
+    let _guard = state.mode_switch_lock.lock().await;
+    crate::profiles::save_workspace_draft(
+        &state.app_data_dir,
+        &request.scope,
+        request.uid.as_deref(),
+        &request.version,
+        &request.doc_kind,
+        request.body,
+        request.pico_rules,
+    )
+    .await
+}
+#[tauri::command]
+pub async fn preview_profile_workspace(
+    window: tauri::WebviewWindow,
+    state: State<'_, Arc<AppState>>,
+    scope: String,
+    uid: Option<String>,
+    version: String,
+    payload: crate::profiles::EditorPayload,
+    generation: u64,
+) -> Result<crate::profiles::EditorPreview, String> {
+    require_main(&window)?;
+    crate::profiles::preview_workspace(
+        &state,
+        &scope,
+        uid.as_deref(),
+        &version,
+        payload,
+        generation,
+    )
+    .await
+}
+#[tauri::command]
+pub async fn apply_profile_workspace(
+    window: tauri::WebviewWindow,
+    state: State<'_, Arc<AppState>>,
+    preview_token: String,
+    generation: u64,
+) -> Result<Status, String> {
+    require_main(&window)?;
+    crate::profiles::apply_workspace(&state, &preview_token, generation).await
+}
+#[tauri::command]
+pub async fn test_profile_workspace_script(
+    window: tauri::WebviewWindow,
+    state: State<'_, Arc<AppState>>,
+    scope: String,
+    uid: Option<String>,
+    sample_uid: String,
+    body: String,
+    generation: u64,
+) -> Result<crate::profiles::ScriptTestResult, String> {
+    require_main(&window)?;
+    crate::profiles::test_workspace_script(
+        &state,
+        &scope,
+        uid.as_deref(),
+        &sample_uid,
+        &body,
+        generation,
+    )
+    .await
+}
+#[tauri::command]
+pub async fn test_profile_script(
+    window: tauri::WebviewWindow,
+    state: State<'_, Arc<AppState>>,
+    uid: String,
+) -> Result<crate::profiles::PreviewRuntime, String> {
+    require_main(&window)?;
+    let _guard = state.mode_switch_lock.lock().await;
+    let force_always = state.settings.read().core_find_process_mode != "profile";
+    let preview = crate::profiles::preview_saved(
+        &state.app_data_dir,
+        &uid,
+        force_always,
+        state.core.generation(),
+    )
+    .await?;
+    if preview.scripts.iter().any(|script| !script.authorized) {
+        return Err("script_unauthorized".into());
+    }
+    Ok(preview)
+}
+#[tauri::command]
+pub async fn activate_saved_profile(
+    window: tauri::WebviewWindow,
+    state: State<'_, Arc<AppState>>,
+    uid: String,
+    generation: u64,
+    preview_token: String,
+    revision: String,
+) -> Result<Status, String> {
+    require_main(&window)?;
+    crate::profiles::confirm(&state, &uid, &preview_token, &revision, generation).await
+}
+#[tauri::command]
+pub fn get_geo_status(
+    window: tauri::WebviewWindow,
+    state: State<'_, Arc<AppState>>,
+) -> Result<crate::core_manager::geo::GeoStatus, String> {
+    require_main(&window)?;
+    Ok(state.geo_status())
+}
+#[tauri::command]
+pub async fn update_geo(
+    window: tauri::WebviewWindow,
+    state: State<'_, Arc<AppState>>,
+    generation: u64,
+) -> Result<crate::core_manager::geo::GeoStatus, String> {
+    require_main(&window)?;
+    state.update_geo(generation).await
 }
 #[tauri::command]
 pub async fn restart_core(
@@ -1088,12 +1465,12 @@ fn build_proxies_and_groups(
             entry.name
         };
         let all = entry.all.unwrap_or_default();
+        // Preserve a failed probe (0) separately from an untested node (None).
         let delay = entry
             .history
             .as_ref()
             .and_then(|h| h.last())
-            .map(|h| h.delay)
-            .filter(|&d| d > 0);
+            .map(|h| h.delay);
         let is_hidden = entry.hidden.unwrap_or(false);
         let is_group = is_policy_group_type(&entry.node_type, !all.is_empty());
 
@@ -1173,9 +1550,6 @@ fn build_provider_subscriptions(raw: RawProvidersResp) -> Vec<SubscriptionCardDt
             SubscriptionCardDto {
                 id: id.clone(),
                 name: id,
-                source: "mihomo_provider".to_string(),
-                is_active: true,
-                can_native_update: true,
                 updated_at,
                 node_count,
                 subscription_info,
@@ -1194,25 +1568,11 @@ async fn fetch_proxies_snapshot_inner(
     let generation = state.core.generation();
     let target = state.core.target()?;
     let (url, secret) = (target.url, target.secret);
-    let managed = target.ipc.is_some();
     let mode_epoch = state.backend_mode_epoch.load(Ordering::Acquire);
-    let (configs_res, proxies_res, providers_res, local_meta_res) = tokio::join!(
+    let (configs_res, proxies_res, providers_res) = tokio::join!(
         target.client.fetch_configs(&url, &secret),
         target.client.fetch_proxies(&url, &secret),
         target.client.fetch_proxy_providers(&url, &secret),
-        async {
-            if managed {
-                return Default::default();
-            }
-            tokio::task::spawn_blocking(|| {
-                (
-                    read_clash_verge_remote_profiles(),
-                    detect_clash_client_app(),
-                )
-            })
-            .await
-            .unwrap_or_default()
-        }
     );
     state.expect_core(generation)?;
     let raw_proxies = proxies_res?;
@@ -1236,39 +1596,15 @@ async fn fetch_proxies_snapshot_inner(
     };
 
     let (groups, nodes) = build_proxies_and_groups(raw_proxies, &mode);
-    let (verge_profiles, client_app_detected) = local_meta_res;
-
-    let native_subs = providers_res
+    let subscriptions = providers_res
         .map(build_provider_subscriptions)
         .unwrap_or_default();
-
-    let subscriptions = if !native_subs.is_empty() {
-        native_subs
-    } else {
-        let mut live_quotas = state.live_profile_quotas.write();
-        verge_profiles
-            .into_iter()
-            .map(|p| {
-                let mut card = p.card;
-                if let Some(live) = live_quotas.get(&card.id) {
-                    let profile_is_newer = card.updated_at.is_some_and(|ts| ts > live.fetched_at);
-                    if profile_is_newer {
-                        live_quotas.remove(&card.id);
-                    } else {
-                        card.subscription_info = Some(live.info.clone());
-                    }
-                }
-                card
-            })
-            .collect()
-    };
 
     Ok(ProxiesSnapshotDto {
         mode,
         groups,
         nodes,
         subscriptions,
-        client_app_detected,
     })
 }
 
@@ -1336,6 +1672,11 @@ pub async fn select_proxy_node(
         .await;
 
     state.select_checked(&target, &group, &node).await?;
+    if target.ipc.is_some() {
+        if let Some(uid) = crate::profiles::Catalog::load(&state.app_data_dir)?.current {
+            crate::profiles::save_selection(&state.app_data_dir, &uid, &group, &node)?;
+        }
+    }
     let switched_at = chrono::Utc::now().timestamp();
 
     // Record recent switch in settings (bounded to 12 deduplicated entries)
@@ -1614,68 +1955,6 @@ pub async fn update_proxy_provider(
         .await?;
     state.check_providers(&target).await?;
     fetch_proxies_snapshot_inner(&app_handle, state.inner()).await
-}
-
-#[tauri::command]
-pub async fn refresh_profile_userinfo(
-    window: tauri::WebviewWindow,
-    state: State<'_, Arc<AppState>>,
-    profile_id: String,
-) -> Result<Option<SubscriptionInfoDto>, String> {
-    require_main(&window)?;
-    state.core.external()?;
-
-    let profiles = tokio::task::spawn_blocking(read_clash_verge_remote_profiles)
-        .await
-        .map_err(|e| e.to_string())?;
-    let target = profiles
-        .into_iter()
-        .find(|p| p.card.id == profile_id)
-        .ok_or_else(|| "未找到对应的本地订阅配置".to_string())?;
-    if target.url.trim().is_empty() {
-        return Err("该订阅配置缺少远程链接".to_string());
-    }
-
-    let controller = state.core.target()?;
-    let local_proxy_port = controller
-        .client
-        .fetch_configs(&controller.url, &controller.secret)
-        .await
-        .ok()
-        .and_then(|c| {
-            if c.mixed_port > 0 {
-                Some(c.mixed_port)
-            } else if c.port > 0 {
-                Some(c.port)
-            } else {
-                None
-            }
-        });
-
-    let result =
-        fetch_subscription_userinfo(&target.url, target.prefer_proxy, local_proxy_port).await?;
-    if let Some(ref info) = result {
-        state.live_profile_quotas.write().insert(
-            profile_id,
-            LiveProfileQuota {
-                info: info.clone(),
-                fetched_at: chrono::Utc::now().timestamp(),
-            },
-        );
-    }
-    Ok(result)
-}
-
-#[tauri::command]
-pub fn open_clash_client(
-    window: tauri::WebviewWindow,
-    state: State<'_, Arc<AppState>>,
-    client_name: String,
-) -> Result<(), String> {
-    require_main(&window)?;
-    state.core.external()?;
-
-    launch_clash_client(&client_name)
 }
 
 #[tauri::command]

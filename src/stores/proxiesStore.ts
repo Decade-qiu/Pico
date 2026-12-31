@@ -6,8 +6,6 @@ import {
   dismissSwitchCheck,
   getProxiesSnapshot,
   inspectSwitchConnections,
-  openClashClient,
-  refreshProfileUserinfo,
   selectProxyNode,
   testGroupDelay,
   testProxyDelay,
@@ -15,11 +13,12 @@ import {
 } from "../ipc/commands";
 import type {
   ProxiesSnapshotDto,
+  ProxySortMode,
   SwitchCheckReportDto,
   SwitchCheckSummaryDto,
 } from "../ipc/types";
 import { createThrottledBatcher, DELAY_BATCH_MS, isBuiltinNode } from "../utils/proxies";
-import { setAppSettings, updateAppSettingsPatch, coreStatus, activePage } from "./appStore";
+import { appSettings, updateAppSettingsPatch, coreStatus, activePage } from "./appStore";
 import { maskProxyGroup, maskSubscriptionName, privacyMode } from "./privacyStore";
 
 const COLLAPSE_STORAGE_KEY = "pico.proxyGroupCollapsed";
@@ -48,6 +47,27 @@ function saveCollapsed(map: Record<string, boolean>) {
   }
 }
 
+export const proxySortOptions = [
+  ["default", "proxies.sort.default"],
+  ["delay_asc", "proxies.sort.delay"],
+  ["name_asc", "proxies.sort.name"],
+] as const;
+
+// Keep per-group choices through filtering and navigation, never across core generations.
+const [groupSorts, setGroupSorts] = createSignal(new Map<string, ProxySortMode>());
+export const groupSort = (name: string) => groupSorts().get(name) ?? appSettings().proxySortMode;
+export function setGroupSort(name: string, mode: ProxySortMode) {
+  setGroupSorts((prev) => new Map(prev).set(name, mode));
+}
+export async function setDefaultProxySort(mode: ProxySortMode) {
+  try {
+    await updateAppSettingsPatch({ proxySortMode: mode });
+    setGroupSorts(new Map());
+  } catch {
+    flashProxyNotice(false, () => t("proxies.saveFailed"));
+  }
+}
+
 const [proxiesSnapshot, setProxiesSnapshot] = createSignal<ProxiesSnapshotDto | null>(null);
 const [loadingProxies, setLoadingProxies] = createSignal(false);
 const [proxiesError, setProxiesError] = createSignal<string | null>(null);
@@ -60,14 +80,12 @@ const [timedOutNodes, setTimedOutNodes] = createStore<Record<string, boolean>>({
 const [switchingGroups, setSwitchingGroups] = createStore<Record<string, boolean>>({});
 const [nodeDelays, setNodeDelays] = createStore<Record<string, number | undefined>>({});
 const [updatingProviderId, setUpdatingProviderId] = createSignal<string | null>(null);
-const [refreshingProfileId, setRefreshingProfileId] = createSignal<string | null>(null);
 const [collapsedGroups, _setCollapsedGroups] = createSignal<Record<string, boolean>>(
   loadSavedCollapsed()
 );
 const [filterCollapsedGroups, setFilterCollapsedGroups] = createSignal<Record<string, boolean>>(
   {}
 );
-const [showAllSubs, setShowAllSubs] = createSignal(false);
 const [favoritesOnly, _setFavoritesOnly] = createSignal(false);
 const [proxyNotice, setProxyNotice] = createSignal<{ ok: boolean; msg: () => string } | null>(null);
 const [switchCheckSummary, setSwitchCheckSummary] = createSignal<SwitchCheckSummaryDto | null>(null);
@@ -95,6 +113,7 @@ const delayBatcher = createThrottledBatcher<string, DelayPatch>(DELAY_BATCH_MS, 
 
 // Invalidate in-flight delay batches even if the page is currently unmounted.
 createRoot(() => createEffect(on(() => coreStatus()?.generation, () => {
+  setGroupSorts(new Map());
   ++snapshotReqSeq;
   ++switchInspectSeq;
   delayBatcher.clear();
@@ -104,9 +123,14 @@ createRoot(() => createEffect(on(() => coreStatus()?.generation, () => {
   setSwitchCheckSummary(null);
   setSwitchCheckReport(null);
   setSwitchCheckOpen(false);
+  setSwitchCheckLoading(false);
+  setUpdatingProviderId(null);
+  setTestingGroups(reconcile({}));
+  setTestingNodes(reconcile({}));
+  setSwitchingGroups(reconcile({}));
   setNodeDelays(reconcile({}));
   setTimedOutNodes(reconcile({}));
-  if (activePage() === "proxies" && coreStatus()?.source !== "unconfigured") void loadProxiesSnapshot(true);
+  if (activePage() === "proxies" && ["managed","external"].includes(coreStatus()?.source ?? "")) void loadProxiesSnapshot(true);
 }, { defer: true })));
 
 function applyFreshSnapshot(snap: ProxiesSnapshotDto) {
@@ -116,7 +140,7 @@ function applyFreshSnapshot(snap: ProxiesSnapshotDto) {
   for (const [name, node] of Object.entries(snap.nodes)) {
     const valid = node.delay && node.delay > 0 ? node.delay : undefined;
     nextDelays[name] = valid;
-    if (valid === undefined && timedOutNodes[name]) {
+    if (node.delay === 0 || (valid === undefined && timedOutNodes[name])) {
       nextTimedOut[name] = true;
     }
   }
@@ -184,6 +208,7 @@ export function toggleGroupCollapsed(groupName: string, currentlyExpanded: boole
 export function setGroupExpanded(groupName: string, expanded: boolean) {
   if (isProxiesFiltered()) {
     setFilterCollapsedGroups((prev) => ({ ...prev, [groupName]: !expanded }));
+    return;
   }
   const next = { ...collapsedGroups(), [groupName]: !expanded };
   _setCollapsedGroups(next);
@@ -236,7 +261,7 @@ export async function handleSelectProxyNode(groupName: string, nodeName: string)
   const snap = proxiesSnapshot();
   if (!snap) return;
   const targetGroup = snap.groups.find((g) => g.name === groupName);
-  if (!targetGroup || targetGroup.now === nodeName) return;
+  if (targetGroup?.nodeType.toLowerCase() !== "selector" || !targetGroup.all.includes(nodeName) || targetGroup.now === nodeName) return;
 
   const generation = coreStatus()?.generation;
   const prevNow = targetGroup.now;
@@ -260,17 +285,6 @@ export async function handleSelectProxyNode(groupName: string, nodeName: string)
   try {
     const summary = await selectProxyNode(groupName, nodeName, prevNow);
     if (generation !== coreStatus()?.generation) return;
-    const nowSec = Math.floor(Date.now() / 1000);
-    // Keep frontend settings mirror in sync with persisted recent_proxy_switches immediately
-    setAppSettings((prev) => {
-      const nextRecent = [
-        { group: groupName, node: nodeName, switchedAt: nowSec },
-        ...prev.recentProxySwitches.filter(
-          (e) => !(e.group === groupName && e.node === nodeName)
-        ),
-      ].slice(0, 12);
-      return { ...prev, recentProxySwitches: nextRecent };
-    });
 
     switchInspectSeq++;
     setSwitchCheckLoading(false);
@@ -287,9 +301,10 @@ export async function handleSelectProxyNode(groupName: string, nodeName: string)
   } catch (e) {
     if (generation !== coreStatus()?.generation) return;
     patchNow(prevNow);
+    void loadProxiesSnapshot(true);
     flashProxyError(e);
   } finally {
-    setSwitchingGroups(groupName, false);
+    if (generation === coreStatus()?.generation) setSwitchingGroups(groupName, false);
   }
 }
 
@@ -380,6 +395,7 @@ export async function handleToggleFavoriteNode(nodeName: string) {
 export async function handleTestSingleNode(nodeName: string) {
   if (testingNodes[nodeName]) return;
   const epoch = snapshotReqSeq;
+  const generation = coreStatus()?.generation;
   setTestingNodes(nodeName, true);
   try {
     const delay = await testProxyDelay(nodeName);
@@ -390,15 +406,16 @@ export async function handleTestSingleNode(nodeName: string) {
       timedOut: validDelay === undefined,
     });
   } catch (e) {
-    flashProxyError(e);
+    if (generation === coreStatus()?.generation) flashProxyError(e);
   } finally {
-    setTestingNodes(nodeName, false);
+    if (generation === coreStatus()?.generation) setTestingNodes(nodeName, false);
   }
 }
 
 export async function handleTestGroupDelay(groupName: string) {
   if (testingGroups[groupName]) return;
   const epoch = snapshotReqSeq;
+  const generation = coreStatus()?.generation;
   setTestingGroups(groupName, true);
   try {
     const delays = await testGroupDelay(groupName);
@@ -426,17 +443,19 @@ export async function handleTestGroupDelay(groupName: string) {
     }
     delayBatcher.enqueueMany(patches);
   } catch (e) {
-    flashProxyError(e);
+    if (generation === coreStatus()?.generation) flashProxyError(e);
   } finally {
-    setTestingGroups(groupName, false);
+    if (generation === coreStatus()?.generation) setTestingGroups(groupName, false);
   }
 }
 
 export async function handleUpdateProvider(name: string) {
   if (updatingProviderId()) return;
   setUpdatingProviderId(name);
+  const generation = coreStatus()?.generation;
   try {
     const fresh = await updateProxyProvider(name);
+    if (coreStatus()?.generation !== generation) return;
     snapshotReqSeq++;
     setLoadingProxies(false);
     setProxiesError(null);
@@ -446,43 +465,9 @@ export async function handleUpdateProvider(name: string) {
       () => `${maskSubscriptionName(name)} · ${t("proxies.sub.updateDone")}`
     );
   } catch (e) {
-    flashProxyError(e);
+    if (generation === coreStatus()?.generation) flashProxyError(e);
   } finally {
-    setUpdatingProviderId(null);
-  }
-}
-
-export async function handleRefreshProfileQuota(profileId: string) {
-  if (refreshingProfileId()) return;
-  setRefreshingProfileId(profileId);
-  try {
-    const info = await refreshProfileUserinfo(profileId);
-    if (!info) {
-      flashProxyNotice(false, t("proxies.sub.quotaUnavailable"));
-      return;
-    }
-    setProxiesSnapshot((prev) => {
-      if (!prev) return prev;
-      return {
-        ...prev,
-        subscriptions: prev.subscriptions.map((sub) =>
-          sub.id === profileId ? { ...sub, subscriptionInfo: info } : sub
-        ),
-      };
-    });
-    flashProxyNotice(true, t("proxies.sub.quotaUpdated"));
-  } catch (e) {
-    flashProxyError(e);
-  } finally {
-    setRefreshingProfileId(null);
-  }
-}
-
-export async function handleOpenClashClient(clientName: string) {
-  try {
-    await openClashClient(clientName);
-  } catch (e) {
-    flashProxyError(e);
+    if (generation === coreStatus()?.generation) setUpdatingProviderId(null);
   }
 }
 
@@ -494,10 +479,7 @@ export {
   proxiesSnapshot,
   proxyNotice,
   proxySearch,
-  refreshingProfileId,
-  setShowAllSubs,
   setSwitchCheckOpen,
-  showAllSubs,
   switchCheckLoading,
   switchCheckOpen,
   switchCheckReport,

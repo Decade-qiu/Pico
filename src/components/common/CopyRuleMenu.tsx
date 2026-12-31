@@ -1,15 +1,17 @@
 import { createEffect, createMemo, createSignal, For, onCleanup, Show } from "solid-js";
 import { Portal } from "solid-js/web";
 import { t } from "../../i18n";
+import { coreStatus } from "../../stores/appStore";
 import { privacyMode } from "../../stores/privacyStore";
 import { ruleFormat, setRuleFormat } from "../../stores/profileStore";
+import { currentUid, openProfileRuleDraft, reloadProfiles, readError } from "../../stores/profilesStore";
 import { proxiesSnapshot } from "../../stores/proxiesStore";
 import {
   buildClashRuleLines,
   buildPolicyTargetChoices,
   type ClashRuleSpec,
 } from "../../utils/clashRule";
-import { CheckIcon, CopyIcon } from "./Icons";
+import { CheckIcon, CopyIcon, PlusIcon } from "./Icons";
 
 interface CopyRuleMenuProps {
   spec: ClashRuleSpec;
@@ -95,6 +97,48 @@ export function CopyRuleMenu(props: CopyRuleMenuProps) {
       window.removeEventListener("keydown", onKey, true);
     });
   });
+
+  // This menu can be the first profile entry point after a cold start.
+  const [loadedGeneration, setLoadedGeneration] = createSignal<number>();
+  const generation = createMemo(() =>
+    coreStatus()?.source === "managed" ? coreStatus()?.generation : undefined,
+  );
+  createEffect(() => {
+    const expected = generation();
+    if (!open() || expected === undefined) return;
+    setLoadedGeneration(undefined);
+    let cancelled = false;
+    void reloadProfiles().then(() => {
+      if (!cancelled) setLoadedGeneration(expected);
+    });
+    onCleanup(() => { cancelled = true; });
+  });
+  const canAddToProfile = () =>
+    generation() !== undefined && generation() === loadedGeneration() && !readError()
+    && Boolean(currentUid()) && props.spec.kind !== "process_list";
+
+  const handleAddRule = (target: string) => {
+    const activeUid = currentUid();
+    if (!activeUid || privacyMode()) {
+      closeMenu();
+      return;
+    }
+    const spec = props.spec;
+    if (spec.kind === "process_list" || !canAddToProfile()) return;
+    const line = buildClashRuleLines(spec, target, "plain");
+    const [ruleType, value, policy, flag] = line.split(",");
+    if (!value || policy !== target) return;
+    const noResolve = flag === "no-resolve";
+    closeMenu();
+    openProfileRuleDraft(activeUid, {
+      position: "top",
+      ruleType,
+      value,
+      target,
+      noResolve,
+      enabled: true,
+    });
+  };
 
   const handleCopy = (target: string) => {
     if (privacyMode()) {
@@ -223,6 +267,18 @@ export function CopyRuleMenu(props: CopyRuleMenuProps) {
                 )}
               </For>
             </div>
+            <Show when={canAddToProfile()}>
+              <div class="pt-1 border-t border-[var(--separator)]">
+                <button
+                  type="button"
+                  onClick={() => handleAddRule("DIRECT")}
+                  class="w-full flex items-center gap-1.5 px-2 py-1.5 rounded-md text-left cursor-pointer hover:bg-[var(--accent)] hover:text-[var(--accent-fg)] transition-colors font-medium"
+                >
+                  <PlusIcon class="size-3 shrink-0" />
+                  <span class="truncate">{t("ruleCopy.addToProfile")}</span>
+                </button>
+              </div>
+            </Show>
           </div>
         </Portal>
       </Show>

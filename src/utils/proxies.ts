@@ -73,93 +73,32 @@ export interface GroupFilterOptions {
   isTimedOut: (nodeName: string) => boolean;
 }
 
-export function groupMatchesFilter(opts: Omit<GroupFilterOptions, "sortMode">): boolean {
-  const { group, nodes, needle, hideUnavailable, favoritesOnly, favoriteNodesSet, getDelay, isTimedOut } = opts;
-  if (needle.length === 0 && !favoritesOnly) return true;
-
-  const groupMatchesSearch = needle.length > 0 && group.name.toLowerCase().includes(needle);
-  let groupHasAnyDelay: boolean | undefined;
-  const hasAnyDelay = () => {
-    if (groupHasAnyDelay === undefined) {
-      groupHasAnyDelay = group.all.some((name) => {
-        if (isBuiltinNode(name) || isNestedGroup(name, nodes)) return false;
-        return resolveNodeDelay(name, nodes, getDelay) !== undefined;
-      });
+function memberPredicate(opts: Omit<GroupFilterOptions, "sortMode">) {
+  const { group, nodes, needle, hideUnavailable, favoritesOnly, favoriteNodesSet, isTimedOut } = opts;
+  const groupMatches = group.name.toLowerCase().includes(needle);
+  return (name: string) => {
+    if (favoritesOnly && !favoriteNodesSet.has(name)) return false;
+    const nested = isNestedGroup(name, nodes);
+    // No measurement is different from a failed one. Keep the current choice
+    // reachable, including when a group test times out.
+    if (hideUnavailable && name !== group.now && !nested && !isBuiltinNode(name) && isTimedOut(name)) {
+      return false;
     }
-    return groupHasAnyDelay;
+    return groupMatches || name.toLowerCase().includes(needle)
+      || (nodes[name]?.nodeType ?? "").toLowerCase().includes(needle)
+      || (nested && (resolveFinalNodeName(name, nodes) ?? "").toLowerCase().includes(needle));
   };
+}
 
-  for (const memberName of group.all) {
-    if (favoritesOnly && !favoriteNodesSet.has(memberName)) continue;
-    const nested = isNestedGroup(memberName, nodes);
-    if (needle.length > 0 && !groupMatchesSearch) {
-      const info = nodes[memberName];
-      const matchName = memberName.toLowerCase().includes(needle);
-      const matchType = (info?.nodeType ?? "").toLowerCase().includes(needle);
-      const matchNow = nested
-        ? (resolveFinalNodeName(memberName, nodes) ?? "").toLowerCase().includes(needle)
-        : false;
-      if (!matchName && !matchType && !matchNow) continue;
-    }
-    if (hideUnavailable && memberName !== group.now && !isBuiltinNode(memberName) && !nested) {
-      const delay = resolveNodeDelay(memberName, nodes, getDelay);
-      if (isTimedOut(memberName) || (hasAnyDelay() && delay === undefined)) {
-        continue;
-      }
-    }
-    return true;
-  }
-  return false;
+export function groupMatchesFilter(opts: Omit<GroupFilterOptions, "sortMode">): boolean {
+  return (!opts.needle && !opts.favoritesOnly) || opts.group.all.some(memberPredicate(opts));
 }
 
 export function filterAndSortGroupMembers(opts: GroupFilterOptions): string[] {
-  const {
-    group,
-    nodes,
-    needle,
-    hideUnavailable,
-    favoritesOnly,
-    favoriteNodesSet,
-    sortMode,
-    getDelay,
-    isTimedOut,
-  } = opts;
-
-  const groupMatchesSearch = needle.length > 0 && group.name.toLowerCase().includes(needle);
-
-  let groupHasAnyDelay = false;
-  if (hideUnavailable) {
-    groupHasAnyDelay = group.all.some((name) => {
-      if (isBuiltinNode(name) || isNestedGroup(name, nodes)) return false;
-      return resolveNodeDelay(name, nodes, getDelay) !== undefined;
-    });
-  }
-
-  let members =
-    needle.length === 0 && !favoritesOnly && !hideUnavailable
-      ? group.all
-      : group.all.filter((memberName) => {
-          const info = nodes[memberName];
-          const nested = isNestedGroup(memberName, nodes);
-          if (favoritesOnly && !favoriteNodesSet.has(memberName)) {
-            return false;
-          }
-          if (needle.length > 0 && !groupMatchesSearch) {
-            const matchName = memberName.toLowerCase().includes(needle);
-            const matchType = (info?.nodeType ?? "").toLowerCase().includes(needle);
-            const matchNow = nested
-              ? (resolveFinalNodeName(memberName, nodes) ?? "").toLowerCase().includes(needle)
-              : false;
-            if (!matchName && !matchType && !matchNow) return false;
-          }
-          if (hideUnavailable && memberName !== group.now && !isBuiltinNode(memberName) && !nested) {
-            const delay = resolveNodeDelay(memberName, nodes, getDelay);
-            if (isTimedOut(memberName) || (groupHasAnyDelay && delay === undefined)) {
-              return false;
-            }
-          }
-          return true;
-        });
+  const { group, nodes, needle, hideUnavailable, favoritesOnly, sortMode, getDelay } = opts;
+  let members = needle || favoritesOnly || hideUnavailable
+    ? group.all.filter(memberPredicate(opts))
+    : group.all;
 
   if (sortMode === "delay_asc") {
     const indexMap = new Map(members.map((m, i) => [m, i]));

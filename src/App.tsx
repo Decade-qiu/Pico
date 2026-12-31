@@ -40,6 +40,9 @@ const ConnectionsPage = lazy(() =>
 const ProxiesPage = lazy(() =>
   import("./pages/ProxiesPage").then((m) => ({ default: m.ProxiesPage }))
 );
+const ProfilesPage = lazy(() =>
+  import("./pages/ProfilesPage").then((m) => ({ default: m.ProfilesPage }))
+);
 const SettingsPage = lazy(() =>
   import("./pages/SettingsPage").then((m) => ({ default: m.SettingsPage }))
 );
@@ -75,7 +78,7 @@ export async function prepareMainWindow() {
   if (target && navPages.includes(target.page)) applyNavigation(target);
   const page = activePage();
   const pages = {
-    overview: null, connections: ConnectionsPage, proxies: ProxiesPage,
+    overview: null, connections: ConnectionsPage, proxies: ProxiesPage, profiles: ProfilesPage,
     audit: RoutingAuditPage, settings: SettingsPage, system: SystemResourcesPage,
   };
   await pages[page]?.preload();
@@ -204,6 +207,7 @@ export function App(props: { generation?: number; revision?: number }) {
 
     const onKeyDown = (e: KeyboardEvent) => {
       const mod = e.metaKey || e.ctrlKey;
+      if (document.querySelector("dialog.pico-sheet[open], .pico-menu") && !(mod && e.shiftKey && e.key.toLowerCase()==="p")) return;
       if (mod && e.key.toLowerCase() === "k") {
         e.preventDefault();
         if (commandPaletteOpen()) closeCommandPalette();
@@ -376,6 +380,9 @@ export function App(props: { generation?: number; revision?: number }) {
                 </Match>
                 <Match when={activePage() === "proxies"}>
                   <ProxiesPage />
+                </Match>
+                <Match when={activePage() === "profiles"}>
+                  <ProfilesPage />
                 </Match>
                 <Match when={activePage() === "audit"}>
                   <RoutingAuditPage />

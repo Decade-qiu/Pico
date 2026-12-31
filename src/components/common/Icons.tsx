@@ -689,3 +689,21 @@ export function SystemProxyIcon(props: IconProps) {
     </svg>
   );
 }
+
+export function MoreIcon(props: IconProps) {
+  return (
+    <svg
+      viewBox="0 0 18 18"
+      class={props.class ?? "w-4 h-4 shrink-0"}
+      fill="none"
+      stroke="currentColor"
+      stroke-width="1.55"
+      stroke-linecap="round"
+      aria-hidden="true"
+    >
+      <circle cx="3.5" cy="9" r="1.15" fill="currentColor" stroke="none" />
+      <circle cx="9" cy="9" r="1.15" fill="currentColor" stroke="none" />
+      <circle cx="14.5" cy="9" r="1.15" fill="currentColor" stroke="none" />
+    </svg>
+  );
+}

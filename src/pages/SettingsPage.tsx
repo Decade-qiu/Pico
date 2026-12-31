@@ -1,5 +1,6 @@
 import { CoreSettings, formatSettingsError } from "../components/settings/CoreSettings";
 import { lazy, createSignal, For, Match, onMount, Show, Switch } from "solid-js";
+import "../styles/profileControls.css";
 import {
   CompactIcon,
   EyeIcon,
@@ -46,8 +47,9 @@ const DELAY_URL_PRESETS = [
 ] as const;
 
 const SETTINGS_TABS: { id: SettingsTab; labelKey: I18nKey }[] = [
-  { id: "connection", labelKey: "settings.tab.connection" },
   { id: "general", labelKey: "settings.tab.general" },
+  { id: "connection", labelKey: "settings.tab.connection" },
+  { id: "menubar", labelKey: "settings.tab.menubar" },
   { id: "appearance", labelKey: "settings.tab.appearance" },
   { id: "storage", labelKey: "settings.tab.storage" },
 ];
@@ -257,9 +259,7 @@ export function SettingsPage() {
                   }}
                   class="macos-segmented-btn !px-3.5"
                 >
-                  {tab.id === "connection" && coreStatus()?.source === "managed"
-                    ? t("settings.tab.core")
-                    : t(tab.labelKey)}
+                  {t(tab.labelKey)}
                 </button>
               )}
             </For>
@@ -296,270 +296,15 @@ export function SettingsPage() {
       <div class="flex-1 overflow-y-auto px-6 py-6">
         <div class="max-w-2xl mx-auto space-y-5">
           <Switch>
-            {/* TAB 1: CONNECTION */}
-            <Match when={settingsTab() === "connection"}>
-              <CoreSettings />
-              <Show when={coreStatus()?.source !== "managed" && coreStatus()?.source !== "repair"}>
-              <section class="space-y-2">
-                <div
-                  class="px-1 text-[11px] font-semibold uppercase tracking-wider"
-                  style={{ color: "var(--label-tertiary)" }}
-                >
-                  {t("settings.section.connection")}
-                </div>
-
-                <div class="macos-settings-group text-xs">
-                  {/* Auto-Discovery */}
-                  <div class="macos-settings-row">
-                    <div class="min-w-0">
-                      <div class="font-medium text-[13px]">{t("settings.scan")}</div>
-                      <div
-                        class="mt-0.5 text-[11.5px]"
-                        style={{ color: "var(--label-secondary)" }}
-                      >
-                        {t("settings.scanDesc")}
-                      </div>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={handleScan}
-                      disabled={scanning()}
-                      class="px-3 py-1.5 rounded-lg text-xs font-medium cursor-pointer disabled:opacity-50 shrink-0 transition-colors"
-                      style={{
-                        background: "var(--surface-control)",
-                        color: "var(--label-primary)",
-                      }}
-                    >
-                      {scanning() ? t("settings.scanning") : t("settings.scan")}
-                    </button>
-                  </div>
-
-                  <Show when={discovered().length > 0}>
-                    <div
-                      class="px-4 py-3 space-y-1.5 border-t"
-                      style={{
-                        "border-color": "var(--separator)",
-                        background: "var(--surface-subtle)",
-                      }}
-                    >
-                      <For each={discovered()}>
-                        {(item) => (
-                          <div
-                            class="flex items-center justify-between gap-3 px-3 py-2 rounded-[10px]"
-                            style={{
-                              background: "var(--surface-elevated)",
-                            }}
-                          >
-                            <div class="min-w-0">
-                              <div class="font-medium flex items-center gap-2 flex-wrap">
-                                <span>{item.name}</span>
-                                <span
-                                  class="px-1.5 py-0.2 rounded text-[10px] font-medium"
-                                  style={{
-                                    background: item.reachable
-                                      ? "var(--status-ok-soft)"
-                                      : item.unixOnly
-                                      ? "var(--status-warn-soft)"
-                                      : "var(--surface-control)",
-                                    color: item.reachable
-                                      ? "var(--status-ok)"
-                                      : item.unixOnly
-                                      ? "var(--status-warn)"
-                                      : "var(--label-secondary)",
-                                  }}
-                                >
-                                  {item.reachable
-                                    ? t("settings.reachable")
-                                    : item.unixOnly
-                                    ? t("settings.unixOnly")
-                                    : t("settings.unreachable")}
-                                </span>
-                              </div>
-                              <div
-                                class="text-[11px] font-mono truncate mt-0.5"
-                                style={{ color: "var(--label-secondary)" }}
-                              >
-                                {privacyMode()
-                                  ? maskUrl(item.controllerUrl || item.socketPath || "")
-                                  : item.controllerUrl || item.socketPath}{" "}
-                                · {item.source}
-                              </div>
-                            </div>
-                            <button
-                              type="button"
-                              disabled={item.unixOnly || !item.controllerUrl}
-                              onClick={() => applyDiscovered(item)}
-                              class="px-2.5 py-1 rounded-md font-medium cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed shrink-0"
-                              style={{
-                                background: "var(--accent-soft)",
-                                color: "var(--accent)",
-                              }}
-                            >
-                              {t("settings.fillConfig")}
-                            </button>
-                          </div>
-                        )}
-                      </For>
-                    </div>
-                  </Show>
-
-                  {/* Controller URL */}
-                  <div class="macos-settings-row">
-                    <div class="min-w-0">
-                      <div class="font-medium text-[13px]">
-                        {t("settings.controllerUrl")}
-                      </div>
-                      <div
-                        class="mt-0.5 text-[11.5px]"
-                        style={{ color: "var(--label-secondary)" }}
-                      >
-                        {t("settings.controllerUrlDesc")}
-                      </div>
-                    </div>
-                    <div class="flex items-center gap-2 shrink-0 w-72">
-                      <input
-                        type="text"
-                        value={
-                          privacyMode()
-                            ? maskUrl(form().controllerUrl)
-                            : form().controllerUrl
-                        }
-                        readOnly={privacyMode()}
-                        onInput={(e) => {
-                          if (privacyMode()) return;
-                          setTestResult(null);
-                          setFromDiscovery(false);
-                          setForm({ ...form(), controllerUrl: e.currentTarget.value });
-                        }}
-                        placeholder="http://127.0.0.1:9090"
-                        class="macos-input flex-1 min-w-0 px-2.5 py-1.5 font-mono text-xs"
-                      />
-                      <button
-                        type="button"
-                        onClick={handleTest}
-                        disabled={testing()}
-                        class="px-2.5 py-1.5 rounded-lg font-medium cursor-pointer disabled:opacity-50 shrink-0 transition-colors"
-                        style={{
-                          background: "var(--accent-soft)",
-                          color: "var(--accent)",
-                        }}
-                      >
-                        {testing() ? t("settings.testing") : t("settings.testConn")}
-                      </button>
-                    </div>
-                  </div>
-
-                  {/* Secret Row — Linear SVG Eye Icon (ZERO Emoji!) */}
-                  <div class="macos-settings-row">
-                    <div class="min-w-0">
-                      <div class="font-medium text-[13px]">{t("settings.secret")}</div>
-                      <div
-                        class="mt-0.5 text-[11.5px]"
-                        style={{ color: "var(--label-secondary)" }}
-                      >
-                        {t("settings.secretDesc")}
-                      </div>
-                    </div>
-                    <div class="flex items-center gap-2 shrink-0 w-72">
-                      <input
-                        type={showSecret() && !privacyMode() ? "text" : "password"}
-                        value={form().secret}
-                        onInput={(e) => {
-                          setTestResult(null);
-                          setForm({ ...form(), secret: e.currentTarget.value });
-                        }}
-                        placeholder={t("core.secret")}
-                        class="macos-input flex-1 min-w-0 px-2.5 py-1.5 font-mono text-xs"
-                      />
-                      <button
-                        type="button"
-                        disabled={privacyMode()}
-                        onClick={() => setShowSecret(!showSecret())}
-                        title={
-                          showSecret()
-                            ? t("settings.hideSecret")
-                            : t("settings.showSecret")
-                        }
-                        class="macos-icon-btn !w-8 !h-8 shrink-0 disabled:opacity-40"
-                        style={{ background: "var(--surface-control)" }}
-                      >
-                        <Show when={showSecret() && !privacyMode()} fallback={<EyeIcon />}>
-                          <EyeOffIcon />
-                        </Show>
-                      </button>
-                    </div>
-                  </div>
-
-                  <Show when={testResult()}>
-                    {(res) => (
-                      <div
-                        class="px-4 py-2 text-xs border-t"
-                        style={{
-                          "border-color": "var(--separator)",
-                          background: res().ok
-                            ? "var(--status-ok-soft)"
-                            : "var(--status-danger-soft)",
-                          color: res().ok ? "var(--status-ok)" : "var(--status-danger)",
-                        }}
-                      >
-                        {privacyMode() && !res().ok ? t("settings.testFail") : res().msg}
-                      </div>
-                    )}
-                  </Show>
-                </div>
-
-                <div class="flex items-center justify-end gap-3 pt-1">
-                  <Show when={saveError()}>
-                    <span
-                      class="text-xs font-medium"
-                      style={{ color: "var(--status-danger)" }}
-                    >
-                      {privacyMode() ? t("privacy.error") : saveError()}
-                    </span>
-                  </Show>
-                  <Show when={savedToast()}>
-                    <span
-                      class="text-xs font-medium"
-                      style={{ color: "var(--status-ok)" }}
-                    >
-                      {savedToast()}
-                    </span>
-                  </Show>
-                  <button
-                    type="button"
-                    onClick={handleSaveConnection}
-                    class="px-4 py-1.5 rounded-lg text-xs font-medium text-white cursor-pointer transition-opacity hover:opacity-90"
-                    style={{ background: "var(--accent)" }}
-                  >
-                    {t("settings.save")}
-                  </button>
-                </div>
-              </section>
-              </Show>
-            </Match>
-
-            {/* TAB 2: GENERAL */}
+            {/* TAB 1: GENERAL */}
             <Match when={settingsTab() === "general"}>
               <section class="space-y-2">
-                <div
-                  class="px-1 text-[11px] font-semibold uppercase tracking-wider"
-                  style={{ color: "var(--label-tertiary)" }}
-                >
-                  {t("settings.section.general")}
-                </div>
+                <h2 class="px-1 text-[13px] font-semibold">{t("settings.section.general")}</h2>
 
                 <div class="macos-settings-group text-xs">
                   {/* Language */}
                   <div class="macos-settings-row">
-                    <div class="min-w-0">
-                      <div class="font-medium text-[13px]">{t("settings.language")}</div>
-                      <div
-                        class="mt-0.5 text-[11.5px]"
-                        style={{ color: "var(--label-secondary)" }}
-                      >
-                        {t("settings.languageDesc")}
-                      </div>
-                    </div>
+                    <div class="font-medium text-[13px]">{t("settings.language")}</div>
                     <div class="macos-segmented shrink-0">
                       <For
                         each={[
@@ -581,19 +326,45 @@ export function SettingsPage() {
                     </div>
                   </div>
 
-                  {/* Auto-Refresh Cadence (Single Source of Truth!) */}
+                  {/* Launch at Login */}
                   <div class="macos-settings-row">
-                    <div class="min-w-0">
-                      <div class="font-medium text-[13px]">
-                        {t("settings.refreshInterval")}
-                      </div>
-                      <div
-                        class="mt-0.5 text-[11.5px]"
-                        style={{ color: "var(--label-secondary)" }}
-                      >
-                        {t("settings.refreshIntervalDesc")}
-                      </div>
-                    </div>
+                    <div class="font-medium text-[13px]">{t("settings.autoStart")}</div>
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-label={t("settings.autoStart")}
+                      aria-checked={form().autoStart}
+                      onClick={() =>
+                        void handleImmediatePatch({ autoStart: !form().autoStart })
+                      }
+                      class="macos-switch"
+                    >
+                      <span class="macos-switch-thumb" />
+                    </button>
+                  </div>
+
+                  {/* Screenshot Privacy Mode */}
+                  <div class="macos-settings-row">
+                    <div class="font-medium text-[13px]">{t("settings.privacyMode")}</div>
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-label={t("settings.privacyMode")}
+                      aria-checked={privacyMode()}
+                      onClick={() =>
+                        void handleImmediatePatch({
+                          privacyMode: !privacyMode(),
+                        })
+                      }
+                      class="macos-switch"
+                    >
+                      <span class="macos-switch-thumb" />
+                    </button>
+                  </div>
+
+                  {/* Overview Auto-Refresh */}
+                  <div class="macos-settings-row">
+                    <div class="font-medium text-[13px]">{t("settings.refreshInterval")}</div>
                     <div class="macos-segmented shrink-0 tabular-nums">
                       <For each={REFRESH_OPTIONS}>
                         {(sec) => (
@@ -611,94 +382,28 @@ export function SettingsPage() {
                       </For>
                     </div>
                   </div>
-
-                  {/* Launch at Login */}
-                  <div class="macos-settings-row">
-                    <div class="min-w-0">
-                      <div class="font-medium text-[13px]">{t("settings.autoStart")}</div>
-                      <div
-                        class="mt-0.5 text-[11.5px]"
-                        style={{ color: "var(--label-secondary)" }}
-                      >
-                        {t("settings.autoStartDesc")}
-                      </div>
-                    </div>
-                    <button
-                      type="button"
-                      role="switch"
-                      aria-checked={form().autoStart}
-                      onClick={() =>
-                        void handleImmediatePatch({ autoStart: !form().autoStart })
-                      }
-                      class="macos-switch"
-                    >
-                      <span class="macos-switch-thumb" />
-                    </button>
-                  </div>
-
-                  {/* Screenshot Privacy Mode */}
-                  <div class="macos-settings-row">
-                    <div class="min-w-0">
-                      <div class="font-medium text-[13px]">
-                        {t("settings.privacyMode")}
-                      </div>
-                      <div
-                        class="mt-0.5 text-[11.5px]"
-                        style={{ color: "var(--label-secondary)" }}
-                      >
-                        {t("settings.privacyModeDesc")}
-                      </div>
-                    </div>
-                    <button
-                      type="button"
-                      role="switch"
-                      aria-checked={privacyMode()}
-                      onClick={() =>
-                        void handleImmediatePatch({
-                          privacyMode: !privacyMode(),
-                        })
-                      }
-                      class="macos-switch"
-                    >
-                      <span class="macos-switch-thumb" />
-                    </button>
-                  </div>
                 </div>
-
-                <p
-                  class="px-1 text-[11.5px]"
-                  style={{ color: "var(--label-tertiary)" }}
-                >
-                  {t("settings.bgTip")}
-                </p>
+                <Show when={saveError()}>
+                  <div class="px-1 text-xs font-medium" style={{ color: "var(--status-danger)" }}>
+                    {privacyMode() ? t("privacy.error") : saveError()}
+                  </div>
+                </Show>
               </section>
+            </Match>
 
-              <MonitorPreferences />
+            {/* TAB 2: CORE & PROXY */}
+            <Match when={settingsTab() === "connection"}>
+              <CoreSettings />
 
-              {/* Proxies & Latency Test Settings */}
+              {/* Latency Test */}
               <section class="space-y-2">
-                <div
-                  class="px-1 text-[11px] font-semibold uppercase tracking-wider"
-                  style={{ color: "var(--label-tertiary)" }}
-                >
-                  {t("settings.section.proxies")}
-                </div>
+                <h2 class="px-1 text-[13px] font-semibold">{t("settings.section.proxies")}</h2>
 
                 <div class="macos-settings-group text-xs">
                   {/* Delay Test URL */}
                   <div class="macos-settings-row !items-start">
-                    <div class="min-w-0 pt-0.5">
-                      <div class="font-medium text-[13px]">
-                        {t("settings.delayTestUrl")}
-                      </div>
-                      <div
-                        class="mt-0.5 text-[11.5px]"
-                        style={{ color: "var(--label-secondary)" }}
-                      >
-                        {t("settings.delayTestUrlDesc")}
-                      </div>
-                    </div>
-                    <div class="w-80 shrink-0 space-y-1.5">
+                    <div class="font-medium text-[13px] pt-1">{t("settings.delayTestUrl")}</div>
+                    <div class="w-80 shrink-0 space-y-2">
                       <div class="flex items-center gap-2">
                         <input
                           type="text"
@@ -713,17 +418,14 @@ export function SettingsPage() {
                             }
                           }}
                           placeholder="http://www.gstatic.com/generate_204"
-                          class="macos-input flex-1 min-w-0 px-2.5 py-1.5 font-mono text-xs"
+                          class="macos-input flex-1 min-w-0 h-7 px-2.5 font-mono text-xs"
                         />
                         <button
                           type="button"
                           disabled={privacyMode()}
                           onClick={() => void handleSaveDelayUrl()}
-                          class="px-2.5 py-1.5 rounded-lg font-medium cursor-pointer shrink-0 transition-colors"
-                          style={{
-                            background: "var(--accent-soft)",
-                            color: "var(--accent)",
-                          }}
+                          class="pico-btn"
+                          data-primary="true"
                         >
                           {t("settings.save")}
                         </button>
@@ -737,17 +439,8 @@ export function SettingsPage() {
                               onClick={() =>
                                 void handleImmediatePatch({ delayTestUrl: preset.url })
                               }
-                              class="px-2 py-0.5 rounded-md text-[10.5px] font-medium cursor-pointer transition-colors"
-                              style={{
-                                background:
-                                  form().delayTestUrl === preset.url
-                                    ? "var(--accent-soft)"
-                                    : "var(--surface-control)",
-                                color:
-                                  form().delayTestUrl === preset.url
-                                    ? "var(--accent)"
-                                    : "var(--label-secondary)",
-                              }}
+                              class="pico-btn !h-6 !px-2 !text-[11px]"
+                              data-active={form().delayTestUrl === preset.url}
                             >
                               {preset.label}
                             </button>
@@ -759,17 +452,7 @@ export function SettingsPage() {
 
                   {/* Delay Timeout */}
                   <div class="macos-settings-row">
-                    <div class="min-w-0">
-                      <div class="font-medium text-[13px]">
-                        {t("settings.delayTimeout")}
-                      </div>
-                      <div
-                        class="mt-0.5 text-[11.5px]"
-                        style={{ color: "var(--label-secondary)" }}
-                      >
-                        {t("settings.delayTimeoutDesc")}
-                      </div>
-                    </div>
+                    <div class="font-medium text-[13px]">{t("settings.delayTimeout")}</div>
                     <div class="macos-segmented shrink-0 tabular-nums">
                       <For each={DELAY_TIMEOUT_OPTIONS}>
                         {(ms) => (
@@ -810,28 +493,208 @@ export function SettingsPage() {
                   </div>
                 </Show>
               </section>
+
+              {/* External Controller (when not running built-in managed core) */}
+              <Show when={coreStatus()?.source !== "managed" && coreStatus()?.source !== "repair"}>
+                <section class="space-y-2">
+                  <h2 class="px-1 text-[13px] font-semibold">{t("settings.section.connection")}</h2>
+
+                  <div class="macos-settings-group text-xs">
+                    {/* Auto-Discovery */}
+                    <div class="macos-settings-row">
+                      <div class="font-medium text-[13px]">{t("settings.scan")}</div>
+                      <button
+                        type="button"
+                        onClick={handleScan}
+                        disabled={scanning()}
+                        class="pico-btn"
+                      >
+                        {scanning() ? t("settings.scanning") : t("settings.scan")}
+                      </button>
+                    </div>
+
+                    <Show when={discovered().length > 0}>
+                      <div
+                        class="px-4 py-3 space-y-1.5 border-t"
+                        style={{
+                          "border-color": "var(--separator)",
+                          background: "var(--surface-subtle)",
+                        }}
+                      >
+                        <For each={discovered()}>
+                          {(item) => (
+                            <div
+                              class="flex items-center justify-between gap-3 px-3 py-2 rounded-[10px]"
+                              style={{ background: "var(--surface-elevated)" }}
+                            >
+                              <div class="min-w-0">
+                                <div class="font-medium flex items-center gap-2 flex-wrap">
+                                  <span>{item.name}</span>
+                                  <span
+                                    class="px-1.5 py-0.5 rounded text-[10px] font-medium"
+                                    style={{
+                                      background: item.reachable
+                                        ? "var(--status-ok-soft)"
+                                        : item.unixOnly
+                                          ? "var(--status-warn-soft)"
+                                          : "var(--surface-control)",
+                                      color: item.reachable
+                                        ? "var(--status-ok)"
+                                        : item.unixOnly
+                                          ? "var(--status-warn)"
+                                          : "var(--label-secondary)",
+                                    }}
+                                  >
+                                    {item.reachable
+                                      ? t("settings.reachable")
+                                      : item.unixOnly
+                                        ? t("settings.unixOnly")
+                                        : t("settings.unreachable")}
+                                  </span>
+                                </div>
+                                <div
+                                  class="text-[11px] font-mono truncate mt-0.5"
+                                  style={{ color: "var(--label-secondary)" }}
+                                >
+                                  {privacyMode()
+                                    ? maskUrl(item.controllerUrl || item.socketPath || "")
+                                    : item.controllerUrl || item.socketPath}{" "}
+                                  · {item.source}
+                                </div>
+                              </div>
+                              <button
+                                type="button"
+                                disabled={item.unixOnly || !item.controllerUrl}
+                                onClick={() => applyDiscovered(item)}
+                                class="pico-btn"
+                                data-active="true"
+                              >
+                                {t("settings.fillConfig")}
+                              </button>
+                            </div>
+                          )}
+                        </For>
+                      </div>
+                    </Show>
+
+                    {/* Controller URL */}
+                    <div class="macos-settings-row">
+                      <div class="font-medium text-[13px]">{t("settings.controllerUrl")}</div>
+                      <div class="flex items-center gap-2 shrink-0 w-72">
+                        <input
+                          type="text"
+                          value={
+                            privacyMode()
+                              ? maskUrl(form().controllerUrl)
+                              : form().controllerUrl
+                          }
+                          readOnly={privacyMode()}
+                          onInput={(e) => {
+                            if (privacyMode()) return;
+                            setTestResult(null);
+                            setFromDiscovery(false);
+                            setForm({ ...form(), controllerUrl: e.currentTarget.value });
+                          }}
+                          placeholder="http://127.0.0.1:9090"
+                          class="macos-input flex-1 min-w-0 h-7 px-2.5 font-mono text-xs"
+                        />
+                        <button
+                          type="button"
+                          onClick={handleTest}
+                          disabled={testing()}
+                          class="pico-btn"
+                        >
+                          {testing() ? t("settings.testing") : t("settings.testConn")}
+                        </button>
+                      </div>
+                    </div>
+
+                    {/* Secret Row */}
+                    <div class="macos-settings-row">
+                      <div class="font-medium text-[13px]">{t("settings.secret")}</div>
+                      <div class="flex items-center gap-2 shrink-0 w-72">
+                        <input
+                          type={showSecret() && !privacyMode() ? "text" : "password"}
+                          value={form().secret}
+                          onInput={(e) => {
+                            setTestResult(null);
+                            setForm({ ...form(), secret: e.currentTarget.value });
+                          }}
+                          placeholder={t("core.secret")}
+                          class="macos-input flex-1 min-w-0 h-7 px-2.5 font-mono text-xs"
+                        />
+                        <button
+                          type="button"
+                          disabled={privacyMode()}
+                          onClick={() => setShowSecret(!showSecret())}
+                          title={
+                            showSecret()
+                              ? t("settings.hideSecret")
+                              : t("settings.showSecret")
+                          }
+                          class="macos-icon-btn shrink-0 disabled:opacity-40"
+                          style={{ background: "var(--surface-control)" }}
+                        >
+                          <Show when={showSecret() && !privacyMode()} fallback={<EyeIcon />}>
+                            <EyeOffIcon />
+                          </Show>
+                        </button>
+                      </div>
+                    </div>
+
+                    <Show when={testResult()}>
+                      {(res) => (
+                        <div
+                          class="px-4 py-2 text-xs border-t"
+                          style={{
+                            "border-color": "var(--separator)",
+                            background: res().ok
+                              ? "var(--status-ok-soft)"
+                              : "var(--status-danger-soft)",
+                            color: res().ok ? "var(--status-ok)" : "var(--status-danger)",
+                          }}
+                        >
+                          {privacyMode() && !res().ok ? t("settings.testFail") : res().msg}
+                        </div>
+                      )}
+                    </Show>
+                  </div>
+
+                  <div class="flex items-center justify-end gap-3 pt-1">
+                    <button
+                      type="button"
+                      onClick={handleSaveConnection}
+                      class="pico-btn"
+                      data-primary="true"
+                    >
+                      {t("settings.save")}
+                    </button>
+                  </div>
+                </section>
+              </Show>
             </Match>
 
+            {/* TAB 3: MENU BAR */}
+            <Match when={settingsTab() === "menubar"}>
+              <MonitorPreferences />
+            </Match>
+
+            {/* TAB 4: APPEARANCE */}
             <Match when={settingsTab() === "appearance"}>
               <AppearanceSettings />
             </Match>
 
-            {/* TAB 4: DATA & STORAGE */}
+            {/* TAB 5: STORAGE */}
             <Match when={settingsTab() === "storage"}>
               {/* Disk Footprint Bar & Summary */}
               <section class="space-y-2">
                 <div class="flex items-center justify-between px-1">
-                  <span
-                    class="text-[11px] font-semibold uppercase tracking-wider"
-                    style={{ color: "var(--label-tertiary)" }}
-                  >
-                    {t("storage.section.overview")}
-                  </span>
+                  <h2 class="text-[13px] font-semibold">{t("storage.section.overview")}</h2>
                   <button
                     type="button"
                     onClick={() => void loadStorage()}
                     disabled={loadingStorage()}
-                    class="inline-flex items-center gap-1 text-[11px] font-medium cursor-pointer disabled:opacity-50"
+                    class="inline-flex items-center gap-1 text-[11.5px] font-medium cursor-pointer disabled:opacity-50"
                     style={{ color: "var(--label-secondary)" }}
                   >
                     <RefreshIcon
@@ -855,7 +718,7 @@ export function SettingsPage() {
                       </div>
                     </div>
                     <div
-                      class="text-[11px] text-right space-y-0.5"
+                      class="text-[11.5px] text-right space-y-0.5"
                       style={{ color: "var(--label-secondary)" }}
                     >
                       <div>
@@ -899,7 +762,7 @@ export function SettingsPage() {
                     />
                   </div>
 
-                  <div class="grid grid-cols-3 gap-2 text-[11px]">
+                  <div class="grid grid-cols-3 gap-2 text-[11.5px]">
                     <div class="flex items-center gap-1.5">
                       <span
                         class="w-2 h-2 rounded-full shrink-0"
@@ -933,8 +796,7 @@ export function SettingsPage() {
                         {t("storage.iconCache")}:
                       </span>
                       <span class="font-medium">
-                        {formatBytes(storage()?.iconsBytes ?? 0)} (
-                        {storage()?.iconsCount ?? 0})
+                        {formatBytes(storage()?.iconsBytes ?? 0)} ({storage()?.iconsCount ?? 0})
                       </span>
                     </div>
                   </div>
@@ -943,95 +805,36 @@ export function SettingsPage() {
 
               {/* Tiered Table Breakdown */}
               <section class="space-y-2">
-                <div
-                  class="px-1 text-[11px] font-semibold uppercase tracking-wider"
-                  style={{ color: "var(--label-tertiary)" }}
-                >
-                  {t("storage.tierTitle")}
-                </div>
+                <h2 class="px-1 text-[13px] font-semibold">{t("storage.tierTitle")}</h2>
 
-                <div class="macos-settings-group text-xs">
-                  <div
-                    class="grid grid-cols-12 gap-2 px-4 py-2 text-[10.5px] font-medium border-b"
-                    style={{
-                      background: "var(--surface-subtle)",
-                      "border-color": "var(--separator)",
-                      color: "var(--label-tertiary)",
-                    }}
-                  >
-                    <div class="col-span-5">{t("storage.col.table")}</div>
-                    <div class="col-span-5">{t("storage.col.desc")}</div>
-                    <div class="col-span-2 text-right">{t("storage.col.rows")}</div>
+                <div class="macos-settings-group text-xs tabular-nums">
+                  <div class="macos-settings-row">
+                    <span class="font-medium text-[13px]">{t("storage.table.minute")}</span>
+                    <span class="font-medium" style={{ color: "var(--label-secondary)" }}>
+                      {(storage()?.minuteRows ?? 0).toLocaleString()}
+                    </span>
+                  </div>
+                  <div class="macos-settings-row">
+                    <span class="font-medium text-[13px]">{t("storage.table.hour")}</span>
+                    <span class="font-medium" style={{ color: "var(--label-secondary)" }}>
+                      {(storage()?.hourRows ?? 0).toLocaleString()}
+                    </span>
+                  </div>
+                  <div class="macos-settings-row">
+                    <span class="font-medium text-[13px]">{t("storage.table.day")}</span>
+                    <span class="font-medium" style={{ color: "var(--label-secondary)" }}>
+                      {(storage()?.dayRows ?? 0).toLocaleString()}
+                    </span>
+                  </div>
+                  <div class="macos-settings-row">
+                    <span class="font-medium text-[13px]">{t("storage.table.process")}</span>
+                    <span class="font-medium" style={{ color: "var(--label-secondary)" }}>
+                      {(storage()?.processRows ?? 0).toLocaleString()}
+                    </span>
                   </div>
 
                   <div
-                    class="divide-y tabular-nums"
-                    style={{ "border-color": "var(--separator-subtle)" }}
-                  >
-                    <div
-                      class="grid grid-cols-12 gap-2 px-4 py-2.5 items-center"
-                      style={{ "border-color": "var(--separator-subtle)" }}
-                    >
-                      <div class="col-span-5 font-medium">{t("storage.table.minute")}</div>
-                      <div
-                        class="col-span-5"
-                        style={{ color: "var(--label-secondary)" }}
-                      >
-                        {t("storage.table.minuteDesc")}
-                      </div>
-                      <div class="col-span-2 text-right font-semibold">
-                        {(storage()?.minuteRows ?? 0).toLocaleString()}
-                      </div>
-                    </div>
-                    <div
-                      class="grid grid-cols-12 gap-2 px-4 py-2.5 items-center"
-                      style={{ "border-color": "var(--separator-subtle)" }}
-                    >
-                      <div class="col-span-5 font-medium">{t("storage.table.hour")}</div>
-                      <div
-                        class="col-span-5"
-                        style={{ color: "var(--label-secondary)" }}
-                      >
-                        {t("storage.table.hourDesc")}
-                      </div>
-                      <div class="col-span-2 text-right font-semibold">
-                        {(storage()?.hourRows ?? 0).toLocaleString()}
-                      </div>
-                    </div>
-                    <div
-                      class="grid grid-cols-12 gap-2 px-4 py-2.5 items-center"
-                      style={{ "border-color": "var(--separator-subtle)" }}
-                    >
-                      <div class="col-span-5 font-medium">{t("storage.table.day")}</div>
-                      <div
-                        class="col-span-5"
-                        style={{ color: "var(--label-secondary)" }}
-                      >
-                        {t("storage.table.dayDesc")}
-                      </div>
-                      <div class="col-span-2 text-right font-semibold">
-                        {(storage()?.dayRows ?? 0).toLocaleString()}
-                      </div>
-                    </div>
-                    <div
-                      class="grid grid-cols-12 gap-2 px-4 py-2.5 items-center"
-                      style={{ "border-color": "var(--separator-subtle)" }}
-                    >
-                      <div class="col-span-5 font-medium">{t("storage.table.process")}</div>
-                      <div
-                        class="col-span-5"
-                        style={{ color: "var(--label-secondary)" }}
-                      >
-                        {t("storage.table.processDesc")}
-                      </div>
-                      <div class="col-span-2 text-right font-semibold">
-                        {(storage()?.processRows ?? 0).toLocaleString()}
-                      </div>
-                    </div>
-                  </div>
-
-                  <div
-                    class="px-4 py-2.5 border-t flex flex-wrap items-center gap-4 text-[11px] tabular-nums"
+                    class="px-4 py-2.5 border-t flex flex-wrap items-center gap-4 text-[11.5px]"
                     style={{
                       "border-color": "var(--separator)",
                       background: "var(--surface-subtle)",
@@ -1039,31 +842,31 @@ export function SettingsPage() {
                     }}
                   >
                     <span>
-                      {t("storage.apps")}:{" "}
+                      {t("storage.apps")}{" "}
                       <strong style={{ color: "var(--label-primary)" }}>
                         {storage()?.appCount ?? 0}
                       </strong>
                     </span>
                     <span>
-                      {t("storage.processes")}:{" "}
+                      {t("storage.processes")}{" "}
                       <strong style={{ color: "var(--label-primary)" }}>
                         {storage()?.processCount ?? 0}
                       </strong>
                     </span>
                     <span>
-                      {t("storage.domains")}:{" "}
+                      {t("storage.domains")}{" "}
                       <strong style={{ color: "var(--label-primary)" }}>
                         {storage()?.domainCount ?? 0}
                       </strong>
                     </span>
                     <span>
-                      {t("storage.proxies")}:{" "}
+                      {t("storage.proxies")}{" "}
                       <strong style={{ color: "var(--label-primary)" }}>
                         {storage()?.proxyCount ?? 0}
                       </strong>
                     </span>
                     <span>
-                      {t("storage.rules")}:{" "}
+                      {t("storage.rules")}{" "}
                       <strong style={{ color: "var(--label-primary)" }}>
                         {storage()?.ruleCount ?? 0}
                       </strong>
@@ -1074,26 +877,11 @@ export function SettingsPage() {
 
               {/* Retention Policy */}
               <section class="space-y-2">
-                <div
-                  class="px-1 text-[11px] font-semibold uppercase tracking-wider"
-                  style={{ color: "var(--label-tertiary)" }}
-                >
-                  {t("storage.retentionTitle")}
-                </div>
+                <h2 class="px-1 text-[13px] font-semibold">{t("storage.retentionTitle")}</h2>
 
                 <div class="macos-settings-group text-xs">
                   <div class="macos-settings-row">
-                    <div class="min-w-0">
-                      <div class="font-medium text-[13px]">
-                        {t("storage.retentionMinute")}
-                      </div>
-                      <div
-                        class="mt-0.5 text-[11.5px]"
-                        style={{ color: "var(--label-secondary)" }}
-                      >
-                        {t("storage.retentionMinuteDesc")}
-                      </div>
-                    </div>
+                    <div class="font-medium text-[13px]">{t("storage.retentionMinute")}</div>
                     <div class="flex items-center gap-2 shrink-0">
                       <input
                         type="number"
@@ -1106,10 +894,10 @@ export function SettingsPage() {
                             retentionMinuteDays: Number(e.currentTarget.value) || 7,
                           })
                         }
-                        class="macos-input w-20 px-2.5 py-1.5 text-right tabular-nums"
+                        class="macos-input w-20 h-7 px-2.5 text-right tabular-nums"
                       />
                       <span
-                        class="w-8 text-[11.5px]"
+                        class="w-8 text-[12px]"
                         style={{ color: "var(--label-secondary)" }}
                       >
                         {t("storage.daysUnit")}
@@ -1118,17 +906,7 @@ export function SettingsPage() {
                   </div>
 
                   <div class="macos-settings-row">
-                    <div class="min-w-0">
-                      <div class="font-medium text-[13px]">
-                        {t("storage.retentionHour")}
-                      </div>
-                      <div
-                        class="mt-0.5 text-[11.5px]"
-                        style={{ color: "var(--label-secondary)" }}
-                      >
-                        {t("storage.retentionHourDesc")}
-                      </div>
-                    </div>
+                    <div class="font-medium text-[13px]">{t("storage.retentionHour")}</div>
                     <div class="flex items-center gap-2 shrink-0">
                       <input
                         type="number"
@@ -1141,10 +919,10 @@ export function SettingsPage() {
                             retentionHourDays: Number(e.currentTarget.value) || 90,
                           })
                         }
-                        class="macos-input w-20 px-2.5 py-1.5 text-right tabular-nums"
+                        class="macos-input w-20 h-7 px-2.5 text-right tabular-nums"
                       />
                       <span
-                        class="w-8 text-[11.5px]"
+                        class="w-8 text-[12px]"
                         style={{ color: "var(--label-secondary)" }}
                       >
                         {t("storage.daysUnit")}
@@ -1165,69 +943,40 @@ export function SettingsPage() {
                   <button
                     type="button"
                     onClick={handleSaveRetention}
-                    class="px-4 py-1.5 rounded-lg text-xs font-medium text-white cursor-pointer transition-opacity hover:opacity-90"
-                    style={{ background: "var(--accent)" }}
+                    class="pico-btn"
+                    data-primary="true"
                   >
                     {t("settings.save")}
                   </button>
                 </div>
               </section>
 
-              {/* Actionable Maintenance Operations */}
+              {/* Maintenance */}
               <section class="space-y-2">
-                <div
-                  class="px-1 text-[11px] font-semibold uppercase tracking-wider"
-                  style={{ color: "var(--label-tertiary)" }}
-                >
-                  {t("storage.maintTitle")}
-                </div>
+                <h2 class="px-1 text-[13px] font-semibold">{t("storage.maintTitle")}</h2>
 
                 <div class="macos-settings-group text-xs">
                   <div class="macos-settings-row">
-                    <div class="min-w-0">
-                      <div class="font-medium text-[13px]">{t("storage.openDir")}</div>
-                      <div
-                        class="mt-0.5 text-[11.5px]"
-                        style={{ color: "var(--label-secondary)" }}
-                      >
-                        {t("storage.openDirDesc")}
-                      </div>
-                    </div>
+                    <div class="font-medium text-[13px]">{t("storage.openDir")}</div>
                     <button
                       type="button"
                       onClick={() => void openDataDir()}
-                      class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium cursor-pointer shrink-0 transition-colors"
-                      style={{
-                        background: "var(--surface-control)",
-                        color: "var(--label-primary)",
-                      }}
+                      class="pico-btn"
                     >
-                      <FolderIcon />
+                      <FolderIcon class="size-3.5" />
                       <span>{t("storage.openDir")}</span>
                     </button>
                   </div>
 
                   <div class="macos-settings-row">
-                    <div class="min-w-0">
-                      <div class="font-medium text-[13px]">{t("storage.compact")}</div>
-                      <div
-                        class="mt-0.5 text-[11.5px]"
-                        style={{ color: "var(--label-secondary)" }}
-                      >
-                        {t("storage.compactDesc")}
-                      </div>
-                    </div>
+                    <div class="font-medium text-[13px]">{t("storage.compact")}</div>
                     <button
                       type="button"
                       onClick={handleCompactDb}
                       disabled={compacting()}
-                      class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium cursor-pointer disabled:opacity-50 shrink-0 transition-colors"
-                      style={{
-                        background: "var(--surface-control)",
-                        color: "var(--label-primary)",
-                      }}
+                      class="pico-btn"
                     >
-                      <CompactIcon />
+                      <CompactIcon class="size-3.5" />
                       <span>
                         {compacting() ? t("storage.compacting") : t("storage.compact")}
                       </span>
@@ -1235,26 +984,14 @@ export function SettingsPage() {
                   </div>
 
                   <div class="macos-settings-row">
-                    <div class="min-w-0">
-                      <div class="font-medium text-[13px]">{t("storage.clearIcons")}</div>
-                      <div
-                        class="mt-0.5 text-[11.5px]"
-                        style={{ color: "var(--label-secondary)" }}
-                      >
-                        {t("storage.clearIconsDesc")}
-                      </div>
-                    </div>
+                    <div class="font-medium text-[13px]">{t("storage.clearIcons")}</div>
                     <button
                       type="button"
                       onClick={handleClearIcons}
                       disabled={clearingIcons()}
-                      class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium cursor-pointer disabled:opacity-50 shrink-0 transition-colors"
-                      style={{
-                        background: "var(--surface-control)",
-                        color: "var(--label-primary)",
-                      }}
+                      class="pico-btn"
                     >
-                      <TrashIcon />
+                      <TrashIcon class="size-3.5" />
                       <span>
                         {clearingIcons()
                           ? t("storage.clearingIcons")

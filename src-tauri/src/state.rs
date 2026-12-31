@@ -3,7 +3,6 @@ use crate::collector::second_ring::SecondRingBuffer;
 use crate::config::AppSettings;
 use crate::core_manager::Core;
 use crate::db::coverage::LiveCoverageSnapshot;
-use crate::mihomo::models::SubscriptionInfoDto;
 use crate::sysproxy_mgr::SysProxyManager;
 use parking_lot::{Mutex, RwLock};
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -108,12 +107,6 @@ pub struct TrayHandles {
     pub quit_item: tauri::menu::MenuItem<tauri::Wry>,
     pub about_item: tauri::menu::MenuItem<tauri::Wry>,
     pub render_cache: Mutex<TrayRenderCache>,
-}
-
-#[derive(Debug, Clone)]
-pub struct LiveProfileQuota {
-    pub info: SubscriptionInfoDto,
-    pub fetched_at: i64,
 }
 
 pub const SWITCH_CHECK_TTL_SEC: i64 = 300;
@@ -322,8 +315,8 @@ pub struct AppState {
     pub sysproxy: Arc<SysProxyManager>,
     pub backend_mode: RwLock<String>,
     pub backend_mode_epoch: AtomicU64,
+    pub editing_profile: RwLock<Option<(String, String)>>,
     pub mode_switch_lock: tokio::sync::Mutex<()>,
-    pub live_profile_quotas: RwLock<FxHashMap<String, LiveProfileQuota>>,
     pub runtime: RwLock<LiveRuntimeStore>,
     pub wave_subs: RwLock<FxHashMap<u64, Channel<RealtimeWaveTick>>>,
     pub conn_subs: RwLock<FxHashMap<u64, ConnViewSub>>,
@@ -399,8 +392,8 @@ impl AppState {
             sysproxy,
             backend_mode: RwLock::new("Rule".to_string()),
             backend_mode_epoch: AtomicU64::new(0),
+            editing_profile: Default::default(),
             mode_switch_lock: tokio::sync::Mutex::new(()),
-            live_profile_quotas: RwLock::new(FxHashMap::default()),
             runtime: RwLock::new(LiveRuntimeStore::default()),
             wave_subs: RwLock::new(FxHashMap::default()),
             conn_subs: RwLock::new(FxHashMap::default()),

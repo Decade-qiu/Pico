@@ -32,7 +32,7 @@ import {
 } from "./filterStore";
 
 const [activePage, _setActivePage] = createSignal<NavPage>("overview");
-const [settingsTab, setSettingsTab] = createSignal<SettingsTab>("connection");
+const [settingsTab, setSettingsTab] = createSignal<SettingsTab>("general");
 const [windowVisible, setWindowVisible] = createSignal<boolean>(true);
 const [commandPaletteOpen, setCommandPaletteOpen] = createSignal<boolean>(false);
 const [exportPreviewOpen, setExportPreviewOpen] = createSignal<boolean>(false);

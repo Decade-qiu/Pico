@@ -181,9 +181,6 @@ pub struct SubscriptionInfoDto {
 pub struct SubscriptionCardDto {
     pub id: String,
     pub name: String,
-    pub source: String,
-    pub is_active: bool,
-    pub can_native_update: bool,
     pub updated_at: Option<i64>,
     pub node_count: Option<u32>,
     pub subscription_info: Option<SubscriptionInfoDto>,
@@ -196,7 +193,6 @@ pub struct ProxiesSnapshotDto {
     pub groups: Vec<ProxyNodeDto>,
     pub nodes: HashMap<String, ProxyNodeDto>,
     pub subscriptions: Vec<SubscriptionCardDto>,
-    pub client_app_detected: Option<String>,
 }
 
 #[cfg(test)]

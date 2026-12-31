@@ -446,6 +446,9 @@ pub fn show_or_create_main_window(app: &AppHandle) -> Result<(), String> {
 }
 
 pub(crate) fn detach_main_window(state: &AppState) {
+    // A destroyed WebView may not run Solid cleanup. The next update tick
+    // resumes deferred downloads after checking persisted file edits.
+    state.editing_profile.write().take();
     state.monitor.cancel_process_grace();
     state.readers.set_visible(false);
     state.monitor.visibility(false);

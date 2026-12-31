@@ -25,7 +25,9 @@ serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }
 serde_yaml = "0.9"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync", "net", "process", "io-util", "signal"] }
-reqwest = { version = "0.12", default-features = false, features = ["json", "native-tls"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "native-tls", "gzip", "deflate"] }
+base64 = "0.22"
+flate2 = "1"
 tokio-tungstenite = { version = "0.24", features = ["native-tls"] }
 futures-util = { version = "0.3", default-features = false, features = ["std", "sink"] }
 url = "2"
@@ -36,6 +38,7 @@ psl = "2"
 parking_lot = "0.12"
 tempfile = "3"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+boa_engine = "0.22.0"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 window-vibrancy = "0.5"

@@ -115,9 +115,14 @@ export default function MonitorPreferences() {
       <div class="res-row px-1">
         <h2>{label("settings")}</h2>
         <Show when={cfg().version === 1}>
-          <button class="res-link" onClick={() => change(defaultMonitor)}>
-            {label("reset")}
-          </button>
+          <div class="flex items-center gap-3">
+            <button class="res-link" disabled={caps.loading} onClick={() => void refetch(true)}>
+              {label("retry")}
+            </button>
+            <button class="res-link" onClick={() => change(defaultMonitor)}>
+              {label("reset")}
+            </button>
+          </div>
         </Show>
       </div>
       <Show when={cfg().version === 1} fallback={<p>{label("future")}</p>}>
@@ -311,17 +316,14 @@ export default function MonitorPreferences() {
             </label>
           </div>
         </div>
-        <div class="res-row px-1">
-          <p class="res-muted">
-            {label("tip")} {!graphics() && !caps.loading ? label("fallback") : ""}
-            <br />
-            {caps()?.sensorState === "denied" && label("denied") + " · "}
-            {caps()?.sensors.some((key) => key.startsWith("fan")) ? label("fan") + " · RPM" : label("noFan")}
-          </p>
-          <button class="res-link" disabled={caps.loading} onClick={() => void refetch(true)}>
-            {label("retry")}
-          </button>
-        </div>
+        <Show when={caps()?.sensorState === "denied" || (!graphics() && !caps.loading)}>
+          <div class="res-row px-1">
+            <p class="res-muted">
+              {caps()?.sensorState === "denied" ? label("denied") : ""}
+              {!graphics() && !caps.loading ? (caps()?.sensorState === "denied" ? " · " : "") + label("fallback") : ""}
+            </p>
+          </div>
+        </Show>
         <Show when={failed()}>
           <p role="alert" class="res-error">
             {label("failed")}

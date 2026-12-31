@@ -222,6 +222,15 @@
   background: var(--surface-elevated);
   padding: 3px 6px;
   max-width: 190px;
+  outline: none;
+}
+.res-scroll select:focus,
+.res-scroll select:focus-visible,
+.res-config select:focus,
+.res-config select:focus-visible {
+  outline: none;
+  box-shadow: none;
+  border-color: var(--popover-border);
 }
 .res-table-wrap {
   margin: 10px 0;
@@ -287,8 +296,8 @@
   scroll-margin-top: 12px;
 }
 .res-config h2 {
-  color: var(--label-secondary);
-  font-size: 12px;
+  color: var(--label-primary);
+  font-size: 13px;
   font-weight: 600;
 }
 .res-config button:disabled {

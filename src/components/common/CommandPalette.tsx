@@ -41,6 +41,7 @@ import {
   togglePrivacyMode,
 } from "../../stores/privacyStore";
 import { proxiesSnapshot, setProxySearch } from "../../stores/proxiesStore";
+import { openGlobalEditor } from "../../stores/profilesStore";
 import {
   auditContext, auditProtocol, clearAuditFilters, refreshAudit,
   setAuditIntent, setAuditProtocol, setAuditSearch,
@@ -272,6 +273,42 @@ export function CommandPalette() {
         },
       },
       {
+        key: "act:profiles",
+        section: "action",
+        title: t("cmd.action.goProfiles"),
+        run: () => {
+          setActivePage("profiles");
+          closeCommandPalette();
+        },
+      },
+      {
+        key: "act:global-rules",
+        section: "action",
+        title: t("cmd.action.globalRules"),
+        run: () => {
+          openGlobalEditor("rules");
+          closeCommandPalette();
+        },
+      },
+      {
+        key: "act:global-merge",
+        section: "action",
+        title: t("cmd.action.globalMerge"),
+        run: () => {
+          openGlobalEditor("merge");
+          closeCommandPalette();
+        },
+      },
+      {
+        key: "act:global-script",
+        section: "action",
+        title: t("cmd.action.globalScript"),
+        run: () => {
+          openGlobalEditor("script");
+          closeCommandPalette();
+        },
+      },
+      {
         key: "act:settings",
         section: "action",
         title: t("cmd.action.goSettings"),
@@ -484,6 +521,7 @@ export function CommandPalette() {
     if (!needle) return all.slice(0, 7);
     return all.filter(
       (a) =>
+        (a.key === "act:proxies" && /^(节点|node|nodes)$/.test(needle)) ||
         a.title.toLowerCase().includes(needle) ||
         (a.badge ?? "").toLowerCase().includes(needle)
     );

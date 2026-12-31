@@ -1,6 +1,7 @@
-mod digest;
+pub(crate) mod digest;
+pub(crate) mod geo;
 mod process;
-mod profile;
+pub(crate) mod profile;
 pub mod storage;
 mod verify;
 
@@ -22,6 +23,8 @@ use storage::*;
 use tokio::sync::{mpsc, watch, Mutex};
 
 type Result<T> = std::result::Result<T, String>;
+#[cfg(test)]
+type GeoHook = fn(&Path) -> Result<()>;
 
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -61,6 +64,8 @@ pub struct Core {
     fault: parking_lot::Mutex<Option<&'static str>>,
     #[cfg(test)]
     fault_for_version: parking_lot::Mutex<Option<(String, &'static str)>>,
+    #[cfg(test)]
+    pub geo_hook: parking_lot::Mutex<Option<GeoHook>>,
 }
 
 impl Core {
@@ -110,6 +115,8 @@ impl Core {
             fault: Default::default(),
             #[cfg(test)]
             fault_for_version: Default::default(),
+            #[cfg(test)]
+            geo_hook: Default::default(),
         }
     }
     pub fn status(&self) -> Status {
@@ -117,7 +124,7 @@ impl Core {
         status.diagnostics = self.log.lock().iter().rev().take(12).cloned().collect();
         status
     }
-    fn update(&self, f: impl FnOnce(&mut Status)) {
+    pub(crate) fn update(&self, f: impl FnOnce(&mut Status)) {
         let mut s = self.status.write();
         f(&mut s);
         s.seq += 1;
@@ -175,6 +182,15 @@ impl Core {
             child.stop().await
         }
     }
+}
+
+#[derive(Clone, serde::Serialize, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct ActiveRuntimeYaml {
+    pub yaml: String,
+    pub mode: String,
+    pub port: u16,
+    pub revision: String,
 }
 
 impl AppState {
@@ -508,8 +524,14 @@ impl AppState {
         self.expect_core(generation)?;
         let _permit = self.core.imports.try_acquire().map_err(|_| "busy")?;
         let (bytes, source) = match (local, url) {
-            (Some(text), None) => (text.into_bytes(), "local"),
-            (None, Some(link)) => (profile::download(&link).await?, "remote"),
+            (Some(text), None) => (
+                text.trim_start_matches('\u{feff}').as_bytes().to_vec(),
+                "local",
+            ),
+            (None, Some(link)) => (
+                profile::decode_subscription(&profile::download(&link).await?)?,
+                "remote",
+            ),
             _ => return Err("invalid_source".into()),
         };
         let force_always = self.settings.read().core_find_process_mode != "profile";
@@ -522,6 +544,7 @@ impl AppState {
         self.expect_core(generation)?;
         let root = &self.app_data_dir;
         init_dirs(root)?;
+        crate::profiles::migrate_legacy(root)?;
         let mut index = Index::load(root)?;
         profile::store(root, &draft, &bytes)?;
         index.draft = Some(draft.clone());
@@ -582,7 +605,25 @@ impl AppState {
         requested_port: Option<u16>,
     ) -> Result<Status> {
         let _guard = self.mode_switch_lock.lock().await;
+        self.activate_locked(generation, draft, restart, requested_port, None)
+            .await
+    }
+
+    // Caller holds mode_switch_lock through catalog commit and selection restore.
+    pub(crate) async fn activate_locked(
+        &self,
+        generation: u64,
+        draft: Option<String>,
+        restart: bool,
+        requested_port: Option<u16>,
+        mut saved: Option<(Draft, &mut crate::profiles::Catalog)>,
+    ) -> Result<Status> {
         self.expect_core(generation)?;
+        let previous = if saved.is_some() {
+            Some(crate::profiles::Catalog::load(&self.app_data_dir)?)
+        } else {
+            None
+        };
         self.core.update(|s| {
             s.busy = true;
             s.error = None;
@@ -590,7 +631,17 @@ impl AppState {
             s.owner_conflict = false;
             s.owner_orphan = false;
         });
-        let result = self.apply_version(draft, restart, requested_port).await;
+        let mut result = self
+            .apply_version(draft, restart, requested_port, &mut saved)
+            .await;
+        if let (Err(_), Some(mut old), Some((_, catalog))) = (&result, previous, saved) {
+            if old.serial != catalog.serial {
+                old.serial = catalog.serial;
+                if old.commit(&self.app_data_dir).is_err() {
+                    result = Err("rollback_failed".into());
+                }
+            }
+        }
         let (candidate_port, owner_conflict, owner_orphan) = match &result {
             Err(err) => {
                 if let Ok(index) = Index::load(&self.app_data_dir) {
@@ -696,6 +747,20 @@ impl AppState {
         checked_bytes(&runtime(&home, &v.id), &v.yaml_hash)
     }
 
+    /// Return the exact rendered runtime YAML currently handed to the managed Mihomo core (read-only).
+    pub fn read_active_runtime_yaml(&self) -> Result<ActiveRuntimeYaml> {
+        let index = Index::load(&self.app_data_dir)?;
+        let active = index.active.ok_or("no_version")?;
+        let bytes = self.runtime_yaml_bytes(&active)?;
+        let yaml = String::from_utf8(bytes).map_err(|_| "yaml")?;
+        Ok(ActiveRuntimeYaml {
+            yaml,
+            mode: active.mode,
+            port: active.port,
+            revision: active.id,
+        })
+    }
+
     fn version_bytes(&self, v: &Version) -> Result<Vec<u8>> {
         let yaml = self.runtime_yaml_bytes(v)?;
         let home = self.app_data_dir.join("mihomo");
@@ -743,6 +808,7 @@ impl AppState {
         draft: Option<String>,
         restart: bool,
         requested_port: Option<u16>,
+        saved: &mut Option<(Draft, &mut crate::profiles::Catalog)>,
     ) -> Result<()> {
         let root = &self.app_data_dir;
         init_dirs(root)?;
@@ -763,7 +829,12 @@ impl AppState {
         };
         let force_always = self.settings.read().core_find_process_mode != "profile";
         let (v, bytes) = if let Some(id) = draft {
-            let d = index.draft.as_ref().filter(|d| d.id == id).ok_or("stale")?;
+            let d = saved
+                .as_ref()
+                .map(|(draft, _)| draft)
+                .or(index.draft.as_ref())
+                .filter(|d| d.id == id)
+                .ok_or("stale")?;
             if let Some(e) = &d.issue {
                 return Err(e.clone());
             }
@@ -776,6 +847,10 @@ impl AppState {
                 let bytes = self.runtime_yaml_bytes(&v)?;
                 if !profile::needs_process_mode_rerender(root, &v, &bytes, force_always) {
                     if !restart && running.as_ref().is_some_and(Running::alive) {
+                        if let Some((_, catalog)) = saved {
+                            catalog.commit(root)?;
+                            return Ok(());
+                        }
                         next.draft = None;
                         next.commit(root)?;
                         self.core.update(|s| s.draft = None);
@@ -809,7 +884,7 @@ impl AppState {
                 // that skips specific destination-port rules for this check.
                 if old.is_some_and(|a| a.draft.id != v.draft.id) {
                     let doc = serde_yaml::from_slice(&bytes).map_err(|_| "yaml")?;
-                    if !verify::allows_loopback(&doc, &v.mode, 0) {
+                    if !verify::allows_loopback_with_selected(&doc, &v.mode, 0, Some(&v.selected)) {
                         return Err("unverified".into());
                     }
                 }
@@ -980,6 +1055,9 @@ impl AppState {
             }
             next.active = Some(v.clone());
             let committed_index = index.active.as_ref().is_none_or(|a| a.id != v.id) || clear_draft;
+            if let Some((_, catalog)) = saved {
+                catalog.commit(root)?;
+            }
             if committed_index {
                 #[cfg(test)]
                 self.inject_fault("storage")?;
@@ -1193,7 +1271,6 @@ impl AppState {
             self.change_endpoint(Some(child.endpoint.clone()), Source::Managed);
         }
         self.core.discovered.write().clear();
-        self.live_profile_quotas.write().clear();
         self.display_mode(&v.mode);
         let can_return = !self.settings.read().controller_url.is_empty();
         self.core.update(|s| {
@@ -1329,6 +1406,92 @@ impl AppState {
         result
     }
 
+    pub fn geo_status(&self) -> geo::GeoStatus {
+        let home = self.app_data_dir.join("mihomo");
+        let can_update = self.settings.read().source == Source::Managed && self.core.ready();
+        geo::status(&home, can_update, vec![])
+    }
+
+    async fn invoke_geo_updater(&self, home: &Path) -> Result<()> {
+        #[cfg(test)]
+        if let Some(hook) = *self.core.geo_hook.lock() {
+            return hook(home);
+        }
+        let _ = home;
+        let endpoint = self.core.target()?;
+        endpoint
+            .client
+            .update_geo()
+            .await
+            .map_err(|_| "geo_update".into())
+    }
+
+    async fn reload_after_geo(&self, version: &Version, bytes: &[u8]) -> Result<()> {
+        let mut slot = self.core.running.lock().await;
+        tokio::time::timeout(
+            Duration::from_secs(12),
+            self.run_checked(&mut slot, version, bytes),
+        )
+        .await
+        .map_err(|_| "probe_timeout")??;
+        Ok(())
+    }
+
+    pub async fn update_geo(&self, generation: u64) -> Result<geo::GeoStatus> {
+        let _guard = self.mode_switch_lock.lock().await;
+        self.expect_core(generation)?;
+        if self.settings.read().source != Source::Managed {
+            return Err("geo_core_required".into());
+        }
+        if !self.core.ready() {
+            return Err("geo_core_required".into());
+        }
+        let root = &self.app_data_dir;
+        let home = root.join("mihomo");
+        let index = Index::load(root)?;
+        let version = index
+            .active
+            .clone()
+            .ok_or_else(|| "no_version".to_string())?;
+        let bytes = self.runtime_yaml_bytes(&version)?;
+        let required = geo::required_files(&bytes);
+        let snapshot = geo::snapshot(&home)?;
+        self.core.update(|s| {
+            s.busy = true;
+            s.error = None;
+        });
+        let outcome: Result<Vec<String>> = async {
+            self.invoke_geo_updater(&home).await?;
+            let changed = geo::inspect_after_update(&home, &required)?;
+            self.reload_after_geo(&version, &bytes).await?;
+            geo::commit_update(&home, &changed)?;
+            Ok(changed)
+        }
+        .await;
+        let result = match outcome {
+            Ok(changed) => Ok(geo::status(&home, true, changed)),
+            Err(err) => {
+                let restored = geo::restore(&home, &snapshot);
+                let reloaded = if restored.is_ok() {
+                    self.reload_after_geo(&version, &bytes).await
+                } else {
+                    Err("rollback_failed".into())
+                };
+                let _ = geo::set_error(&home, err.as_str());
+                if restored.is_err() || reloaded.is_err() {
+                    self.core.update(|s| {
+                        s.busy = false;
+                        s.error = Some("rollback_failed".into());
+                    });
+                    return Err("rollback_failed".into());
+                }
+                Err(err)
+            }
+        };
+        self.core.update(|s| s.busy = false);
+        result
+    }
+
     async fn activate_previous(&self, generation: u64) -> Result<()> {
         let _guard = self.mode_switch_lock.lock().await;
         self.expect_core(generation)?;
@@ -1369,6 +1532,9 @@ impl AppState {
                 next.active = Some(prev.clone());
                 next.previous = None;
                 next.commit(root)?;
+                // Never tear down a recovered core because its catalog is
+                // unavailable. Reconciliation retries on the next catalog read.
+                let _ = crate::profiles::bind_active(root, &prev.draft.id);
                 self.publish_version(&prev, running.as_ref().unwrap(), local, next.draft.clone());
                 Ok::<Index, String>(next)
             }

@@ -914,6 +914,33 @@ rules:
     assert!(verify::allows_loopback(&realistic, "rule", 12345));
     assert!(!verify::allows_loopback(&realistic, "rule", 443));
 
+    // GEOIP country codes before GEOIP,LAN/PRIVATE and select groups defaulting to DIRECT.
+    let country_and_group = parse_yaml(
+        "proxy-groups:
+  - { name: DirectGroup, type: select, proxies: [DIRECT, p1] }
+  - { name: ProxyGroup, type: select, proxies: [p1, DIRECT] }
+rules:
+  - SRC-IP-CIDR,192.168.1.0/24,ProxyGroup
+  - GEOIP,CN,DirectGroup,no-resolve
+  - GEOIP,PRIVATE,DirectGroup,no-resolve
+  - MATCH,ProxyGroup",
+    );
+    assert!(verify::allows_loopback(&country_and_group, "rule", 0));
+    let mut switched = std::collections::BTreeMap::new();
+    switched.insert("DirectGroup".to_string(), "p1".to_string());
+    assert!(!verify::allows_loopback_with_selected(
+        &country_and_group,
+        "rule",
+        0,
+        Some(&switched)
+    ));
+    let no_loopback_rule = parse_yaml(
+        "rules:
+  - GEOIP,CN,DIRECT,no-resolve
+  - MATCH,ProxyGroup",
+    );
+    assert!(!verify::allows_loopback(&no_loopback_rule, "rule", 0));
+
     // Classical/ipcidr rule-set or PROCESS-NAME before loopback rule must remain conservative.
     let classical = parse_yaml(
         "rule-providers:
@@ -965,6 +992,10 @@ rules:
     let second = activate(&s, &next_cfg).await.unwrap();
     assert_eq!(first.instance, second.instance);
     assert!(second.local_verified);
+    let runtime_yaml = s.read_active_runtime_yaml().unwrap();
+    assert_eq!(runtime_yaml.port, second.port.unwrap());
+    assert!(runtime_yaml.yaml.contains("bind-address: 127.0.0.1"));
+    assert!(runtime_yaml.yaml.contains("GEOIP,LAN,DIRECT,no-resolve"));
     request(second.port.unwrap(), echo.port, "").await;
     // Unverifiable policy still cannot overwrite a working profile.
     assert_eq!(
@@ -2669,4 +2700,261 @@ async fn review_pass2_index_rollback_and_provider_verified_rollback_bg_refresh_p
         Some("NodeC")
     );
     offline.core.stop().await;
+}
+
+fn rewrite_geosite_same_bytes(home: &Path) -> Result<()> {
+    let path = home.join("geosite.dat");
+    let bytes = fs::read(&path).map_err(|_| "geo")?;
+    atomic(&path, &bytes)
+}
+
+fn corrupt_geosite(home: &Path) -> Result<()> {
+    atomic(&home.join("geosite.dat"), b"broken-geo")
+}
+
+fn corrupt_geosite_then_fail(home: &Path) -> Result<()> {
+    atomic(&home.join("geosite.dat"), b"broken-geo")?;
+    Err("geo_update".into())
+}
+
+#[tokio::test]
+async fn geo_update_keeps_rules_and_restores_partial_failure() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let echo = serve(None, None).await;
+    let geo_yaml = "rules:\n  - IP-CIDR,127.0.0.1/32,DIRECT,no-resolve\n  - GEOSITE,google,DIRECT\n  - MATCH,DIRECT\n";
+    let s = app(root);
+    activate(&s, geo_yaml).await.unwrap();
+    let port = s.core.status().port.unwrap();
+    let geo_path = root.join("mihomo/geosite.dat");
+    let before = fs::read(&geo_path).unwrap();
+    request(port, echo.port, "").await;
+
+    *s.core.geo_hook.lock() = Some(rewrite_geosite_same_bytes);
+    let updated = s.update_geo(s.core.generation()).await.unwrap();
+    assert!(updated.can_update);
+    assert_eq!(fs::read(&geo_path).unwrap(), before);
+    request(port, echo.port, "").await;
+
+    *s.core.geo_hook.lock() = Some(corrupt_geosite);
+    let err = s.update_geo(s.core.generation()).await.unwrap_err();
+    assert_eq!(err, "geo_invalid");
+    assert_eq!(fs::read(&geo_path).unwrap(), before);
+    assert!(s.core.ready());
+    request(port, echo.port, "").await;
+
+    *s.core.geo_hook.lock() = Some(corrupt_geosite_then_fail);
+    let err = s.update_geo(s.core.generation()).await.unwrap_err();
+    assert_eq!(err, "geo_update");
+    assert_eq!(fs::read(&geo_path).unwrap(), before);
+    assert!(s.core.ready());
+    request(port, echo.port, "").await;
+    s.core.stop().await;
+}
+
+#[test]
+fn updated_geo_files_are_not_replaced_by_bundled_pins() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("mihomo");
+    fs::create_dir_all(&home).unwrap();
+    let custom = vec![7u8; 2048];
+    atomic(&home.join("geosite.dat"), &custom).unwrap();
+    crate::core_manager::geo::record_file(&home, "geosite.dat", "update").unwrap();
+    let bundle = Path::new(env!("CARGO_MANIFEST_DIR")).join("resources/geo");
+    let version = Version {
+        draft: Draft {
+            id: "0".repeat(64),
+            source: "local".into(),
+            nodes: 0,
+            groups: 0,
+            rules: 1,
+            providers: 0,
+            overrides: vec![],
+            process_mode: "always".into(),
+            issue: None,
+        },
+        id: "1".repeat(64),
+        yaml_hash: "2".repeat(64),
+        manifest: env!("PICO_MANIFEST_HASH").into(),
+        port: 17890,
+        mode: "rule".into(),
+        selected: Default::default(),
+        caches: vec![],
+    };
+    process::geo(
+        &home,
+        &bundle,
+        &version,
+        b"rules:\n- GEOSITE,google,DIRECT\n",
+    )
+    .unwrap();
+    assert_eq!(fs::read(home.join("geosite.dat")).unwrap(), custom);
+}
+
+#[tokio::test]
+async fn saved_profiles_switch_only_after_confirmation_and_rollback_both_indexes() {
+    use crate::profiles::{self, Catalog, Change, ProfileOptions};
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let s = app(root);
+    let yaml="mode: rule\nproxies: []\nproxy-groups: [{name: route, type: select, proxies: [DIRECT, REJECT]}]\nrules: ['IP-CIDR,127.0.0.0/8,DIRECT,no-resolve','MATCH,route']\n";
+    let source = serve(None, Some(yaml.into())).await;
+    let url = format!("http://127.0.0.1:{}/source", source.port);
+    let gen = s.core.generation();
+    let uid = profiles::create_remote(&s, &url, Default::default(), false, gen)
+        .await
+        .unwrap();
+    let copy = profiles::create_remote(&s, &url, Default::default(), true, gen)
+        .await
+        .unwrap();
+    let other =
+        profiles::create_remote(&s, &format!("{url}?third"), Default::default(), false, gen)
+            .await
+            .unwrap();
+    profiles::import_local_bytes(root, "local", yaml.as_bytes()).unwrap();
+    assert_eq!(Catalog::load(root).unwrap().items.len(), 4);
+    assert!(s.core.target().is_err());
+    let first = profiles::preview_saved(root, &uid, true, gen)
+        .await
+        .unwrap();
+    profiles::confirm(&s, &uid, &first.preview_token, &first.revision, gen)
+        .await
+        .unwrap();
+    assert_eq!(
+        profiles::delete_profile(root, &uid).unwrap_err(),
+        "profile_active"
+    );
+    let gen = s.core.generation();
+    let old = Index::load(root).unwrap().active.unwrap();
+    profiles::save_selection(root, &uid, "route", "REJECT").unwrap();
+    profiles::refresh(&s, &other, gen, false).await.unwrap();
+    assert_eq!(s.core.generation(), gen);
+    let before = Catalog::load(root).unwrap().get(&uid).unwrap().clone();
+    let replacement = serve(None, Some(yaml.replace("MATCH,route", "MATCH,DIRECT"))).await;
+    let new_url = format!("http://127.0.0.1:{}/other", replacement.port);
+    let change = || Change::Replace {
+        url: new_url.clone(),
+        options: ProfileOptions::default(),
+    };
+    let preview = profiles::preview_change(&s, &uid, &before.version(), change(), gen)
+        .await
+        .unwrap();
+    assert_eq!(
+        Catalog::load(root).unwrap().get(&uid).unwrap().url,
+        before.url
+    );
+    *s.core.fault.lock() = Some("storage");
+    assert!(
+        profiles::confirm(&s, &uid, &preview.preview_token, &preview.revision, gen)
+            .await
+            .is_err()
+    );
+    assert_eq!(Index::load(root).unwrap().active.unwrap().id, old.id);
+    let restored = Catalog::load(root).unwrap();
+    assert_eq!(restored.current.as_ref(), Some(&uid));
+    assert_eq!(restored.get(&uid).unwrap().url, before.url);
+    assert_eq!(restored.get(&uid).unwrap().selected, before.selected);
+    let gen = s.core.generation();
+    let preview = profiles::preview_change(&s, &uid, &before.version(), change(), gen)
+        .await
+        .unwrap();
+    profiles::confirm(&s, &uid, &preview.preview_token, &preview.revision, gen)
+        .await
+        .unwrap();
+    let replaced = Catalog::load(root).unwrap();
+    assert_eq!(replaced.get(&uid).unwrap().url.as_ref(), Some(&new_url));
+    assert!(replaced.get(&uid).unwrap().selected.is_empty());
+    assert_eq!(replaced.get(&copy).unwrap().url, before.url);
+    s.core.stop().await;
+    source.task.abort();
+    replacement.task.abort();
+}
+
+#[tokio::test]
+async fn subscription_refresh_applies_latest_download_only_after_matching_editor_closes() {
+    use crate::profiles::{self, Catalog};
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let s = app(root);
+    let original = "mode: rule\nrules: ['MATCH,DIRECT']\n";
+    let (source, body) = watch::channel(original.to_owned());
+    let server = TcpListener::bind((LOCAL, 0)).await.unwrap();
+    let url = format!("http://{}/source", server.local_addr().unwrap());
+    let task = tokio::spawn(async move {
+        while let Ok((mut stream, _)) = server.accept().await {
+            let mut buf = [0; 4096];
+            let _ = stream.read(&mut buf).await.unwrap();
+            let data = body.borrow().clone();
+            let response = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nProfile-Update-Interval: 1\r\nConnection: close\r\n\r\n{data}", data.len());
+            stream.write_all(response.as_bytes()).await.unwrap();
+        }
+    });
+    let gen = s.core.generation();
+    let uid = profiles::create_remote(&s, &url, Default::default(), false, gen)
+        .await
+        .unwrap();
+    let other = profiles::create_remote(&s, &url, Default::default(), true, gen)
+        .await
+        .unwrap();
+    let first = profiles::preview_saved(root, &uid, true, gen)
+        .await
+        .unwrap();
+    profiles::confirm(&s, &uid, &first.preview_token, &first.revision, gen)
+        .await
+        .unwrap();
+    let active_id = || Index::load(root).unwrap().active.unwrap().draft.id;
+    let initial = active_id();
+    let version =
+        |site: &str| format!("mode: rule\nrules: ['DOMAIN,{site}.test,REJECT','MATCH,DIRECT']\n");
+    source.send_replace(version("one"));
+    profiles::refresh(&s, &other, s.core.generation(), false)
+        .await
+        .unwrap();
+    assert_eq!(active_id(), initial);
+    let mut catalog = Catalog::load(root).unwrap();
+    assert!(!catalog.get(&other).unwrap().runtime_outdated);
+    // Simulate an old pendingReview marker left behind by a prior release.
+    let current = catalog.get_mut(&uid).unwrap();
+    current.runtime_outdated = true;
+    current.next_attempt_at = Some(0);
+    catalog.commit(root).unwrap();
+    profiles::refresh(&s, &uid, s.core.generation(), true)
+        .await
+        .unwrap();
+    let running = active_id();
+    assert_ne!(running, initial);
+    let snapshot = Catalog::load(root).unwrap();
+    assert!(!snapshot.get(&uid).unwrap().runtime_outdated);
+    assert!(snapshot.materialized.unwrap().applied_at.is_some());
+    profiles::refresh(&s, &uid, s.core.generation(), false)
+        .await
+        .unwrap();
+    assert_eq!(active_id(), running);
+    profiles::set_editing(&s, &uid, "old", true).await.unwrap();
+    source.send_replace(version("two"));
+    profiles::refresh(&s, &uid, s.core.generation(), false)
+        .await
+        .unwrap();
+    profiles::set_editing(&s, &uid, "new", true).await.unwrap();
+    profiles::set_editing(&s, &uid, "old", false).await.unwrap();
+    let latest = version("three");
+    source.send_replace(latest.clone());
+    profiles::refresh(&s, &uid, s.core.generation(), false)
+        .await
+        .unwrap();
+    let list = Catalog::load(root).unwrap().summaries(root);
+    let item = list.items.iter().find(|p| p.uid == uid).unwrap();
+    assert!(item.deferred && !item.conflict);
+    assert_eq!(active_id(), running);
+    task.abort();
+    // The server is gone. Closing the editor must use the stored bytes.
+    profiles::set_editing(&s, &uid, "new", false).await.unwrap();
+    let catalog = Catalog::load(root).unwrap();
+    let item = catalog.get(&uid).unwrap();
+    assert_eq!(item.revision, digest::digest(latest.as_bytes()));
+    assert!(item.versions.incoming.is_none());
+    assert!(item.next_attempt_at.unwrap() > profiles::now_ts());
+    assert_ne!(active_id(), running);
+    assert_eq!(active_id(), catalog.materialized.unwrap().draft_id);
+    s.core.stop().await;
 }

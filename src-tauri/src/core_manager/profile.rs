@@ -45,7 +45,7 @@ pub async fn download(url: &str) -> Result<Vec<u8>> {
     let origin = url.origin();
     let client = reqwest::Client::builder()
         .no_proxy()
-        .user_agent("Pico/mihomo")
+        .user_agent("clash.meta")
         .timeout(Duration::from_secs(15))
         .redirect(reqwest::redirect::Policy::custom(move |a| {
             if a.previous().len() > 3
@@ -101,11 +101,87 @@ fn inspect(v: &Value, depth: u8, budget: &mut usize, remaining: &mut usize) -> R
     }
     Ok(())
 }
-fn parse(bytes: &[u8]) -> Result<Value> {
+pub(crate) fn clash_mapping(value: &Value) -> bool {
+    value["proxies"].is_sequence()
+        || value["proxy-providers"].is_mapping()
+        || value["rules"].is_sequence()
+}
+
+fn strip_bom_bytes(bytes: &[u8]) -> Result<Vec<u8>> {
+    let body = std::str::from_utf8(bytes)
+        .map_err(|_| "yaml")?
+        .trim_start_matches('\u{feff}');
+    Ok(body.as_bytes().to_vec())
+}
+
+fn inflate(bytes: &[u8]) -> Result<Vec<u8>> {
+    use std::io::Read;
+    if bytes.len() >= 2 && bytes[0] == 0x1f && bytes[1] == 0x8b {
+        let mut decoder = flate2::read::GzDecoder::new(bytes).take(LIMIT as u64 + 1);
+        let mut out = Vec::new();
+        decoder.read_to_end(&mut out).map_err(|_| "yaml")?;
+        if out.len() > LIMIT {
+            return Err("too_large".into());
+        }
+        return Ok(out);
+    }
+    if bytes.len() >= 2 && bytes[0] == 0x78 && matches!(bytes[1], 0x01 | 0x9c | 0xda) {
+        let mut decoder = flate2::read::ZlibDecoder::new(bytes).take(LIMIT as u64 + 1);
+        let mut out = Vec::new();
+        decoder.read_to_end(&mut out).map_err(|_| "yaml")?;
+        if out.len() > LIMIT {
+            return Err("too_large".into());
+        }
+        return Ok(out);
+    }
+    Ok(bytes.to_vec())
+}
+
+fn decode_base64_text(bytes: &[u8]) -> Result<Vec<u8>> {
+    let text = std::str::from_utf8(bytes).map_err(|_| "yaml")?.trim();
+    let compact: String = text.chars().filter(|c| !c.is_whitespace()).collect();
+    if compact.is_empty() {
+        return Err("yaml".into());
+    }
+    let decoded = base64::Engine::decode(&base64::engine::general_purpose::STANDARD, &compact)
+        .or_else(|_| base64::Engine::decode(&base64::engine::general_purpose::URL_SAFE, &compact))
+        .or_else(|_| {
+            base64::Engine::decode(&base64::engine::general_purpose::STANDARD_NO_PAD, &compact)
+        })
+        .or_else(|_| {
+            base64::Engine::decode(&base64::engine::general_purpose::URL_SAFE_NO_PAD, &compact)
+        })
+        .map_err(|_| "yaml")?;
+    if decoded.len() > LIMIT {
+        return Err("too_large".into());
+    }
+    Ok(decoded)
+}
+
+pub fn decode_subscription(bytes: &[u8]) -> Result<Vec<u8>> {
     if bytes.len() > LIMIT {
         return Err("too_large".into());
     }
-    // CVR decode_subscription strips the BOM before decoding a mapping.
+    let mut current = inflate(bytes)?;
+    for _ in 0..4 {
+        if let Ok(parsed) = parse(&current) {
+            if clash_mapping(&parsed) {
+                return strip_bom_bytes(&current);
+            }
+        }
+        if let Ok(decoded) = decode_base64_text(&current) {
+            current = inflate(&decoded)?;
+            continue;
+        }
+        break;
+    }
+    Err("yaml".into())
+}
+
+pub(crate) fn parse(bytes: &[u8]) -> Result<Value> {
+    if bytes.len() > LIMIT {
+        return Err("too_large".into());
+    }
     let body = std::str::from_utf8(bytes)
         .map_err(|_| "yaml")?
         .trim_start_matches('\u{feff}');

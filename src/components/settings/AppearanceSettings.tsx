@@ -82,20 +82,10 @@ export function AppearanceSettings() {
   return (
     <div class="space-y-5">
       <section class="space-y-2">
-        <div
-          class="px-1 text-[11px] font-semibold uppercase tracking-wider"
-          style={{ color: "var(--label-tertiary)" }}
-        >
-          {t("appearance.section.mode")}
-        </div>
+        <h2 class="px-1 text-[13px] font-semibold">{t("appearance.section.mode")}</h2>
         <div class="macos-settings-group text-xs">
           <div class="macos-settings-row">
-            <div class="min-w-0">
-              <div class="font-medium text-[13px]">{t("appearance.mode")}</div>
-              <div class="mt-0.5 text-[11.5px]" style={{ color: "var(--label-secondary)" }}>
-                {t("appearance.modeDesc")}
-              </div>
-            </div>
+            <div class="font-medium text-[13px]">{t("appearance.mode")}</div>
             <div class="macos-segmented shrink-0">
               <For each={APPEARANCE_MODES}>
                 {(mode) => (
@@ -111,16 +101,59 @@ export function AppearanceSettings() {
               </For>
             </div>
           </div>
+          <Show when={isMac}>
+            <div class="macos-settings-row">
+              <div class="font-medium text-[13px]">{t("appearance.vibrancy")}</div>
+              <div class="macos-segmented shrink-0">
+                <For each={["auto", "on", "off"] as VibrancyMode[]}>
+                  {(vibrancy) => (
+                    <button
+                      type="button"
+                      data-active={prefs().vibrancy === vibrancy}
+                      onClick={() => void patchAppearance({ vibrancy })}
+                      class="macos-segmented-btn !px-3"
+                    >
+                      {t(
+                        vibrancy === "auto"
+                          ? "appearance.vibrancy.auto"
+                          : vibrancy === "on"
+                            ? "appearance.vibrancy.on"
+                            : "appearance.vibrancy.off"
+                      )}
+                    </button>
+                  )}
+                </For>
+              </div>
+            </div>
+          </Show>
+          <div class="macos-settings-row">
+            <div class="font-medium text-[13px]">{t("appearance.accent")}</div>
+            <div class="flex items-center gap-2 flex-wrap justify-end max-w-[312px]">
+              <For each={ACCENT_IDS}>
+                {(accentId) => (
+                  <button
+                    type="button"
+                    title={t(ACCENT_LABEL[accentId])}
+                    aria-label={t(ACCENT_LABEL[accentId])}
+                    onClick={() => void patchAppearance({ accentId })}
+                    class="w-5 h-5 rounded-full cursor-pointer transition-transform hover:scale-110"
+                    style={{
+                      background: ACCENT_PREVIEW[accentId],
+                      "box-shadow":
+                        prefs().accentId === accentId
+                          ? "0 0 0 2px var(--surface-card), 0 0 0 3.5px var(--accent)"
+                          : "inset 0 0 0 0.5px rgba(0,0,0,0.14)",
+                    }}
+                  />
+                )}
+              </For>
+            </div>
+          </div>
         </div>
       </section>
 
       <section class="space-y-2">
-        <div
-          class="px-1 text-[11px] font-semibold uppercase tracking-wider"
-          style={{ color: "var(--label-tertiary)" }}
-        >
-          {t("appearance.section.theme")}
-        </div>
+        <h2 class="px-1 text-[13px] font-semibold">{t("appearance.section.theme")}</h2>
         <div class="grid grid-cols-2 gap-2.5">
           <For each={THEME_IDS}>
             {(themeId) => {
@@ -140,12 +173,12 @@ export function AppearanceSettings() {
                     }
                     void patchAppearance({ themeId });
                   }}
-                  class="text-left rounded-[14px] p-3 cursor-pointer transition-shadow"
+                  class="text-left rounded-[14px] p-3 cursor-pointer transition-all"
                   style={{
                     background: "var(--surface-card)",
                     "box-shadow":
                       prefs().themeId === themeId
-                        ? "0 0 0 1.5px var(--accent)"
+                        ? "inset 0 0 0 1.5px var(--accent)"
                         : "inset 0 0 0 0.5px var(--separator)",
                     opacity: supported() || prefs().themeId === themeId ? 1 : 0.72,
                   }}
@@ -167,13 +200,6 @@ export function AppearanceSettings() {
                       style={{ background: preview.accent }}
                     />
                   </div>
-                  <Show when={!supported()}>
-                    <div class="mt-1 text-[10.5px]" style={{ color: "var(--label-tertiary)" }}>
-                      {themeId === "oled"
-                        ? t("appearance.theme.oledHint")
-                        : t("appearance.theme.paperHint")}
-                    </div>
-                  </Show>
                 </button>
               );
             }}
@@ -182,58 +208,14 @@ export function AppearanceSettings() {
       </section>
 
       <section class="space-y-2">
-        <div
-          class="px-1 text-[11px] font-semibold uppercase tracking-wider"
-          style={{ color: "var(--label-tertiary)" }}
-        >
-          {t("appearance.section.accent")}
-        </div>
-        <div class="macos-settings-group text-xs">
-          <div class="macos-settings-row !items-start">
-            <div class="min-w-0 pt-0.5">
-              <div class="font-medium text-[13px]">{t("appearance.accent")}</div>
-              <div class="mt-0.5 text-[11.5px]" style={{ color: "var(--label-secondary)" }}>
-                {t("appearance.accentDesc")}
-              </div>
-            </div>
-            <div class="flex items-center gap-1.5 flex-wrap justify-end max-w-[312px]">
-              <For each={ACCENT_IDS}>
-                {(accentId) => (
-                  <button
-                    type="button"
-                    title={t(ACCENT_LABEL[accentId])}
-                    aria-label={t(ACCENT_LABEL[accentId])}
-                    onClick={() => void patchAppearance({ accentId })}
-                    class="w-6 h-6 rounded-full cursor-pointer"
-                    style={{
-                      background: ACCENT_PREVIEW[accentId],
-                      "box-shadow":
-                        prefs().accentId === accentId
-                          ? "0 0 0 2px var(--surface-canvas), 0 0 0 3.5px var(--accent)"
-                          : "inset 0 0 0 0.5px rgba(0,0,0,0.12)",
-                    }}
-                  />
-                )}
-              </For>
-            </div>
-          </div>
-        </div>
-      </section>
-
-      <section class="space-y-2">
-        <div
-          class="px-1 text-[11px] font-semibold uppercase tracking-wider"
-          style={{ color: "var(--label-tertiary)" }}
-        >
-          {t("appearance.section.chart")}
-        </div>
+        <h2 class="px-1 text-[13px] font-semibold">{t("appearance.section.chart")}</h2>
         <div class="macos-settings-group text-xs">
           <For each={CHART_PALETTE_IDS}>
             {(chartPaletteId) => (
               <button
                 type="button"
                 onClick={() => void patchAppearance({ chartPaletteId })}
-                class="macos-settings-row w-full text-left cursor-pointer"
+                class="macos-settings-row w-full text-left cursor-pointer transition-colors hover:bg-[var(--surface-hover)]"
               >
                 <div class="min-w-0">
                   <div class="font-medium text-[13px]">{t(CHART_LABEL[chartPaletteId])}</div>
@@ -263,56 +245,11 @@ export function AppearanceSettings() {
         </div>
       </section>
 
-      <Show when={isMac}>
-        <section class="space-y-2">
-          <div
-            class="px-1 text-[11px] font-semibold uppercase tracking-wider"
-            style={{ color: "var(--label-tertiary)" }}
-          >
-            {t("appearance.section.vibrancy")}
-          </div>
-          <div class="macos-settings-group text-xs">
-            <div class="macos-settings-row">
-              <div class="min-w-0">
-                <div class="font-medium text-[13px]">{t("appearance.vibrancy")}</div>
-                <div class="mt-0.5 text-[11.5px]" style={{ color: "var(--label-secondary)" }}>
-                  {t("appearance.vibrancyDesc")}
-                </div>
-              </div>
-              <div class="macos-segmented shrink-0">
-                <For each={["auto", "on", "off"] as VibrancyMode[]}>
-                  {(vibrancy) => (
-                    <button
-                      type="button"
-                      data-active={prefs().vibrancy === vibrancy}
-                      onClick={() => void patchAppearance({ vibrancy })}
-                      class="macos-segmented-btn !px-3"
-                    >
-                      {t(
-                        vibrancy === "auto"
-                          ? "appearance.vibrancy.auto"
-                          : vibrancy === "on"
-                          ? "appearance.vibrancy.on"
-                          : "appearance.vibrancy.off"
-                      )}
-                    </button>
-                  )}
-                </For>
-              </div>
-            </div>
-          </div>
-        </section>
-      </Show>
-
       <div class="flex justify-end">
         <button
           type="button"
           onClick={() => void patchAppearance({ ...DEFAULT_APPEARANCE })}
-          class="px-3 py-1.5 rounded-lg text-xs font-medium cursor-pointer"
-          style={{
-            background: "var(--surface-control)",
-            color: "var(--label-primary)",
-          }}
+          class="pico-btn"
         >
           {t("appearance.reset")}
         </button>

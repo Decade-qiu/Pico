@@ -55,7 +55,7 @@ export function captureWindowControls() {
       onlyProxy: conn.connOnlyProxy(), sort: conn.connSortBy(), paused: conn.connPaused(),
     },
     proxies: {
-      search: proxies.proxySearch(), favorites: proxies.favoritesOnly(), all: proxies.showAllSubs(),
+      search: proxies.proxySearch(), favorites: proxies.favoritesOnly(),
     },
     system: {
       seconds: trendSeconds(), network: networkInterface(), order: networkOrder(),
@@ -102,7 +102,6 @@ export function restoreWindowControls(controls: WindowSession["controls"]) {
     conn.setConnPaused(c.paused);
     proxies.setProxySearch(p.search);
     proxies.setFavoritesOnly(p.favorites);
-    proxies.setShowAllSubs(p.all);
     setTrendSeconds(s.seconds);
     setNetworkInterface(s.network);
     setNetworkOrder(s.order);

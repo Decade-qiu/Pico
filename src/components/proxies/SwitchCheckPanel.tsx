@@ -193,6 +193,13 @@ export function SwitchCheckPanel() {
   return (
     <Show when={summary()}>
       {(sum) => (
+        <Show when={switchCheckOpen() || (isInvalidated() && staleCount() > 0)} fallback={
+          <Show when={staleCount()>0}>
+            <div class="pico-note">{t("proxies.stale").replace("{n}",String(staleCount()))}
+              <button class="pico-btn" onClick={()=>{setSwitchCheckOpen(true);void handleInspectSwitchConnections()}}>{t("proxies.inspect")}</button>
+            </div>
+          </Show>
+        }>
         <section class="macos-card overflow-hidden text-xs">
           {/* Compact Top Banner */}
           <div class="px-4 py-2.5 flex flex-wrap items-center justify-between gap-2.5">
@@ -286,13 +293,8 @@ export function SwitchCheckPanel() {
                     setSwitchCheckOpen(next);
                     if (next) void handleInspectSwitchConnections();
                   }}
-                  class="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-medium cursor-pointer"
-                  style={{
-                    background: switchCheckOpen()
-                      ? "var(--accent-soft)"
-                      : "var(--surface-control)",
-                    color: switchCheckOpen() ? "var(--accent)" : "var(--label-primary)",
-                  }}
+                  class="pico-btn !h-7 !text-[11px]"
+                  data-active={switchCheckOpen()}
                 >
                   <span>
                     {switchCheckOpen()
@@ -446,7 +448,7 @@ export function SwitchCheckPanel() {
 
               {/* Connection List */}
               <div
-                class="rounded-xl border overflow-hidden max-h-[240px] overflow-y-auto"
+                class="no-scrollbar rounded-xl border overflow-hidden max-h-[240px] overflow-y-auto"
                 style={{
                   background: "var(--surface-elevated)",
                   "border-color": "var(--separator)",
@@ -488,6 +490,7 @@ export function SwitchCheckPanel() {
             </div>
           </Show>
         </section>
+        </Show>
       )}
     </Show>
   );

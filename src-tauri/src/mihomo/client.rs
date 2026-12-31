@@ -43,6 +43,7 @@ pub fn encode_path_segment(segment: &str) -> String {
 pub struct MihomoRestClient {
     http: reqwest::Client,
     action_http: reqwest::Client,
+    geo_http: reqwest::Client,
 }
 
 #[derive(serde::Deserialize)]
@@ -89,7 +90,19 @@ impl MihomoRestClient {
         Ok(Self {
             http: build(3)?,
             action_http: build(18)?,
+            geo_http: build(120)?,
         })
+    }
+
+    pub async fn update_geo(&self) -> Result<(), String> {
+        self.geo_http
+            .post("http://localhost/configs/geo")
+            .send()
+            .await
+            .map_err(|_| "geo_update")?
+            .error_for_status()
+            .map_err(|_| "geo_update")?;
+        Ok(())
     }
 
     pub async fn reload(&self, path: &std::path::Path) -> Result<(), String> {

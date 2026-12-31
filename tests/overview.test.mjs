@@ -632,3 +632,91 @@ test("a rebuilt window restores only user controls without results, secrets or p
     await server.close();
   }
 });
+
+import {
+  computeSimpleLineDiff,
+  filterIndexedRules,
+  formatPicoRuleLine,
+  hasFileConflict,
+  isDownloadRecoverableError,
+  isProxyDownloadError,
+  isValidPicoRuleDraft,
+  profileNames,
+  profileQuota,
+  reorderList,
+  supportsNoResolve,
+  validProfileUrl,
+} from "../src/utils/profiles.ts";
+
+test("a download held by an open editor conflicts only with actual file edits", () => {
+  const file = { saved: "original", baseline: null, draft: null, incoming: "new" };
+  assert.equal(hasFileConflict(file, "original"), false);
+  assert.equal(hasFileConflict(file, "unsaved"), true);
+  assert.equal(hasFileConflict({ ...file, draft: "draft" }, "draft"), true);
+  assert.equal(hasFileConflict({ ...file, baseline: "before" }, "original"), true);
+  assert.equal(hasFileConflict({ ...file, incoming: null }, "unsaved"), false);
+});
+
+test("profile identity and quota remain stable for namesakes, missing totals and overage", () => {
+  const rows = [{uid:"a", name:"Demo"}, {uid:"b", name:"Backup"}, {uid:"c", name:"Demo"}];
+  assert.deepEqual([...profileNames(rows).values()], ["Demo · 1", "Backup", "Demo · 2"]);
+  assert.equal(profileQuota({upload:0,download:1,total:0}),null);
+  assert.equal(profileQuota({upload:40,download:40,total:100}).color,"var(--status-warn)");
+  assert.deepEqual(profileQuota({upload:40,download:90,total:100}),{
+    used:130,total:100,percent:100,color:"var(--status-danger)",
+  });
+});
+test("quick import accepts direct HTTP(S) links only", () => {
+  for(const url of ["https://example.test/sub?token=one", " HTTP://example.test/two "])assert.ok(validProfileUrl(url));
+  for(const url of ["file:///sub","https://","https:///test","https://user@example.test","sub://install?url=https://example.test","https://bad link"])assert.ok(!validProfileUrl(url));
+});
+test("Pico rule helpers format, validate, reorder, and filter 10k+ rules with 1-based line numbers", () => {
+  assert.equal(supportsNoResolve("IP-CIDR"), true);
+  assert.equal(supportsNoResolve("DOMAIN-SUFFIX"), false);
+  assert.equal(
+    formatPicoRuleLine({ ruleType: "ip-cidr", value: "10.0.0.0/8", target: "DIRECT", noResolve: true }),
+    "IP-CIDR,10.0.0.0/8,DIRECT,no-resolve"
+  );
+  assert.equal(
+    formatPicoRuleLine({ ruleType: "domain", value: "example.test", target: "REJECT", noResolve: true }),
+    "DOMAIN,example.test,REJECT"
+  );
+  assert.equal(isValidPicoRuleDraft({ ruleType: "DOMAIN", value: "a.test", target: "DIRECT" }), true);
+  assert.equal(isValidPicoRuleDraft({ ruleType: "MATCH", value: "", target: "DIRECT" }), false);
+  assert.equal(isValidPicoRuleDraft({ ruleType: "FINAL", value: "x", target: "DIRECT" }), false);
+  assert.equal(isValidPicoRuleDraft({ ruleType: "DOMAIN", value: "a,b", target: "DIRECT" }), false);
+  assert.equal(isValidPicoRuleDraft({ ruleType: "DOMAIN", value: "a.test", target: "" }), false);
+
+  assert.deepEqual(reorderList(["a", "b", "c"], 2, 0), ["c", "a", "b"]);
+  assert.deepEqual(reorderList(["a", "b", "c"], 0, 2), ["b", "c", "a"]);
+
+  const big = Array.from({ length: 12000 }, (_, i) => `DOMAIN,host-${i}.example.test,DIRECT`);
+  big.push("MATCH,Auto");
+  const hits = filterIndexedRules(big, "host-11999");
+  assert.deepEqual(hits, [{ line: 12000, text: "DOMAIN,host-11999.example.test,DIRECT" }]);
+  assert.equal(filterIndexedRules(big, "").length, 12001);
+
+  const diff = computeSimpleLineDiff("a\nb\nc", "a\nc\nd");
+  assert.deepEqual(diff, [{ kind: "del", text: "b" }, { kind: "add", text: "d" }]);
+  assert.equal(isProxyDownloadError("pico_proxy_unavailable"), true);
+  assert.equal(isProxyDownloadError("download"), false);
+  assert.equal(isDownloadRecoverableError("download"), true);
+  assert.equal(isDownloadRecoverableError("invalid_url"), false);
+});
+
+test("hide timeouts preserves untested nodes and keeps group search consistent", () => {
+  const group = { name: "Example", now: "active", all: ["known", "untested", "failed", "active", "DIRECT"] };
+  const nodes = Object.fromEntries(group.all.map(name => [name, { name, nodeType: "Test", all: [] }]));
+  const options = {
+    group, nodes, needle: "", hideUnavailable: true, favoritesOnly: false,
+    favoriteNodesSet: new Set(), sortMode: "delay_asc",
+    getDelay: name => name === "known" ? 42 : undefined,
+    isTimedOut: name => ["failed", "active"].includes(name),
+  };
+  assert.deepEqual(filterAndSortGroupMembers(options), ["known", "untested", "active", "DIRECT"]);
+  for (const needle of ["fail", "untested", "active", "example"]) {
+    const filtered = { ...options, needle };
+    assert.equal(groupMatchesFilter(filtered), filterAndSortGroupMembers(filtered).length > 0);
+  }
+  assert.deepEqual(group.all, ["known", "untested", "failed", "active", "DIRECT"]);
+});

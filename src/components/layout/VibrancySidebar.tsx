@@ -30,6 +30,7 @@ import {
   RouteIcon,
   RoutingModeIcon,
   SettingsIcon,
+  SubscriptionIcon,
   SystemIcon,
   SystemProxyIcon,
   ShieldIcon,
@@ -70,6 +71,13 @@ const PRIMARY_NAV: NavDef[] = [
     labelKey: "nav.proxies",
     icon: (collapsed) => (
       <ProxiesIcon class={collapsed ? "w-5 h-5 shrink-0" : "w-4 h-4 shrink-0"} />
+    ),
+  },
+  {
+    id: "profiles",
+    labelKey: "nav.profiles",
+    icon: (collapsed) => (
+      <SubscriptionIcon class={collapsed ? "w-5 h-5 shrink-0" : "w-4 h-4 shrink-0"} />
     ),
   },
   {

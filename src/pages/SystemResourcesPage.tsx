@@ -168,7 +168,7 @@ export default function SystemResourcesPage() {
               class="res-settings-link"
               onClick={() => {
                 setFocusMonitorSettings(true);
-                openSettings("general");
+                openSettings("menubar");
               }}
             >
               <SettingsIcon />
