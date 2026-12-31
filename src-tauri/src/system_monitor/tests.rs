@@ -228,6 +228,7 @@ fn config_migration() {
     use crate::config::{load_or_init_settings, settings_file_path};
     let dir = tempfile::tempdir().unwrap();
     let read = |obj: Value| {
+        let dir = tempfile::tempdir_in(dir.path()).unwrap();
         std::fs::write(settings_file_path(dir.path()), obj.to_string()).unwrap();
         let (app, first) = load_or_init_settings(dir.path());
         assert!(!first);

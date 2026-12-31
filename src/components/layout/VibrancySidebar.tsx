@@ -5,13 +5,18 @@ import { t, type I18nKey } from "../../i18n";
 import type { NavPage, RoutingMode } from "../../ipc/types";
 import {
   activePage,
+  canControlCore,
+  coreStatus,
   latestTick,
   routingMode,
   routingModeError,
   setActivePage,
   sidebarCollapsed,
   switchingRoutingMode,
+  switchingSysproxy,
   switchRoutingMode,
+  sysproxyStatus,
+  toggleSystemProxyFromBar,
 } from "../../stores/appStore";
 import { privacyMode, togglePrivacyMode } from "../../stores/privacyStore";
 import { formatBytes, formatCompactBytes, formatRate } from "../../utils/format";
@@ -26,6 +31,7 @@ import {
   RoutingModeIcon,
   SettingsIcon,
   SystemIcon,
+  SystemProxyIcon,
   ShieldIcon,
 } from "../common/Icons";
 
@@ -126,7 +132,7 @@ export function VibrancySidebar() {
 
   const canSwitchMode = () => {
     const inTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
-    return (!inTauri || latestTick().connected) && switchingRoutingMode() === null;
+    return (!inTauri || canControlCore()) && switchingRoutingMode() === null;
   };
 
   const openModeMenuFromAnchor = (anchor: HTMLElement | undefined, side: "above" | "right") => {
@@ -210,7 +216,7 @@ export function VibrancySidebar() {
   };
 
   const quickToggleTooltip = () => {
-    if (!latestTick().connected) return t("mode.disconnectedHint");
+    if (!canControlCore()) return t("mode.disconnectedHint");
     const cur = routingMode();
     if (cur === "rule") return t("mode.quickToggleToDirect");
     return t("mode.quickToggleToRule").replace("{mode}", t(activeModeOption().fullKey));
@@ -285,7 +291,7 @@ export function VibrancySidebar() {
           class="relative shrink-0"
           title={
             collapsed()
-              ? latestTick().connected
+              ? canControlCore()
                 ? `Pico · Mihomo (${latestTick().backendMode})`
                 : `Pico · ${t("sidebar.waiting")}`
               : undefined
@@ -302,7 +308,7 @@ export function VibrancySidebar() {
             <span
               class="absolute -bottom-0.5 -right-0.5 w-2.5 h-2.5 rounded-full border-[1.5px] border-white/90 dark:border-[#1c1c1e]/90"
               style={{
-                background: latestTick().connected
+                background: canControlCore()
                   ? "var(--status-ok)"
                   : "var(--status-warn)",
               }}
@@ -319,13 +325,13 @@ export function VibrancySidebar() {
               <span
                 class="w-1.5 h-1.5 rounded-full shrink-0"
                 style={{
-                  background: latestTick().connected
+                  background: canControlCore()
                     ? "var(--status-ok)"
                     : "var(--status-warn)",
                 }}
               />
               <span class="truncate">
-                {latestTick().connected
+                {canControlCore()
                   ? `Mihomo · ${latestTick().backendMode}`
                   : t("sidebar.waiting")}
               </span>
@@ -353,6 +359,106 @@ export function VibrancySidebar() {
           class={`border-t pt-2 space-y-1 ${collapsed() ? "w-[42px] flex flex-col items-center" : "w-full"}`}
           style={{ "border-color": "var(--separator)" }}
         >
+          {/* System Proxy Row (shown in managed mode or when recovery/conflict exists) */}
+          <Show
+            when={
+              coreStatus()?.source === "managed" ||
+              sysproxyStatus()?.hasPendingRecovery ||
+              sysproxyStatus()?.state === "externalModified"
+            }
+          >
+            {(() => {
+              const sp = () => sysproxyStatus();
+              const st = () => sp()?.state ?? "off";
+              const isActive = () => st() === "active" && !!sp()?.osMatchesPico;
+              const isConflict = () => st() === "externalModified";
+              const isRepair = () => st() === "needsRepair";
+              const isBusy = () => st() === "busy" || switchingSysproxy();
+              const isDisabled = () =>
+                isBusy() || !sp()?.supported || (st() === "off" && !sp()?.canEnable);
+              const pillText = () => {
+                if (isRepair()) return t("sysproxy.repairBadge");
+                if (isConflict()) return t("sysproxy.conflictBadge");
+                if (isActive() && sp()?.simulated) return t("sysproxy.simBadge");
+                return "";
+              };
+              const toneColor = () =>
+                isRepair()
+                  ? "var(--status-danger)"
+                  : isConflict()
+                    ? "var(--status-warn)"
+                    : isActive()
+                      ? "var(--mode-rule)"
+                      : "var(--label-secondary)";
+              const toneSoftBg = () =>
+                isRepair()
+                  ? "var(--status-danger-soft)"
+                  : isConflict()
+                    ? "var(--status-warn-soft)"
+                    : isActive()
+                      ? "var(--mode-rule-soft)"
+                      : "transparent";
+              const tooltip = () => {
+                const label = t("sysproxy.label");
+                if (!sp()?.supported) return t("sysproxy.status.unsupported");
+                if (isRepair()) return `${label} · ${t("sysproxy.status.needsRepair")}`;
+                if (isConflict()) return `${label} · ${t("sysproxy.status.externalModified")}`;
+                if (isActive()) {
+                  const port = !privacyMode() && sp()?.activePort ? ` (127.0.0.1:${sp()?.activePort})` : "";
+                  return `${label} · ${t("sysproxy.on")}${port}`;
+                }
+                return `${label} · ${t("sysproxy.off")}`;
+              };
+              return (
+                <button
+                  type="button"
+                  disabled={isDisabled()}
+                  title={tooltip()}
+                  onClick={() => void toggleSystemProxyFromBar()}
+                  class={`flex items-center text-[12px] font-medium transition-colors cursor-pointer hover:bg-black/[0.04] dark:hover:bg-white/[0.05] disabled:opacity-45 disabled:cursor-not-allowed ${
+                    collapsed()
+                      ? "w-[42px] h-[36px] shrink-0 mx-auto justify-center rounded-[10px] relative"
+                      : "w-full justify-between px-2.5 py-1.5 rounded-lg"
+                  }`}
+                  style={{
+                    background: toneSoftBg(),
+                    color: toneColor(),
+                  }}
+                >
+                  <div class={`flex items-center ${collapsed() ? "" : "gap-2 min-w-0"}`}>
+                    <SystemProxyIcon class="w-4 h-4 shrink-0" />
+                    <Show when={!collapsed()}>
+                      <span class="truncate">{t("sysproxy.label")}</span>
+                    </Show>
+                  </div>
+                  <Show when={!collapsed() && pillText()}>
+                    <span
+                      class="px-1.5 py-0.2 rounded text-[10px] font-semibold shrink-0"
+                      style={{
+                        background:
+                          isConflict() || isRepair()
+                            ? toneColor()
+                            : "var(--surface-control)",
+                        color:
+                          isConflict() || isRepair()
+                            ? "#ffffff"
+                            : toneColor(),
+                      }}
+                    >
+                      {pillText()}
+                    </span>
+                  </Show>
+                  <Show when={collapsed() && (isConflict() || isRepair())}>
+                    <span
+                      class="absolute top-1.5 right-1.5 w-1.5 h-1.5 rounded-full"
+                      style={{ background: toneColor() }}
+                    />
+                  </Show>
+                </button>
+              );
+            })()}
+          </Show>
+
           {/* Routing Mode Row: 1-click Rule <-> Direct toggle + right-aligned mode badge picker */}
           <Show
             when={!collapsed()}
@@ -365,7 +471,7 @@ export function VibrancySidebar() {
                 aria-expanded={modeMenuOpen()}
                 aria-label={`${t("mode.label")}: ${t(activeModeOption().fullKey)}`}
                 title={
-                  latestTick().connected
+                  canControlCore()
                     ? `${t("mode.label")}: ${t(activeModeOption().fullKey)} · ${t(
                         activeModeOption().descKey
                       )}`
@@ -412,7 +518,7 @@ export function VibrancySidebar() {
                   openModeMenuFromAnchor(expandedModeRowRef, "above");
                 }}
                 class={`w-full flex items-center justify-between rounded-lg transition-colors ${
-                  !latestTick().connected ? "opacity-45" : ""
+                  !canControlCore() ? "opacity-45" : ""
                 } ${switchingRoutingMode() ? "opacity-75" : ""}`}
                 style={{
                   background:
@@ -448,7 +554,7 @@ export function VibrancySidebar() {
                   aria-haspopup="menu"
                   aria-expanded={modeMenuOpen()}
                   aria-label={t("mode.chooseTooltip")}
-                  title={latestTick().connected ? t("mode.chooseTooltip") : t("mode.disconnectedHint")}
+                  title={canControlCore() ? t("mode.chooseTooltip") : t("mode.disconnectedHint")}
                   onClick={() => toggleModeMenu("above")}
                   class="shrink-0 self-stretch flex items-center justify-center pl-2 pr-2.5 rounded-r-lg transition-colors cursor-pointer hover:bg-black/[0.05] dark:hover:bg-white/[0.07] disabled:cursor-not-allowed"
                 >

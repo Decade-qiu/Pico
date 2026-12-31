@@ -1,0 +1,11 @@
+mode: rule
+proxies:
+  - { name: alpha, type: http, server: 127.0.0.1, port: $A }
+  - { name: beta, type: http, server: 127.0.0.1, port: $B }
+proxy-groups:
+  - { name: route, type: select, proxies: [alpha, beta] }
+rules:
+  - DST-PORT,$DENY,REJECT
+  - DST-PORT,$PROXY,route
+  - IP-CIDR,127.0.0.0/8,DIRECT,no-resolve
+  - MATCH,REJECT

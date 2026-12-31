@@ -52,6 +52,12 @@ pub struct ConnectionMeta {
     pub network: String,
     #[serde(default, rename = "sourceIP")]
     pub source_ip: String,
+    #[serde(default)]
+    pub source_port: String,
+    #[serde(default, rename = "inboundIP")]
+    pub inbound_ip: String,
+    #[serde(default)]
+    pub inbound_port: String,
     #[serde(default, rename = "destinationIP")]
     pub destination_ip: String,
     #[serde(default)]

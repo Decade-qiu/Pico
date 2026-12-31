@@ -1,17 +1,18 @@
 mod appearance;
 mod collector;
 mod config;
+mod core_manager;
 mod db;
 mod discovery;
 mod ipc;
 mod macos;
 mod mihomo;
 mod state;
+mod sysproxy_mgr;
 mod system_monitor;
 
 use crate::collector::engine::spawn_collector_loop;
-use crate::config::{load_or_init_settings, persist_settings};
-use crate::discovery::discover_local_backends;
+use crate::config::load_or_init_settings;
 use crate::macos::icon_scheme::handle_pico_icon_request;
 use crate::macos::tray::setup_native_tray;
 use crate::macos::window::show_or_create_main_window;
@@ -19,7 +20,7 @@ use crate::state::AppState;
 use std::env;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
-use tauri::{Manager, RunEvent};
+use tauri::{Emitter, Manager, RunEvent};
 use tauri_plugin_autostart::MacosLauncher;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -33,42 +34,67 @@ pub fn run() {
         ))
         .register_uri_scheme_protocol("pico-icon", handle_pico_icon_request)
         .setup(|app| {
-            let app_data_dir = match env::var("PICO_DATA_DIR") {
-                Ok(dir) if !dir.trim().is_empty() => std::path::PathBuf::from(dir.trim()),
-                _ => app.path().app_data_dir().map_err(|e| e.to_string())?,
+            let (app_data_dir, lock) = match core_manager::storage::lock_root(
+                &app.path().app_data_dir()?,
+                env::var_os("PICO_DATA_DIR").map(Into::into),
+            ) {
+                Ok(locked) => locked,
+                Err(e) if e == "instance_busy" => std::process::exit(0),
+                Err(e) => return Err(e.into()),
             };
-            let (initial_settings, is_first_run) = load_or_init_settings(&app_data_dir);
-            let state = AppState::new(app_data_dir.clone(), initial_settings);
-
-            // Ensure SQLite DB and schema exist immediately before any frontend IPC queries
-            let _ = db::open_writer_connection(&state.db_path)?;
-
+            app.manage(core_manager::storage::InstanceLock::new(lock));
+            let (initial_settings, _) = load_or_init_settings(&app_data_dir);
+            let state = AppState::new(app_data_dir, initial_settings);
+            *state.core.bundle.write() = app.path().resource_dir()?.join("geo");
             app.manage(Arc::clone(&state));
             setup_native_tray(app.handle(), Arc::clone(&state))?;
-
-            // Zero-config first launch auto-discovery
-            if is_first_run {
-                let state_boot = Arc::clone(&state);
+            let mut changed = state.core.changed.subscribe();
+            let events = app.handle().clone();
+            let notify = state.clone();
+            tauri::async_runtime::spawn(async move {
+                while changed.changed().await.is_ok() {
+                    crate::macos::tray::refresh_tray_presentation(&events, &notify);
+                    let _ = events.emit_to("main", "pico://core-state", notify.core.status());
+                }
+            });
+            let mut sp_changed = state.sysproxy.changed.subscribe();
+            let sp_events = app.handle().clone();
+            let sp_notify = state.clone();
+            tauri::async_runtime::spawn(async move {
+                while sp_changed.changed().await.is_ok() {
+                    crate::macos::tray::refresh_tray_presentation(&sp_events, &sp_notify);
+                    let _ = sp_events.emit_to(
+                        "main",
+                        "pico://sysproxy-state",
+                        sp_notify.sysproxy.status(),
+                    );
+                }
+            });
+            tauri::async_runtime::spawn(state.sysproxy.clone().run_guard_loop(state.clone()));
+            tauri::async_runtime::spawn(state.clone().supervise());
+            #[cfg(unix)]
+            {
+                let signals = app.handle().clone();
+                let signal_state = state.clone();
                 tauri::async_runtime::spawn(async move {
-                    let found = discover_local_backends().await;
-                    if let Some(best) = found.into_iter().find(|b| b.reachable) {
-                        let mut current = state_boot.settings.write();
-                        let mut next = current.clone();
-                        next.controller_url = best.controller_url;
-                        next.socket_path = best.socket_path;
-                        next.secret = best.secret;
-                        if let Err(err) = persist_settings(&state_boot.app_data_dir, &next) {
-                            eprintln!("[pico] could not persist discovered controller: {err}");
-                        }
-                        state_boot.invalidate_switch_check_on_reconnect();
-                        *current = next.clone();
-                        let _ = state_boot.settings_tx.send(next);
+                    use tokio::signal::unix::{signal, SignalKind};
+                    if let (Ok(mut term), Ok(mut int)) = (
+                        signal(SignalKind::terminate()),
+                        signal(SignalKind::interrupt()),
+                    ) {
+                        tokio::select! {_=term.recv()=>{},_=int.recv()=>{}}
+                        macos::tray::trigger_graceful_exit_or_restart_with_policy(
+                            &signals,
+                            &signal_state,
+                            false,
+                            true,
+                        );
                     }
                 });
             }
-
+            // A failed analytics migration must never prevent forwarding.
+            spawn_collector_loop(Arc::clone(&state));
             system_monitor::spawn(app.handle().clone(), Arc::clone(&state));
-            spawn_collector_loop(app.handle().clone(), Arc::clone(&state));
 
             let silent_launch = env::args().any(|a| a == "--silent");
             if !silent_launch {
@@ -104,6 +130,18 @@ pub fn run() {
             ipc::commands::save_window_session,
             ipc::commands::main_window_ready,
             ipc::channels::subscribe_system_monitor,
+            ipc::commands::get_core_status,
+            ipc::commands::import_core_profile,
+            ipc::commands::activate_profile,
+            ipc::commands::restart_core,
+            ipc::commands::clear_core_owner_conflict,
+            ipc::commands::reclaim_core_owner_conflict,
+            ipc::commands::leave_managed_core,
+            ipc::commands::get_system_proxy_status,
+            ipc::commands::cancel_system_proxy_pac_confirmation,
+            ipc::commands::set_system_proxy,
+            ipc::commands::restore_system_proxy,
+            ipc::commands::reset_sysproxy_bypass,
             ipc::commands::get_settings,
             ipc::commands::save_settings,
             ipc::commands::apply_window_appearance,
@@ -140,8 +178,11 @@ pub fn run() {
         // Headless resident mode: keep process alive in the menu bar unless explicitly quit or restarted.
         RunEvent::ExitRequested { api, code, .. } => {
             if let Some(state) = app_handle.try_state::<Arc<AppState>>() {
-                if !state.explicit_quit.load(Ordering::SeqCst) && code.is_none() {
+                if !state.explicit_quit.load(Ordering::SeqCst) {
                     api.prevent_exit();
+                    if code.is_some() {
+                        macos::tray::trigger_graceful_exit_or_restart(app_handle, &state, false);
+                    }
                 }
             }
         }

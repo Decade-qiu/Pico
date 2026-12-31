@@ -1,7 +1,7 @@
 import { defaultMonitor } from "./types";
 import { invoke } from "@tauri-apps/api/core";
 import type {
-  AppSettings,
+  AppSettings, CoreStatus, SysProxyStatus,
   WindowSession,
   Navigation, ProcessControl, ProcessQuery, SystemCapabilities,
   AuditDetail,
@@ -356,7 +356,7 @@ export async function getRoutingAuditDetail(
 
 export async function closeConnections(ids?: string[]): Promise<number> {
   if (!isTauri()) return 0;
-  return invoke<number>("close_connections", { ids: ids ?? null });
+  return invoke<number>("close_connections", { generation, ids: ids ?? null });
 }
 
 export async function discoverControllers(): Promise<DiscoveredBackend[]> {
@@ -429,10 +429,10 @@ export async function openDataDir(): Promise<void> {
 
 export async function testControllerConnection(
   controllerUrl: string,
-  secret: string
+  secret: string, discovered = false
 ): Promise<string> {
   if (!isTauri()) return "mock";
-  return invoke<string>("test_controller_connection", { controllerUrl, secret });
+  return invoke<string>("test_controller_connection", { controllerUrl, secret, discovered });
 }
 
 export async function getSettings(): Promise<AppSettings> {
@@ -459,6 +459,24 @@ export async function getSettings(): Promise<AppSettings> {
       accentId: "blue",
       chartPaletteId: "classic",
       vibrancy: "auto",
+      sysproxyAutoEnable: false,
+      sysproxyGuard: false,
+      sysproxyGuardIntervalSec: 30,
+      sysproxyBypass: [
+        "127.0.0.1",
+        "localhost",
+        "*.local",
+        "169.254.0.0/16",
+        "10.0.0.0/8",
+        "172.16.0.0/12",
+        "192.168.0.0/16",
+        "100.64.0.0/10",
+        "fc00::/7",
+        "fe80::/10",
+        "::1",
+        "*.crashlytics.com",
+      ],
+      coreFindProcessMode: "always",
     };
   }
   return invoke<AppSettings>("get_settings");
@@ -477,9 +495,88 @@ export async function applyWindowAppearance(prefs?: {
   });
 }
 
-export async function saveSettings(settings: AppSettings): Promise<AppSettings> {
+let generation = 0;
+export function acceptCoreGeneration(next: number) { generation = next; }
+export const getCoreStatus = () => invoke<CoreStatus>("get_core_status");
+export const importCoreProfile = (url?: string) =>
+  invoke<CoreStatus>("import_core_profile", { url, generation });
+export const activateProfile = (draft: string, port?: number) =>
+  invoke<CoreStatus>("activate_profile", { draft, generation, port: port ?? null });
+export const restartCore = (port?: number) =>
+  invoke<CoreStatus>("restart_core", { generation, port: port ?? null });
+export const clearCoreOwnerConflict = () =>
+  invoke<CoreStatus>("clear_core_owner_conflict", { generation });
+export const reclaimCoreOwnerConflict = () =>
+  invoke<CoreStatus>("reclaim_core_owner_conflict", { generation });
+export const leaveManagedCore = (resume: boolean) =>
+  invoke<CoreStatus>("leave_managed_core", { resume, generation });
+
+const MOCK_SYSPROXY_STATUS: SysProxyStatus = {
+  seq: 0,
+  supported: false,
+  simulated: false,
+  desired: false,
+  state: "unsupported",
+  canEnable: false,
+  corePort: null,
+  activePort: null,
+  serviceName: null,
+  osHttpEnabled: false,
+  osHttpsEnabled: false,
+  osSocksEnabled: false,
+  osPacEnabled: false,
+  osAutoDiscovery: false,
+  osMatchesPico: false,
+  guardEnabled: false,
+  guardIntervalSec: 30,
+  guardPaused: false,
+  autoEnableOnStart: false,
+  bypass: [],
+  hasPendingRecovery: false,
+  lastNotice: null,
+  error: null,
+  conflict: null,
+};
+
+export async function getSystemProxyStatus(): Promise<SysProxyStatus> {
+  if (!isTauri()) return MOCK_SYSPROXY_STATUS;
+  return invoke<SysProxyStatus>("get_system_proxy_status");
+}
+
+export async function cancelSystemProxyPacConfirmation(): Promise<SysProxyStatus> {
+  if (!isTauri()) return MOCK_SYSPROXY_STATUS;
+  return invoke<SysProxyStatus>("cancel_system_proxy_pac_confirmation");
+}
+
+export async function setSystemProxy(
+  enabled: boolean,
+  confirmToken?: string | null
+): Promise<SysProxyStatus> {
+  if (!isTauri()) return MOCK_SYSPROXY_STATUS;
+  return invoke<SysProxyStatus>("set_system_proxy", {
+    generation,
+    enabled,
+    confirmToken: confirmToken ?? null,
+  });
+}
+
+export async function restoreSystemProxy(
+  forceRestoreAmbiguous?: boolean
+): Promise<SysProxyStatus> {
+  if (!isTauri()) return MOCK_SYSPROXY_STATUS;
+  return invoke<SysProxyStatus>("restore_system_proxy", {
+    forceRestoreAmbiguous: forceRestoreAmbiguous ?? null,
+  });
+}
+
+export async function resetSysproxyBypass(): Promise<SysProxyStatus> {
+  if (!isTauri()) return MOCK_SYSPROXY_STATUS;
+  return invoke<SysProxyStatus>("reset_sysproxy_bypass", { generation });
+}
+
+export async function saveSettings(settings: AppSettings, patch: Partial<AppSettings>, discovered = false): Promise<AppSettings> {
   if (!isTauri()) return settings;
-  return invoke<AppSettings>("save_settings", { settings });
+  return invoke<AppSettings>("save_settings", { patch, revision: settings.revision, discovered });
 }
 
 export async function getProxiesSnapshot(): Promise<ProxiesSnapshotDto> {
@@ -498,7 +595,7 @@ export async function setProxyMode(mode: RoutingMode): Promise<string> {
   if (!isTauri()) {
     return mode === "direct" ? "Direct" : mode === "global" ? "Global" : "Rule";
   }
-  return invoke<string>("set_proxy_mode", { mode });
+  return invoke<string>("set_proxy_mode", { generation, mode });
 }
 
 export async function selectProxyNode(
@@ -507,7 +604,7 @@ export async function selectProxyNode(
   fromNode?: string
 ): Promise<SwitchCheckSummaryDto | null> {
   if (!isTauri()) return null;
-  return invoke<SwitchCheckSummaryDto | null>("select_proxy_node", {
+  return invoke<SwitchCheckSummaryDto | null>("select_proxy_node", { generation,
     group,
     node,
     fromNode: fromNode ?? null,
@@ -516,7 +613,7 @@ export async function selectProxyNode(
 
 export async function closeSwitchConnections({ checkId, ids }: CloseSwitchConnectionsRequest): Promise<number> {
   if (!isTauri()) return 0;
-  return invoke<number>("close_switch_connections", { checkId, ids });
+  return invoke<number>("close_switch_connections", { generation, checkId, ids });
 }
 
 export async function inspectSwitchConnections(): Promise<SwitchCheckReportDto> {
@@ -589,17 +686,17 @@ export async function quickSearchEntities(
 
 export async function testProxyDelay(node: string): Promise<number | null> {
   if (!isTauri()) return null;
-  return invoke<number | null>("test_proxy_delay", { node });
+  return invoke<number | null>("test_proxy_delay", { generation, node });
 }
 
 export async function testGroupDelay(group: string): Promise<Record<string, number>> {
   if (!isTauri()) return {};
-  return invoke<Record<string, number>>("test_group_delay", { group });
+  return invoke<Record<string, number>>("test_group_delay", { generation, group });
 }
 
 export async function updateProxyProvider(name: string): Promise<ProxiesSnapshotDto> {
   if (!isTauri()) return getProxiesSnapshot();
-  return invoke<ProxiesSnapshotDto>("update_proxy_provider", { name });
+  return invoke<ProxiesSnapshotDto>("update_proxy_provider", { generation, name });
 }
 
 export async function refreshProfileUserinfo(

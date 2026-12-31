@@ -1,3 +1,4 @@
+import { coreStatus, canControlCore } from "../stores/appStore";
 import { batch, createEffect, createMemo, createSignal, For, onCleanup, onMount, Show, untrack } from "solid-js";
 import {
   BoltIcon,
@@ -698,7 +699,7 @@ export function ProxiesPage() {
   let locateSeq = 0;
 
   onMount(() => {
-    void loadProxiesSnapshot();
+    if (coreStatus()?.source !== "unconfigured") void loadProxiesSnapshot();
     // A switch check outlives a released WebView by up to two minutes.
     void handleInspectSwitchConnections();
   });
@@ -727,7 +728,7 @@ export function ProxiesPage() {
 
   // Reload policy groups when routing mode transitions (e.g. showing/hiding GLOBAL).
   const liveRoutingMode = createMemo(() => normalizeRoutingMode(latestTick().backendMode));
-  const isBackendConnected = createMemo(() => latestTick().connected);
+  const isBackendConnected = createMemo(canControlCore);
   createEffect(() => {
     const liveMode = liveRoutingMode();
     const connected = isBackendConnected();
@@ -1159,6 +1160,19 @@ export function ProxiesPage() {
 
       {/* Main Scrollable Content */}
       <div class="flex-1 overflow-y-auto px-5 py-4 space-y-4">
+        <Show when={coreStatus() && coreStatus()?.source !== "external"}>
+          <div class="macos-card flex items-center justify-between gap-3 p-3 text-xs">
+            <div class="tabular-nums">
+              <strong>{t("core.title")} · {coreStatus()?.version}</strong>
+              <span class="ml-3" style={{color:"var(--label-secondary)"}}>
+                {coreStatus()?.port ? (privacyMode() ? t("core.active") : `127.0.0.1:${coreStatus()?.port}`) : t("core.inactive")}
+              </span>
+            </div>
+            <button type="button" class="font-medium cursor-pointer" style={{color:"var(--accent)"}} onClick={() => openSettings("connection")}>
+              {coreStatus()?.port ? t("proxies.openSettings") : t("core.import")}
+            </button>
+          </div>
+        </Show>
         {/* Action Toast Banner */}
         <Show when={proxyNotice()}>
           {(notice) => (

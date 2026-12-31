@@ -22,6 +22,7 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm build
+      - run: node --test tests/overview.test.mjs
 
   rust:
     name: Rust Check & Clippy (${{ matrix.os }})
@@ -54,9 +55,14 @@ jobs:
         with:
           workspaces: src-tauri
 
+      - run: node scripts/fetch-mihomo.mjs
       - name: Check Rust formatting
         if: matrix.os == 'macos-latest'
         run: cargo fmt --manifest-path src-tauri/Cargo.toml -- --check
 
       - name: Run Clippy
         run: cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
+      - name: Test including private IPC isolation on Unix
+        run: cargo test --manifest-path src-tauri/Cargo.toml
+        env:
+          PICO_CI_CHECK_OTHER_UID: "1"

@@ -1,3 +1,4 @@
+import { CoreSettings, formatSettingsError } from "../components/settings/CoreSettings";
 import { lazy, createSignal, For, Match, onMount, Show, Switch } from "solid-js";
 import {
   CompactIcon,
@@ -27,7 +28,7 @@ import type {
 } from "../ipc/types";
 import {
   appSettings,
-  latestTick,
+  canControlCore, latestTick, coreStatus,
   setAppSettings,
   setSettingsTab,
   settingsTab,
@@ -53,6 +54,7 @@ const SETTINGS_TABS: { id: SettingsTab; labelKey: I18nKey }[] = [
 
 export function SettingsPage() {
   const [form, setForm] = createSignal<AppSettings>({ ...appSettings() });
+  const [fromDiscovery, setFromDiscovery] = createSignal(false);
   const [discovered, setDiscovered] = createSignal<DiscoveredBackend[]>([]);
   const [scanning, setScanning] = createSignal(false);
   const [showSecret, setShowSecret] = createSignal(false);
@@ -104,12 +106,13 @@ export function SettingsPage() {
 
   const applyDiscovered = (item: DiscoveredBackend) => {
     if (item.unixOnly || !item.controllerUrl) return;
+    setFromDiscovery(true);
     setTestResult(null);
     setForm((prev) => ({
       ...prev,
       controllerUrl: item.controllerUrl,
       socketPath: item.socketPath ?? "",
-      secret: item.secret,
+      secret: "",
     }));
   };
 
@@ -117,10 +120,10 @@ export function SettingsPage() {
     setTesting(true);
     setTestResult(null);
     try {
-      const ver = await testControllerConnection(form().controllerUrl, form().secret);
+      const ver = await testControllerConnection(form().controllerUrl, form().secret, fromDiscovery());
       setTestResult({ ok: true, msg: `${t("settings.testOk")} (${ver})` });
     } catch (e) {
-      setTestResult({ ok: false, msg: `${t("settings.testFail")}: ${String(e)}` });
+      setTestResult({ ok: false, msg: `${t("settings.testFail")}: ${formatSettingsError(e)}` });
     } finally {
       setTesting(false);
     }
@@ -133,7 +136,7 @@ export function SettingsPage() {
       const updated = await updateAppSettingsPatch(patch);
       setForm(updated);
     } catch (e) {
-      setSaveError(String(e));
+      setSaveError(formatSettingsError(e));
     }
   };
 
@@ -144,11 +147,12 @@ export function SettingsPage() {
         controllerUrl: form().controllerUrl,
         socketPath: form().socketPath,
         secret: form().secret,
-      });
+      }, fromDiscovery());
+      setFromDiscovery(false);
       setForm(updated);
       flashToast(t("settings.saved"));
     } catch (e) {
-      setSaveError(String(e));
+      setSaveError(formatSettingsError(e));
     }
   };
 
@@ -161,7 +165,7 @@ export function SettingsPage() {
       setForm(updated);
       flashToast(t("settings.saved"));
     } catch (e) {
-      setSaveError(String(e));
+      setSaveError(formatSettingsError(e));
     }
   };
 
@@ -175,7 +179,7 @@ export function SettingsPage() {
       setForm(updated);
       flashToast(t("settings.saved"));
     } catch (e) {
-      setSaveError(String(e));
+      setSaveError(formatSettingsError(e));
     }
   };
 
@@ -188,7 +192,7 @@ export function SettingsPage() {
       setStorageNotice(t("storage.compactDone"));
       setTimeout(() => setStorageNotice(null), 3000);
     } catch (e) {
-      setSaveError(String(e));
+      setSaveError(formatSettingsError(e));
     } finally {
       setCompacting(false);
     }
@@ -203,7 +207,7 @@ export function SettingsPage() {
       setStorageNotice(t("storage.clearIconsDone"));
       setTimeout(() => setStorageNotice(null), 3000);
     } catch (e) {
-      setSaveError(String(e));
+      setSaveError(formatSettingsError(e));
     } finally {
       setClearingIcons(false);
     }
@@ -253,7 +257,9 @@ export function SettingsPage() {
                   }}
                   class="macos-segmented-btn !px-3.5"
                 >
-                  {t(tab.labelKey)}
+                  {tab.id === "connection" && coreStatus()?.source === "managed"
+                    ? t("settings.tab.core")
+                    : t(tab.labelKey)}
                 </button>
               )}
             </For>
@@ -263,10 +269,10 @@ export function SettingsPage() {
           <span
             class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-medium"
             style={{
-              background: latestTick().connected
+              background: canControlCore()
                 ? "var(--status-ok-soft)"
                 : "var(--status-warn-soft)",
-              color: latestTick().connected
+              color: canControlCore()
                 ? "var(--status-ok)"
                 : "var(--status-warn)",
             }}
@@ -274,12 +280,12 @@ export function SettingsPage() {
             <span
               class="w-1.5 h-1.5 rounded-full"
               style={{
-                background: latestTick().connected
+                background: canControlCore()
                   ? "var(--status-ok)"
                   : "var(--status-warn)",
               }}
             />
-            {latestTick().connected
+            {canControlCore()
               ? `${t("settings.status.connected")} · ${latestTick().backendMode}`
               : t("settings.status.disconnected")}
           </span>
@@ -292,6 +298,8 @@ export function SettingsPage() {
           <Switch>
             {/* TAB 1: CONNECTION */}
             <Match when={settingsTab() === "connection"}>
+              <CoreSettings />
+              <Show when={coreStatus()?.source !== "managed" && coreStatus()?.source !== "repair"}>
               <section class="space-y-2">
                 <div
                   class="px-1 text-[11px] font-semibold uppercase tracking-wider"
@@ -420,6 +428,7 @@ export function SettingsPage() {
                         onInput={(e) => {
                           if (privacyMode()) return;
                           setTestResult(null);
+                          setFromDiscovery(false);
                           setForm({ ...form(), controllerUrl: e.currentTarget.value });
                         }}
                         placeholder="http://127.0.0.1:9090"
@@ -459,7 +468,7 @@ export function SettingsPage() {
                           setTestResult(null);
                           setForm({ ...form(), secret: e.currentTarget.value });
                         }}
-                        placeholder="Secret"
+                        placeholder={t("core.secret")}
                         class="macos-input flex-1 min-w-0 px-2.5 py-1.5 font-mono text-xs"
                       />
                       <button
@@ -526,6 +535,7 @@ export function SettingsPage() {
                   </button>
                 </div>
               </section>
+              </Show>
             </Match>
 
             {/* TAB 2: GENERAL */}

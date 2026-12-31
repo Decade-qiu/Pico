@@ -14,6 +14,7 @@ pub struct DiscoveredBackend {
     pub source: String,
     pub controller_url: String,
     pub socket_path: Option<String>,
+    #[serde(skip)]
     pub secret: String,
     pub reachable: bool,
     pub unix_only: bool,
@@ -71,12 +72,13 @@ async fn check_http_reachable(client: &reqwest::Client, base_url: &str, secret: 
     matches!(req.send().await, Ok(resp) if resp.status().is_success())
 }
 
-pub async fn discover_local_backends() -> Vec<DiscoveredBackend> {
+pub async fn discover_local_backends() -> Result<Vec<DiscoveredBackend>, String> {
     let client = reqwest::Client::builder()
         .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
         .timeout(Duration::from_millis(650))
         .build()
-        .unwrap_or_default();
+        .map_err(|_| "controller_client")?;
 
     let mut results = Vec::new();
     let mut seen_urls = Vec::new();
@@ -150,5 +152,5 @@ pub async fn discover_local_backends() -> Vec<DiscoveredBackend> {
         }
     }
 
-    results
+    Ok(results)
 }

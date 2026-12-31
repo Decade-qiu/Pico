@@ -1,4 +1,4 @@
-import { batch, createSignal } from "solid-js";
+import { batch, createSignal, createRoot, createEffect, on } from "solid-js";
 import { createStore, reconcile } from "solid-js/store";
 import { t } from "../i18n";
 import {
@@ -19,7 +19,7 @@ import type {
   SwitchCheckSummaryDto,
 } from "../ipc/types";
 import { createThrottledBatcher, DELAY_BATCH_MS, isBuiltinNode } from "../utils/proxies";
-import { setAppSettings, updateAppSettingsPatch } from "./appStore";
+import { setAppSettings, updateAppSettingsPatch, coreStatus, activePage } from "./appStore";
 import { maskProxyGroup, maskSubscriptionName, privacyMode } from "./privacyStore";
 
 const COLLAPSE_STORAGE_KEY = "pico.proxyGroupCollapsed";
@@ -92,6 +92,22 @@ const delayBatcher = createThrottledBatcher<string, DelayPatch>(DELAY_BATCH_MS, 
     }
   });
 });
+
+// Invalidate in-flight delay batches even if the page is currently unmounted.
+createRoot(() => createEffect(on(() => coreStatus()?.generation, () => {
+  ++snapshotReqSeq;
+  ++switchInspectSeq;
+  delayBatcher.clear();
+  setProxiesSnapshot(null);
+  setProxiesError(null);
+  setLoadingProxies(false);
+  setSwitchCheckSummary(null);
+  setSwitchCheckReport(null);
+  setSwitchCheckOpen(false);
+  setNodeDelays(reconcile({}));
+  setTimedOutNodes(reconcile({}));
+  if (activePage() === "proxies" && coreStatus()?.source !== "unconfigured") void loadProxiesSnapshot(true);
+}, { defer: true })));
 
 function applyFreshSnapshot(snap: ProxiesSnapshotDto) {
   delayBatcher.clear();
@@ -222,6 +238,7 @@ export async function handleSelectProxyNode(groupName: string, nodeName: string)
   const targetGroup = snap.groups.find((g) => g.name === groupName);
   if (!targetGroup || targetGroup.now === nodeName) return;
 
+  const generation = coreStatus()?.generation;
   const prevNow = targetGroup.now;
   setSwitchingGroups(groupName, true);
 
@@ -242,6 +259,7 @@ export async function handleSelectProxyNode(groupName: string, nodeName: string)
   patchNow(nodeName);
   try {
     const summary = await selectProxyNode(groupName, nodeName, prevNow);
+    if (generation !== coreStatus()?.generation) return;
     const nowSec = Math.floor(Date.now() / 1000);
     // Keep frontend settings mirror in sync with persisted recent_proxy_switches immediately
     setAppSettings((prev) => {
@@ -267,6 +285,7 @@ export async function handleSelectProxyNode(groupName: string, nodeName: string)
       setSwitchCheckOpen(false);
     }
   } catch (e) {
+    if (generation !== coreStatus()?.generation) return;
     patchNow(prevNow);
     flashProxyError(e);
   } finally {

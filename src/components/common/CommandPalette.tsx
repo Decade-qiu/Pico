@@ -7,12 +7,15 @@ import {
   closeCommandPalette,
   commandPaletteOpen,
   inspectInConnections,
-  latestTick,
+  canControlCore,
+  coreStatus,
   routingMode,
   setActivePage,
   setExportPreviewOpen,
   switchRoutingMode,
+  sysproxyStatus,
   toggleSidebar,
+  toggleSystemProxyFromBar,
 } from "../../stores/appStore";
 import {
   addExcludeChip,
@@ -289,7 +292,29 @@ export function CommandPalette() {
           closeCommandPalette();
         },
       },
-      ...(latestTick().connected
+      ...(coreStatus()?.source === "managed" &&
+      sysproxyStatus()?.supported &&
+      (sysproxyStatus()?.state === "active" || sysproxyStatus()?.canEnable)
+        ? ([
+            {
+              key: "act:sysproxy-toggle",
+              section: "action" as const,
+              title:
+                sysproxyStatus()?.state === "active"
+                  ? t("cmd.action.sysproxyOff")
+                  : t("cmd.action.sysproxyOn"),
+              badge:
+                sysproxyStatus()?.state === "active"
+                  ? t("sysproxy.on")
+                  : t("sysproxy.off"),
+              run: () => {
+                closeCommandPalette();
+                void toggleSystemProxyFromBar();
+              },
+            },
+          ] as PaletteEntry[])
+        : []),
+      ...(canControlCore()
         ? ([
             {
               key: "act:mode-rule",

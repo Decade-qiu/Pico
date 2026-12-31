@@ -1,7 +1,7 @@
+use crate::core_manager::storage::{atomic, check};
 use crate::system_monitor::settings::MonitorSettings;
 use serde::{Deserialize, Serialize};
 use std::fs;
-use std::io::Write;
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -15,6 +15,12 @@ pub struct RecentProxySwitch {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct AppSettings {
+    #[serde(default)]
+    pub schema_version: u32,
+    #[serde(default)]
+    pub revision: u64,
+    #[serde(default)]
+    pub source: Source,
     pub controller_url: String,
     #[serde(default)]
     pub socket_path: Option<String>,
@@ -58,6 +64,26 @@ pub struct AppSettings {
     pub chart_palette_id: String,
     #[serde(default = "default_vibrancy")]
     pub vibrancy: String,
+    #[serde(default)]
+    pub sysproxy_auto_enable: bool,
+    #[serde(default)]
+    pub sysproxy_guard: bool,
+    #[serde(default = "default_sysproxy_guard_interval_sec")]
+    pub sysproxy_guard_interval_sec: u32,
+    #[serde(default = "default_sysproxy_bypass")]
+    pub sysproxy_bypass: Vec<String>,
+    #[serde(default = "default_core_find_process_mode")]
+    pub core_find_process_mode: String,
+}
+
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum Source {
+    Unconfigured,
+    #[default]
+    External,
+    Managed,
+    Repair,
 }
 
 fn default_minute_days() -> u32 {
@@ -108,10 +134,38 @@ fn default_vibrancy() -> String {
     "auto".to_string()
 }
 
+fn default_sysproxy_guard_interval_sec() -> u32 {
+    30
+}
+
+fn default_core_find_process_mode() -> String {
+    "always".to_string()
+}
+
+pub fn default_sysproxy_bypass() -> Vec<String> {
+    vec![
+        "127.0.0.1".to_string(),
+        "localhost".to_string(),
+        "*.local".to_string(),
+        "169.254.0.0/16".to_string(),
+        "10.0.0.0/8".to_string(),
+        "172.16.0.0/12".to_string(),
+        "192.168.0.0/16".to_string(),
+        "100.64.0.0/10".to_string(),
+        "fc00::/7".to_string(),
+        "fe80::/10".to_string(),
+        "::1".to_string(),
+        "*.crashlytics.com".to_string(),
+    ]
+}
+
 impl Default for AppSettings {
     fn default() -> Self {
         Self {
-            controller_url: "http://127.0.0.1:9090".to_string(),
+            schema_version: 1,
+            revision: 0,
+            source: Source::Unconfigured,
+            controller_url: String::new(),
             socket_path: None,
             secret: String::new(),
             auto_start: false,
@@ -133,6 +187,11 @@ impl Default for AppSettings {
             accent_id: default_accent_id(),
             chart_palette_id: default_chart_palette_id(),
             vibrancy: default_vibrancy(),
+            sysproxy_auto_enable: false,
+            sysproxy_guard: false,
+            sysproxy_guard_interval_sec: default_sysproxy_guard_interval_sec(),
+            sysproxy_bypass: default_sysproxy_bypass(),
+            core_find_process_mode: default_core_find_process_mode(),
         }
     }
 }
@@ -149,30 +208,69 @@ pub fn settings_file_path(app_data_dir: &Path) -> PathBuf {
 
 pub fn load_or_init_settings(app_data_dir: &Path) -> (AppSettings, bool) {
     let path = settings_file_path(app_data_dir);
-    if let Ok(raw) = fs::read_to_string(&path) {
-        if let Ok(mut parsed) = serde_json::from_str::<AppSettings>(&raw) {
-            if parsed.show_tray_speed
-                && serde_json::from_str::<serde_json::Value>(&raw)
-                    .is_ok_and(|v| v.get("monitor").is_none())
-            {
-                parsed.monitor = MonitorSettings::legacy();
+    if matches!(path.symlink_metadata(),Err(e) if e.kind()==std::io::ErrorKind::NotFound) {
+        return (AppSettings::default(), true);
+    }
+    let repair = || {
+        (
+            AppSettings {
+                source: Source::Repair,
+                ..Default::default()
+            },
+            false,
+        )
+    };
+    if check(&path, false).is_err() {
+        return repair();
+    }
+    let Ok(raw) = fs::read(&path) else {
+        return repair();
+    };
+    let Ok(mut cfg) = serde_json::from_slice::<AppSettings>(&raw) else {
+        return repair();
+    };
+    if cfg.schema_version > 1 {
+        return repair();
+    }
+    if cfg.show_tray_speed
+        && serde_json::from_slice::<serde_json::Value>(&raw)
+            .is_ok_and(|v| v.get("monitor").is_none())
+    {
+        cfg.monitor = MonitorSettings::legacy();
+    }
+    cfg.show_tray_speed = cfg.monitor.mihomo();
+    crate::appearance::normalize_settings(&mut cfg);
+    if cfg.schema_version == 0 {
+        let backup = app_data_dir.join("settings.v0.bak");
+        if backup.exists() {
+            if check(&backup, false).is_err() {
+                return repair();
             }
-            parsed.show_tray_speed = parsed.monitor.mihomo();
-            crate::appearance::normalize_settings(&mut parsed);
-            return (parsed, false);
+            // If the user downgraded to v0, modified settings, and re-upgraded,
+            // preserve the original settings.v0.bak untouched and record the
+            // latest pre-upgrade snapshot before migrating cleanly.
+            if !fs::read(&backup).is_ok_and(|b| b == raw)
+                && atomic(&app_data_dir.join("settings.v0.reupgrade.bak"), &raw).is_err()
+            {
+                return repair();
+            }
+        } else if atomic(&backup, &raw).is_err() {
+            return repair();
+        }
+        cfg.schema_version = 1;
+        cfg.source = Source::External;
+        if persist_settings(app_data_dir, &cfg).is_err() {
+            return repair();
         }
     }
-    (AppSettings::default(), true)
+    (cfg, false)
 }
 
 pub fn persist_settings(app_data_dir: &Path, settings: &AppSettings) -> Result<(), String> {
-    fs::create_dir_all(app_data_dir).map_err(|e| e.to_string())?;
-    let path = settings_file_path(app_data_dir);
-    let json = serde_json::to_vec_pretty(settings).map_err(|e| e.to_string())?;
-    let mut tmp = tempfile::NamedTempFile::new_in(app_data_dir).map_err(|e| e.to_string())?;
-    tmp.write_all(&json).map_err(|e| e.to_string())?;
-    tmp.persist(path).map_err(|e| e.error.to_string())?;
-    Ok(())
+    if settings.source == Source::Repair {
+        return Err("repair_settings".into());
+    }
+    crate::core_manager::storage::save(&settings_file_path(app_data_dir), settings)
 }
 
 #[cfg(test)]

@@ -373,11 +373,7 @@ pub fn show_or_create_main_window(app: &AppHandle) -> Result<(), String> {
             return;
         }
         if matches!(event, WindowEvent::Destroyed) {
-            state.monitor.cancel_process_grace();
-            state.readers.set_visible(false);
-            state.monitor.visibility(false);
-            state.wave_subs.write().clear();
-            state.conn_subs.write().clear();
+            detach_main_window(&state);
             if main.0.lock().destroyed() && !state.explicit_quit.load(Ordering::SeqCst) {
                 let handle = handle.clone();
                 tauri::async_runtime::spawn(async move {
@@ -447,6 +443,14 @@ pub fn show_or_create_main_window(app: &AppHandle) -> Result<(), String> {
         main_window_ready(handle, generation);
     });
     Ok(())
+}
+
+pub(crate) fn detach_main_window(state: &AppState) {
+    state.monitor.cancel_process_grace();
+    state.readers.set_visible(false);
+    state.monitor.visibility(false);
+    state.wave_subs.write().clear();
+    state.conn_subs.write().clear();
 }
 
 #[cfg(test)]

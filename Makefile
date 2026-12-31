@@ -10,15 +10,20 @@ NODE  := $(shell command -v node 2>/dev/null || echo "/opt/homebrew/bin/node")
 help: ## Show available Pico development & build commands
 	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-15s\033[0m %s\n", $$1, $$2}'
 
-dev-isolated: ## Start dev mode with isolated DB (safe while production Pico.app is running)
-	PICO_DATA_DIR="$(CURDIR)/.pico-dev-data" $(PNPM) tauri dev
+PICO_DEV_DIR ?= $(CURDIR)/.pico-dev-data
+.PHONY: fetch-core
+fetch-core: ## Prepare the pinned Mihomo and Geo files (optional TARGET=Rust triple)
+	$(NODE) scripts/fetch-mihomo.mjs $(TARGET)
+
+dev-isolated: fetch-core ## Start dev mode with isolated DB (safe while production Pico.app is running)
+	PICO_DATA_DIR="$(PICO_DEV_DIR)" $(PNPM) tauri dev
 
 dev: dev-isolated ## Safe default alias for dev-isolated
 
-dev-shared: ## Start dev mode using default production DB (ONLY run when Pico.app is quit)
-	$(PNPM) tauri dev
+dev-shared: ## Shared debug runs are disabled for managed core isolation
+	@echo "Use make dev-isolated" && exit 1
 
-check: ## Run all frontend & Rust quality gates (typecheck, build, fmt, clippy, test)
+check: fetch-core ## Run all frontend & Rust quality gates (typecheck, build, fmt, clippy, test)
 	$(PNPM) build
 	$(NODE) --test tests/overview.test.mjs
 	$(CARGO) fmt --manifest-path src-tauri/Cargo.toml -- --check
@@ -27,14 +32,14 @@ check: ## Run all frontend & Rust quality gates (typecheck, build, fmt, clippy, 
 
 lint: check ## Alias for check
 
-test: ## Run frontend Node and Rust unit tests
+test: fetch-core ## Run frontend Node and Rust unit tests
 	$(NODE) --test tests/overview.test.mjs
 	$(CARGO) test --manifest-path src-tauri/Cargo.toml
 
 fmt: ## Auto-format Rust source files
 	$(CARGO) fmt --manifest-path src-tauri/Cargo.toml
 
-build: ## Build production installer bundle for the current OS (.dmg/.app, .msi/.exe, or .deb/.AppImage)
+build: fetch-core ## Build production installer bundle for the current OS (.dmg/.app, .msi/.exe, or .deb/.AppImage)
 	$(PNPM) tauri build
 
 install-mac: build ## Build macOS Release bundle and install to /Applications/Pico.app

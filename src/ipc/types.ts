@@ -464,7 +464,6 @@ export interface DiscoveredBackend {
   source: string;
   controllerUrl: string;
   socketPath?: string;
-  secret: string;
   reachable: boolean;
   unixOnly?: boolean;
 }
@@ -493,7 +492,96 @@ export interface RecentProxySwitch {
   switchedAt: number;
 }
 
+export interface CoreProfile {
+  id: string;
+  source: "local" | "remote";
+  nodes: number;
+  groups: number;
+  rules: number;
+  providers: number;
+  overrides: string[];
+  processMode: string;
+  issue: string | null;
+}
+
+export interface CoreStatus {
+  seq: number;
+  generation: number;
+  source: "unconfigured" | "external" | "managed" | "repair";
+  version: string;
+  instance: string | null;
+  revision: string | null;
+  draft: CoreProfile | null;
+  active: CoreProfile | null;
+  port: number | null;
+  candidatePort: number | null;
+  ownerConflict: boolean;
+  ownerOrphan: boolean;
+  busy: boolean;
+  localVerified: boolean;
+  statisticsOffline: boolean;
+  canReturn: boolean;
+  diagnostics: string[];
+  error: string | null;
+}
+
+export type SysProxyDisplayState =
+  | "unsupported"
+  | "off"
+  | "busy"
+  | "active"
+  | "externalModified"
+  | "needsRepair";
+
+export interface SysProxyConflictInfo {
+  kind:
+    | "pac_conflict"
+    | "authenticated_proxy"
+    | "unreadable_pac"
+    | "external_modified"
+    | "network_changed"
+    | "restore_failed"
+    | "ambiguous_recovery"
+    | string;
+  serviceName: string;
+  newServiceName?: string | null;
+  hasPac: boolean;
+  hasAutoDiscovery: boolean;
+  changedFields: string[];
+  failedSteps: string[];
+  confirmToken?: string | null;
+}
+
+export interface SysProxyStatus {
+  seq: number;
+  supported: boolean;
+  simulated: boolean;
+  desired: boolean;
+  state: SysProxyDisplayState;
+  canEnable: boolean;
+  corePort: number | null;
+  activePort: number | null;
+  serviceName: string | null;
+  osHttpEnabled: boolean;
+  osHttpsEnabled: boolean;
+  osSocksEnabled: boolean;
+  osPacEnabled: boolean;
+  osAutoDiscovery: boolean;
+  osMatchesPico: boolean;
+  guardEnabled: boolean;
+  guardIntervalSec: number;
+  guardPaused: boolean;
+  autoEnableOnStart: boolean;
+  bypass: string[];
+  hasPendingRecovery: boolean;
+  lastNotice: string | null;
+  error: string | null;
+  conflict: SysProxyConflictInfo | null;
+}
+
 export interface AppSettings {
+  revision?: number;
+  source?: CoreStatus["source"];
   controllerUrl: string;
   socketPath?: string;
   secret: string;
@@ -516,6 +604,11 @@ export interface AppSettings {
   accentId: AccentId;
   chartPaletteId: ChartPaletteId;
   vibrancy: VibrancyMode;
+  sysproxyAutoEnable?: boolean;
+  sysproxyGuard?: boolean;
+  sysproxyGuardIntervalSec?: number;
+  sysproxyBypass?: string[];
+  coreFindProcessMode?: "always" | "profile";
 }
 
 export interface SavedFilterChip {

@@ -1,5 +1,6 @@
 use crate::macos::window::{show_or_create_main_window, MainWindow};
 use crate::state::{AppState, TrayHandles, TrayRenderCache};
+use crate::sysproxy_mgr::SysProxyDisplayState;
 use parking_lot::Mutex;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
@@ -52,6 +53,94 @@ fn mode_item_labels(is_en: bool) -> (&'static str, &'static str, &'static str) {
 fn invalidate_tray_mode_cache(state: &AppState) {
     if let Some(handles) = state.tray_handles.read().as_ref() {
         handles.render_cache.lock().mode_checked = None;
+    }
+}
+
+fn invalidate_tray_sysproxy_cache(state: &AppState) {
+    if let Some(handles) = state.tray_handles.read().as_ref() {
+        handles.render_cache.lock().sysproxy_checked = None;
+    }
+}
+
+fn format_sysproxy_tray(
+    sp: &crate::sysproxy_mgr::SysProxyStatus,
+    is_en: bool,
+    privacy_mode: bool,
+) -> (String, bool, bool) {
+    let sim_suffix = if sp.simulated {
+        if is_en {
+            " (Sim)"
+        } else {
+            "（模拟）"
+        }
+    } else {
+        ""
+    };
+    match sp.state {
+        SysProxyDisplayState::Unsupported => (
+            if is_en {
+                "System Proxy (Unavailable)".to_string()
+            } else {
+                "系统代理（当前平台未启用）".to_string()
+            },
+            false,
+            false,
+        ),
+        SysProxyDisplayState::NeedsRepair => (
+            if is_en {
+                format!("System Proxy · Restore Required{sim_suffix}")
+            } else {
+                format!("系统代理 · 待恢复修复{sim_suffix}")
+            },
+            false,
+            true,
+        ),
+        SysProxyDisplayState::ExternalModified => (
+            if is_en {
+                format!("System Proxy · Modified Externally{sim_suffix}")
+            } else {
+                format!("系统代理 · 已被外部修改{sim_suffix}")
+            },
+            false,
+            true,
+        ),
+        SysProxyDisplayState::Active => {
+            let label = match (privacy_mode, sp.active_port) {
+                (false, Some(port)) => {
+                    if is_en {
+                        format!("System Proxy (127.0.0.1:{port}){sim_suffix}")
+                    } else {
+                        format!("系统代理 (127.0.0.1:{port}){sim_suffix}")
+                    }
+                }
+                _ => {
+                    if is_en {
+                        format!("System Proxy{sim_suffix}")
+                    } else {
+                        format!("系统代理{sim_suffix}")
+                    }
+                }
+            };
+            (label, sp.os_matches_pico, true)
+        }
+        SysProxyDisplayState::Busy => (
+            if is_en {
+                format!("System Proxy · Updating…{sim_suffix}")
+            } else {
+                format!("系统代理 · 处理中…{sim_suffix}")
+            },
+            sp.os_matches_pico,
+            false,
+        ),
+        SysProxyDisplayState::Off => (
+            if is_en {
+                format!("System Proxy{sim_suffix}")
+            } else {
+                format!("系统代理{sim_suffix}")
+            },
+            false,
+            sp.can_enable,
+        ),
     }
 }
 
@@ -116,7 +205,19 @@ pub fn setup_native_tray(app: &AppHandle, state: Arc<AppState>) -> Result<(), St
 
     let (mode_rule_init, mode_direct_init, mode_global_init) = mode_item_labels(is_en);
     let init_mode = display_mode_label(&state.backend_mode.read());
+    let sp_init = state.sysproxy.status();
+    let (sysproxy_init_text, sysproxy_init_checked, sysproxy_init_enabled) =
+        format_sysproxy_tray(&sp_init, is_en, state.settings.read().privacy_mode);
     let sep_mode = PredefinedMenuItem::separator(app).map_err(|e| e.to_string())?;
+    let sysproxy_item = CheckMenuItem::with_id(
+        app,
+        "toggle_sysproxy",
+        &sysproxy_init_text,
+        sysproxy_init_enabled,
+        sysproxy_init_checked,
+        None::<&str>,
+    )
+    .map_err(|e| e.to_string())?;
     let mode_rule_item = CheckMenuItem::with_id(
         app,
         "mode_rule",
@@ -170,6 +271,7 @@ pub fn setup_native_tray(app: &AppHandle, state: Arc<AppState>) -> Result<(), St
             &top_apps_item,
             &summary_item,
             &sep_mode,
+            &sysproxy_item,
             &mode_rule_item,
             &mode_direct_item,
             &mode_global_item,
@@ -197,6 +299,7 @@ pub fn setup_native_tray(app: &AppHandle, state: Arc<AppState>) -> Result<(), St
         mode_rule_item,
         mode_direct_item,
         mode_global_item,
+        sysproxy_item,
         open_item,
         proxies_item,
         pause_item,
@@ -213,6 +316,9 @@ pub fn setup_native_tray(app: &AppHandle, state: Arc<AppState>) -> Result<(), St
             mode_global: mode_global_init.to_string(),
             mode_checked: Some(init_mode.to_string()),
             mode_enabled: Some(false),
+            sysproxy_text: sysproxy_init_text,
+            sysproxy_checked: Some(sysproxy_init_checked),
+            sysproxy_enabled: Some(sysproxy_init_enabled),
             open: open_init.to_string(),
             proxies: proxies_init.to_string(),
             pause: pause_init.to_string(),
@@ -261,7 +367,8 @@ pub fn setup_native_tray(app: &AppHandle, state: Arc<AppState>) -> Result<(), St
         })
         .on_menu_event(move |app_handle, event| match event.id().as_ref() {
             "status" => {
-                let connected = state_for_menu.runtime.read().latest_tick.connected;
+                let connected = state_for_menu.core.ready()
+                    || state_for_menu.runtime.read().latest_tick.connected;
                 open_main_at_page(app_handle, if connected { "overview" } else { "settings" });
             }
             "today_proxy" | "today_direct" => {
@@ -269,6 +376,52 @@ pub fn setup_native_tray(app: &AppHandle, state: Arc<AppState>) -> Result<(), St
             }
             "top_apps" => {
                 open_main_at_page(app_handle, "connections");
+            }
+            "toggle_sysproxy" => {
+                // macOS NSMenu toggles CheckMenuItem state on click before this handler runs;
+                // always reconcile the checkmark from authoritative OS readback.
+                invalidate_tray_sysproxy_cache(&state_for_menu);
+                let sp = state_for_menu.sysproxy.status();
+                match sp.state {
+                    SysProxyDisplayState::ExternalModified | SysProxyDisplayState::NeedsRepair => {
+                        refresh_tray_presentation(app_handle, &state_for_menu);
+                        open_main_at_page(app_handle, "settings");
+                    }
+                    SysProxyDisplayState::Active => {
+                        let app = app_handle.clone();
+                        let state = Arc::clone(&state_for_menu);
+                        let generation = state.core.generation();
+                        tauri::async_runtime::spawn(async move {
+                            if let Err(err) = state
+                                .set_system_proxy_checked(generation, false, None)
+                                .await
+                            {
+                                eprintln!("[pico] tray disable system proxy failed: {err}");
+                                open_main_at_page(&app, "settings");
+                            }
+                            invalidate_tray_sysproxy_cache(&state);
+                            refresh_tray_presentation(&app, &state);
+                        });
+                    }
+                    SysProxyDisplayState::Off => {
+                        let app = app_handle.clone();
+                        let state = Arc::clone(&state_for_menu);
+                        let generation = state.core.generation();
+                        tauri::async_runtime::spawn(async move {
+                            if let Err(err) =
+                                state.set_system_proxy_checked(generation, true, None).await
+                            {
+                                eprintln!("[pico] tray enable system proxy failed: {err}");
+                                open_main_at_page(&app, "settings");
+                            }
+                            invalidate_tray_sysproxy_cache(&state);
+                            refresh_tray_presentation(&app, &state);
+                        });
+                    }
+                    SysProxyDisplayState::Busy | SysProxyDisplayState::Unsupported => {
+                        refresh_tray_presentation(app_handle, &state_for_menu);
+                    }
+                }
             }
             "mode_rule" | "mode_direct" | "mode_global" => {
                 let target = match event.id().as_ref() {
@@ -285,9 +438,11 @@ pub fn setup_native_tray(app: &AppHandle, state: Arc<AppState>) -> Result<(), St
                 } else {
                     let app = app_handle.clone();
                     let state = Arc::clone(&state_for_menu);
+                    let generation = state.core.generation();
                     tauri::async_runtime::spawn(async move {
                         if let Err(err) =
-                            crate::ipc::commands::apply_proxy_mode(&app, &state, target).await
+                            crate::ipc::commands::apply_proxy_mode(&app, &state, target, generation)
+                                .await
                         {
                             eprintln!(
                                 "[pico] tray routing mode switch to '{target}' failed: {err}"
@@ -345,18 +500,64 @@ fn navigate(app: &AppHandle, page: &str, metric: Option<&str>) {
     }
 }
 
-fn trigger_graceful_exit_or_restart(app_handle: &AppHandle, state: &Arc<AppState>, restart: bool) {
+pub fn trigger_graceful_exit_or_restart(
+    app_handle: &AppHandle,
+    state: &Arc<AppState>,
+    restart: bool,
+) {
+    trigger_graceful_exit_or_restart_with_policy(app_handle, state, restart, false);
+}
+
+pub fn trigger_graceful_exit_or_restart_with_policy(
+    app_handle: &AppHandle,
+    state: &Arc<AppState>,
+    restart: bool,
+    force_signal: bool,
+) {
     if state.explicit_quit.swap(true, Ordering::SeqCst) {
         return;
     }
-    let _ = state.shutdown_tx.send(true);
+    let state = state.clone();
     let mut flush_done_rx = state.flush_done_tx.subscribe();
     let app = app_handle.clone();
     tauri::async_runtime::spawn(async move {
-        let _ = tokio::time::timeout(Duration::from_secs(2), flush_done_rx.wait_for(|&done| done))
-            .await;
+        // 1. Wait for any in-flight config commit or port migration before tearing down.
+        let _guard = state.mode_switch_lock.lock().await;
+        // 2. Drain Guard and restore Pico-owned system proxy settings while Mihomo is still running.
+        if let Err(err) = state.sysproxy.begin_shutdown_and_restore().await {
+            eprintln!("[pico] system proxy restore on exit failed: {err}");
+            if !force_signal && !restart {
+                // Keep forwarding alive when voluntary user quit fails to restore an OS
+                // proxy still pointing at our port; prompt retry/manual repair in Settings.
+                state.sysproxy.cancel_shutdown();
+                state.explicit_quit.store(false, Ordering::SeqCst);
+                refresh_tray_presentation(&app, &state);
+                open_main_at_page(&app, "settings");
+                return;
+            }
+        }
+        // 3. Flush SQLite (up to 2s, skipped immediately if statistics are offline).
+        state.shutdown_tx.send_replace(true);
+        if !state.core.status().statistics_offline {
+            let _ =
+                tokio::time::timeout(Duration::from_secs(2), flush_done_rx.wait_for(|&done| done))
+                    .await;
+        }
+        // 4. Stop and reap owned Mihomo child after OS proxy has been restored.
+        state.core.stop().await;
+        // 5. Release the single-instance lock right before exiting or restarting.
+        if let Some(lock) = app.try_state::<crate::core_manager::storage::InstanceLock>() {
+            lock.release();
+        }
         if restart {
-            app.request_restart();
+            if cfg!(debug_assertions) {
+                // Under `tauri dev`, exiting the parent terminates Vite (localhost:1420),
+                // which would strand a respawned debug binary on a blank gray WebView.
+                eprintln!("[pico] dev mode cannot respawn Vite on restart; exiting cleanly (re-run make dev-isolated)");
+                app.exit(0);
+            } else {
+                app.request_restart();
+            }
         } else {
             app.exit(0);
         }
@@ -364,6 +565,10 @@ fn trigger_graceful_exit_or_restart(app_handle: &AppHandle, state: &Arc<AppState
 }
 
 pub fn refresh_tray_presentation(_app: &AppHandle, state: &Arc<AppState>) {
+    refresh_tray_state(state);
+}
+
+pub fn refresh_tray_state(state: &Arc<AppState>) {
     let (connected, today_proxy_down, today_proxy_up, today_direct_down, today_direct_up, top_apps) = {
         let rt = state.runtime.read();
         (
@@ -382,7 +587,36 @@ pub fn refresh_tray_presentation(_app: &AppHandle, state: &Arc<AppState>) {
         (cfg.language == "en", cfg.privacy_mode)
     };
 
-    let status_text = if is_paused {
+    let (source, port, offline) = state.core.tray_status();
+    let can_control = connected || port.is_some();
+    let status_text = if let Some(port) = port {
+        let suffix = if offline {
+            if is_en {
+                "Stats offline"
+            } else {
+                "统计离线"
+            }
+        } else if is_paused {
+            if is_en {
+                "Stats paused"
+            } else {
+                "统计暂停"
+            }
+        } else {
+            current_mode
+        };
+        if privacy_mode {
+            format!("Mihomo · {suffix}")
+        } else {
+            format!("Mihomo · 127.0.0.1:{port} · {suffix}")
+        }
+    } else if source == crate::config::Source::Unconfigured {
+        if is_en {
+            "Set up a connection".to_string()
+        } else {
+            "设置连接".to_string()
+        }
+    } else if is_paused {
         if is_en {
             "Mihomo Paused".to_string()
         } else {
@@ -480,6 +714,9 @@ pub fn refresh_tray_presentation(_app: &AppHandle, state: &Arc<AppState>) {
         "打开系统资源"
     };
     let (mode_rule_text, mode_direct_text, mode_global_text) = mode_item_labels(is_en);
+    let sp_status = state.sysproxy.status();
+    let (sysproxy_text, sysproxy_checked, sysproxy_enabled) =
+        format_sysproxy_tray(&sp_status, is_en, privacy_mode);
 
     if let Some(handles) = state.tray_handles.read().as_ref() {
         let mut pending_updates: Vec<(&tauri::menu::MenuItem<tauri::Wry>, String)> = Vec::new();
@@ -487,6 +724,8 @@ pub fn refresh_tray_presentation(_app: &AppHandle, state: &Arc<AppState>) {
             Vec::new();
         let mut update_mode_checked = false;
         let mut update_mode_enabled = false;
+        let mut update_sysproxy_checked = false;
+        let mut update_sysproxy_enabled = false;
         {
             let mut cache = handles.render_cache.lock();
 
@@ -525,9 +764,21 @@ pub fn refresh_tray_presentation(_app: &AppHandle, state: &Arc<AppState>) {
                 cache.mode_checked = Some(current_mode.to_string());
                 update_mode_checked = true;
             }
-            if cache.mode_enabled != Some(connected) {
-                cache.mode_enabled = Some(connected);
+            if cache.mode_enabled != Some(can_control) {
+                cache.mode_enabled = Some(can_control);
                 update_mode_enabled = true;
+            }
+            if cache.sysproxy_text != sysproxy_text {
+                cache.sysproxy_text = sysproxy_text.clone();
+                pending_check_texts.push((&handles.sysproxy_item, sysproxy_text));
+            }
+            if cache.sysproxy_checked != Some(sysproxy_checked) {
+                cache.sysproxy_checked = Some(sysproxy_checked);
+                update_sysproxy_checked = true;
+            }
+            if cache.sysproxy_enabled != Some(sysproxy_enabled) {
+                cache.sysproxy_enabled = Some(sysproxy_enabled);
+                update_sysproxy_enabled = true;
             }
             if cache.open != open_text {
                 cache.open.clear();
@@ -581,9 +832,15 @@ pub fn refresh_tray_presentation(_app: &AppHandle, state: &Arc<AppState>) {
                 .set_checked(current_mode == "Global");
         }
         if update_mode_enabled {
-            let _ = handles.mode_rule_item.set_enabled(connected);
-            let _ = handles.mode_direct_item.set_enabled(connected);
-            let _ = handles.mode_global_item.set_enabled(connected);
+            let _ = handles.mode_rule_item.set_enabled(can_control);
+            let _ = handles.mode_direct_item.set_enabled(can_control);
+            let _ = handles.mode_global_item.set_enabled(can_control);
+        }
+        if update_sysproxy_checked {
+            let _ = handles.sysproxy_item.set_checked(sysproxy_checked);
+        }
+        if update_sysproxy_enabled {
+            let _ = handles.sysproxy_item.set_enabled(sysproxy_enabled);
         }
     }
 }

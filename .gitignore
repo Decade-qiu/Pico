@@ -24,3 +24,8 @@ src-tauri/gen/
 # Local dev notes & isolated dev data
 docs/dev/
 .pico-dev-data/
+
+# Verified upstream assets (make fetch-core)
+src-tauri/.core-cache/
+src-tauri/binaries/pico-mihomo-*
+src-tauri/resources/geo/

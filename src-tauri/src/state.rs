@@ -1,9 +1,10 @@
 use crate::collector::closed_ring::{ClosedRingBuffer, ConnViewQuery, LiveConnItem};
 use crate::collector::second_ring::SecondRingBuffer;
 use crate::config::AppSettings;
+use crate::core_manager::Core;
 use crate::db::coverage::LiveCoverageSnapshot;
-use crate::mihomo::client::MihomoRestClient;
 use crate::mihomo::models::SubscriptionInfoDto;
+use crate::sysproxy_mgr::SysProxyManager;
 use parking_lot::{Mutex, RwLock};
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde::Serialize;
@@ -77,6 +78,9 @@ pub struct TrayRenderCache {
     pub mode_global: String,
     pub mode_checked: Option<String>,
     pub mode_enabled: Option<bool>,
+    pub sysproxy_text: String,
+    pub sysproxy_checked: Option<bool>,
+    pub sysproxy_enabled: Option<bool>,
     pub open: String,
     pub proxies: String,
     pub pause: String,
@@ -96,6 +100,7 @@ pub struct TrayHandles {
     pub mode_rule_item: tauri::menu::CheckMenuItem<tauri::Wry>,
     pub mode_direct_item: tauri::menu::CheckMenuItem<tauri::Wry>,
     pub mode_global_item: tauri::menu::CheckMenuItem<tauri::Wry>,
+    pub sysproxy_item: tauri::menu::CheckMenuItem<tauri::Wry>,
     pub open_item: tauri::menu::MenuItem<tauri::Wry>,
     pub proxies_item: tauri::menu::MenuItem<tauri::Wry>,
     pub pause_item: tauri::menu::MenuItem<tauri::Wry>,
@@ -313,8 +318,8 @@ pub struct AppState {
     pub readers: Arc<crate::db::ReaderPool>,
     pub icons_dir: PathBuf,
     pub settings: RwLock<AppSettings>,
-    pub settings_tx: watch::Sender<AppSettings>,
-    pub rest_client: MihomoRestClient,
+    pub core: Core,
+    pub sysproxy: Arc<SysProxyManager>,
     pub backend_mode: RwLock<String>,
     pub backend_mode_epoch: AtomicU64,
     pub mode_switch_lock: tokio::sync::Mutex<()>,
@@ -352,9 +357,32 @@ impl AppState {
     }
 
     pub fn new(app_data_dir: PathBuf, initial_settings: AppSettings) -> Arc<Self> {
+        let sysproxy = Arc::new(SysProxyManager::new(&app_data_dir, &initial_settings));
+        Self::new_inner(app_data_dir, initial_settings, sysproxy)
+    }
+
+    #[cfg(test)]
+    pub fn new_with_sysproxy_backend(
+        app_data_dir: PathBuf,
+        initial_settings: AppSettings,
+        backend: Arc<dyn crate::sysproxy_mgr::backend::SysProxyBackend>,
+    ) -> Arc<Self> {
+        let sysproxy = Arc::new(SysProxyManager::with_backend(
+            &app_data_dir,
+            &initial_settings,
+            backend,
+        ));
+        Self::new_inner(app_data_dir, initial_settings, sysproxy)
+    }
+
+    fn new_inner(
+        app_data_dir: PathBuf,
+        initial_settings: AppSettings,
+        sysproxy: Arc<SysProxyManager>,
+    ) -> Arc<Self> {
         let db_path = crate::db::default_db_path(&app_data_dir);
         let icons_dir = app_data_dir.join("icons");
-        let (settings_tx, _) = watch::channel(initial_settings.clone());
+        let core = Core::new(&app_data_dir, &initial_settings);
         let (shutdown_tx, _) = watch::channel(false);
         let (flush_done_tx, _) = watch::channel(false);
         let (flush_req_tx, flush_req_rx) = mpsc::unbounded_channel();
@@ -367,8 +395,8 @@ impl AppState {
             db_path,
             icons_dir,
             settings: RwLock::new(initial_settings),
-            settings_tx,
-            rest_client: MihomoRestClient::new(),
+            core,
+            sysproxy,
             backend_mode: RwLock::new("Rule".to_string()),
             backend_mode_epoch: AtomicU64::new(0),
             mode_switch_lock: tokio::sync::Mutex::new(()),

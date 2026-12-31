@@ -47,6 +47,80 @@ fn find_outermost_app_bundle(process_path: &str) -> Option<(&str, &str)> {
     Some((bundle_path, file_stem))
 }
 
+/// Locate a macOS `.systemextension` bundle from a process path (e.g.
+/// `/Library/SystemExtensions/<UUID>/com.vendor.Product.extension.systemextension/Contents/MacOS/...`)
+/// and return `(bundle_path, bundle_stem)`.
+fn find_system_extension_bundle(process_path: &str) -> Option<(&str, &str)> {
+    const SUFFIX: &str = ".systemextension/";
+    let idx = process_path.find(SUFFIX)?;
+    let bundle_path = &process_path[..idx + ".systemextension".len()];
+    let file_stem = Path::new(bundle_path)
+        .file_stem()
+        .and_then(|s| s.to_str())?;
+    if file_stem.is_empty() {
+        return None;
+    }
+    Some((bundle_path, file_stem))
+}
+
+/// Format a reverse-DNS `.systemextension` bundle identifier into a concise display label.
+fn format_system_extension_name(bundle_stem: &str) -> String {
+    const TLDS: &[&str] = &[
+        "com", "org", "net", "io", "app", "dev", "co", "at", "de", "cn", "jp", "uk", "me", "ai",
+        "gg", "us", "edu", "gov", "ch", "fr", "nl", "ca", "au", "eu",
+    ];
+    const GENERIC_SUFFIXES: &[&str] = &[
+        "extension",
+        "systemextension",
+        "networkextension",
+        "network-extension",
+        "sysext",
+        "ne",
+        "endpointsecurity",
+        "es",
+        "driver",
+        "dext",
+        "macos",
+        "macsys",
+        "mac",
+        "osx",
+        "daemon",
+        "helper",
+        "agent",
+    ];
+
+    let mut parts: Vec<&str> = bundle_stem
+        .split('.')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .collect();
+    if parts.is_empty() {
+        return bundle_stem.to_string();
+    }
+    if parts.len() >= 2 && TLDS.iter().any(|t| parts[0].eq_ignore_ascii_case(t)) {
+        parts.remove(0);
+    }
+    while parts.len() > 1
+        && GENERIC_SUFFIXES.iter().any(|s| {
+            parts
+                .last()
+                .is_some_and(|last| last.eq_ignore_ascii_case(s))
+        })
+    {
+        parts.pop();
+    }
+    if parts.len() == 1 {
+        return parts[0].to_string();
+    }
+    if let Some(&product) = parts.iter().skip(1).find(|seg| {
+        seg.chars().any(|c| c.is_ascii_uppercase())
+            || (seg.len() > 3 && !seg.chars().all(|c| c.is_ascii_digit()))
+    }) {
+        return product.to_string();
+    }
+    parts.join(".")
+}
+
 #[cfg(target_os = "macos")]
 fn read_plist_string(plist_path: &Path, key: &str) -> Option<String> {
     let output = Command::new("/usr/bin/plutil")
@@ -197,6 +271,15 @@ pub fn resolve_host_app_meta(process: &str, process_path: &str) -> ResolvedApp {
         };
     }
 
+    if let Some((bundle_path, bundle_stem)) = find_system_extension_bundle(path_trimmed) {
+        return ResolvedApp {
+            app_key: format!("sysext:{}", bundle_stem.to_ascii_lowercase()),
+            display_name: format_system_extension_name(bundle_stem),
+            bundle_id: Some(bundle_stem.to_string()),
+            bundle_path: Some(bundle_path.to_string()),
+        };
+    }
+
     let raw_name = if !proc_trimmed.is_empty() {
         proc_trimmed
     } else if !path_trimmed.is_empty() {
@@ -233,5 +316,744 @@ pub fn resolve_host_app_meta(process: &str, process_path: &str) -> ResolvedApp {
         } else {
             Some(path_trimmed.to_string())
         },
+    }
+}
+
+pub fn normalize_loopback_ip(raw: &str) -> Option<std::net::IpAddr> {
+    let trimmed = raw.trim().trim_start_matches('[').trim_end_matches(']');
+    let ip = trimmed.parse::<std::net::IpAddr>().ok()?;
+    match ip {
+        std::net::IpAddr::V4(v4) if v4.is_loopback() => Some(std::net::IpAddr::V4(v4)),
+        std::net::IpAddr::V6(v6) => {
+            if let Some(v4) = v6.to_ipv4_mapped() {
+                v4.is_loopback().then_some(std::net::IpAddr::V4(v4))
+            } else {
+                v6.is_loopback().then_some(std::net::IpAddr::V6(v6))
+            }
+        }
+        _ => None,
+    }
+}
+
+pub fn is_loopback_source_ip(raw: &str) -> bool {
+    normalize_loopback_ip(raw).is_some()
+}
+
+/// Returns `true` only when the controller URL targets the local host (`localhost`, `127.0.0.0/8`, `::1`).
+pub fn is_local_controller_url(raw: &str) -> bool {
+    let Ok(parsed) = url::Url::parse(raw.trim()) else {
+        return false;
+    };
+    let Some(host) = parsed.host_str() else {
+        return false;
+    };
+    host.eq_ignore_ascii_case("localhost") || is_loopback_source_ip(host)
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn parse_inbound_loopback_ip(raw: Option<&str>) -> Result<Option<std::net::IpAddr>, ()> {
+    let Some(raw) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(None);
+    };
+    let trimmed = raw.trim_start_matches('[').trim_end_matches(']');
+    let Ok(ip) = trimmed.parse::<std::net::IpAddr>() else {
+        return Err(());
+    };
+    if ip.is_unspecified() {
+        return Ok(None);
+    }
+    normalize_loopback_ip(raw).map(Some).ok_or(())
+}
+
+#[cfg(any(target_os = "macos", test))]
+mod socket_matcher {
+    use rustc_hash::FxHashMap;
+    use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+
+    #[repr(C)]
+    #[derive(Clone, Copy, Default)]
+    pub struct PicoSocketEntry {
+        pub pid: i32,
+        pub lport: u16,
+        pub fport: u16,
+        pub family: u8,
+        pub is_udp: u8,
+        pub laddr_any: u8,
+        pub faddr_any: u8,
+        pub laddr: [u8; 16],
+        pub faddr: [u8; 16],
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum PidMatch {
+        Unique(i32),
+        Ambiguous,
+    }
+
+    fn record_pid<K: std::hash::Hash + Eq>(map: &mut FxHashMap<K, PidMatch>, key: K, pid: i32) {
+        map.entry(key)
+            .and_modify(|existing| {
+                if *existing != PidMatch::Unique(pid) {
+                    *existing = PidMatch::Ambiguous;
+                }
+            })
+            .or_insert(PidMatch::Unique(pid));
+    }
+
+    fn merge_match(acc: Option<PidMatch>, next: Option<PidMatch>) -> Option<PidMatch> {
+        match (acc, next) {
+            (None, other) | (other, None) => other,
+            (Some(PidMatch::Unique(a)), Some(PidMatch::Unique(b))) if a == b => {
+                Some(PidMatch::Unique(a))
+            }
+            _ => Some(PidMatch::Ambiguous),
+        }
+    }
+
+    fn normalize_entry_ip(family: u8, raw: &[u8; 16]) -> Option<IpAddr> {
+        match family {
+            4 => {
+                let v4 = Ipv4Addr::new(raw[0], raw[1], raw[2], raw[3]);
+                v4.is_loopback().then_some(IpAddr::V4(v4))
+            }
+            6 => {
+                let v6 = Ipv6Addr::from(*raw);
+                if let Some(v4) = v6.to_ipv4_mapped() {
+                    v4.is_loopback().then_some(IpAddr::V4(v4))
+                } else {
+                    v6.is_loopback().then_some(IpAddr::V6(v6))
+                }
+            }
+            _ => None,
+        }
+    }
+
+    pub struct SocketMatcher {
+        /// Connected loopback sockets keyed by exact 5-tuple:
+        /// (is_udp, normalized_laddr, lport, normalized_faddr, fport) -> Unique(pid) | Ambiguous
+        exact_5tuple: FxHashMap<(bool, IpAddr, u16, IpAddr, u16), PidMatch>,
+        /// Fallback 4-tuple index used only when the controller does not supply a concrete inbound IP:
+        /// (is_udp, normalized_laddr, lport, fport) -> Unique(pid) | Ambiguous
+        exact_4tuple: FxHashMap<(bool, IpAddr, u16, u16), PidMatch>,
+        /// Connected loopback UDP sockets keyed by source tuple only, used as an ambiguity guard
+        /// when `inbound_port == 0` so an unknown peer port cannot misattribute across PIDs.
+        udp_connected_src: FxHashMap<(IpAddr, u16), PidMatch>,
+        /// Unconnected UDP sockets bound to a specific loopback address: (normalized_laddr, lport) -> PidMatch
+        udp_unconnected_addr: FxHashMap<(IpAddr, u16), PidMatch>,
+        /// Unconnected UDP sockets bound to wildcard (`0.0.0.0` or `::`): (is_v6, lport) -> PidMatch
+        udp_unconnected_any: FxHashMap<(bool, u16), PidMatch>,
+    }
+
+    impl SocketMatcher {
+        pub fn from_entries(entries: &[PicoSocketEntry]) -> Self {
+            let mut exact_5tuple = FxHashMap::default();
+            let mut exact_4tuple = FxHashMap::default();
+            let mut udp_connected_src = FxHashMap::default();
+            let mut udp_unconnected_addr = FxHashMap::default();
+            let mut udp_unconnected_any = FxHashMap::default();
+
+            for entry in entries {
+                if entry.pid <= 0 || entry.lport == 0 {
+                    continue;
+                }
+                let is_udp = entry.is_udp != 0;
+                if !is_udp {
+                    if entry.fport == 0 {
+                        continue;
+                    }
+                    let Some(laddr) = normalize_entry_ip(entry.family, &entry.laddr) else {
+                        continue;
+                    };
+                    let Some(faddr) = normalize_entry_ip(entry.family, &entry.faddr) else {
+                        continue;
+                    };
+                    if laddr.is_ipv4() != faddr.is_ipv4() {
+                        continue;
+                    }
+                    record_pid(
+                        &mut exact_5tuple,
+                        (false, laddr, entry.lport, faddr, entry.fport),
+                        entry.pid,
+                    );
+                    record_pid(
+                        &mut exact_4tuple,
+                        (false, laddr, entry.lport, entry.fport),
+                        entry.pid,
+                    );
+                } else if entry.fport != 0 {
+                    // Connected UDP socket: only match exact loopback peer + port, NEVER local-port fallback.
+                    let Some(laddr) = normalize_entry_ip(entry.family, &entry.laddr) else {
+                        continue;
+                    };
+                    let Some(faddr) = normalize_entry_ip(entry.family, &entry.faddr) else {
+                        continue;
+                    };
+                    if laddr.is_ipv4() != faddr.is_ipv4() {
+                        continue;
+                    }
+                    record_pid(
+                        &mut exact_5tuple,
+                        (true, laddr, entry.lport, faddr, entry.fport),
+                        entry.pid,
+                    );
+                    record_pid(
+                        &mut exact_4tuple,
+                        (true, laddr, entry.lport, entry.fport),
+                        entry.pid,
+                    );
+                    record_pid(&mut udp_connected_src, (laddr, entry.lport), entry.pid);
+                } else if entry.faddr_any != 0 {
+                    // Unconnected UDP socket: safe for unambiguous local-port fallback.
+                    if entry.laddr_any != 0 {
+                        record_pid(
+                            &mut udp_unconnected_any,
+                            (entry.family == 6, entry.lport),
+                            entry.pid,
+                        );
+                    } else if let Some(laddr) = normalize_entry_ip(entry.family, &entry.laddr) {
+                        record_pid(&mut udp_unconnected_addr, (laddr, entry.lport), entry.pid);
+                    }
+                }
+            }
+
+            Self {
+                exact_5tuple,
+                exact_4tuple,
+                udp_connected_src,
+                udp_unconnected_addr,
+                udp_unconnected_any,
+            }
+        }
+
+        pub fn lookup_pid(
+            &self,
+            is_udp: bool,
+            src_ip: IpAddr,
+            src_port: u16,
+            inbound_ip: Option<IpAddr>,
+            inbound_port: u16,
+        ) -> Option<i32> {
+            if src_port == 0 {
+                return None;
+            }
+            if let Some(peer_ip) = inbound_ip {
+                if peer_ip.is_ipv4() != src_ip.is_ipv4() {
+                    return None;
+                }
+            }
+            if !is_udp {
+                if inbound_port == 0 {
+                    return None;
+                }
+                let matched = match inbound_ip {
+                    Some(peer_ip) => {
+                        self.exact_5tuple
+                            .get(&(false, src_ip, src_port, peer_ip, inbound_port))
+                    }
+                    None => self
+                        .exact_4tuple
+                        .get(&(false, src_ip, src_port, inbound_port)),
+                };
+                return match matched {
+                    Some(PidMatch::Unique(pid)) => Some(*pid),
+                    _ => None,
+                };
+            }
+
+            // UDP: ALWAYS merge matching connected UDP sockets AND matching unconnected UDP
+            // sockets on the same source tuple so a connected socket cannot mask an ambiguous
+            // unconnected socket (or vice versa) sharing the same local port.
+            let connected = if inbound_port > 0 {
+                match inbound_ip {
+                    Some(peer_ip) => self
+                        .exact_5tuple
+                        .get(&(true, src_ip, src_port, peer_ip, inbound_port))
+                        .copied(),
+                    None => self
+                        .exact_4tuple
+                        .get(&(true, src_ip, src_port, inbound_port))
+                        .copied(),
+                }
+            } else {
+                None
+            };
+
+            let mut candidate = merge_match(
+                connected,
+                self.udp_unconnected_addr.get(&(src_ip, src_port)).copied(),
+            );
+            match src_ip {
+                IpAddr::V4(_) => {
+                    candidate = merge_match(
+                        candidate,
+                        self.udp_unconnected_any.get(&(false, src_port)).copied(),
+                    );
+                    candidate = merge_match(
+                        candidate,
+                        self.udp_unconnected_any.get(&(true, src_port)).copied(),
+                    );
+                }
+                IpAddr::V6(_) => {
+                    candidate = merge_match(
+                        candidate,
+                        self.udp_unconnected_any.get(&(true, src_port)).copied(),
+                    );
+                }
+            }
+            if inbound_port == 0 && candidate.is_some() {
+                candidate = merge_match(
+                    candidate,
+                    self.udp_connected_src.get(&(src_ip, src_port)).copied(),
+                );
+            }
+            match candidate {
+                Some(PidMatch::Unique(pid)) => Some(pid),
+                _ => None,
+            }
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+mod macos_sockets {
+    use super::socket_matcher::{PicoSocketEntry, SocketMatcher};
+    use super::{normalize_loopback_ip, parse_inbound_loopback_ip};
+    use rustc_hash::FxHashMap;
+    use std::ffi::CStr;
+    use std::os::raw::c_char;
+    use std::path::Path;
+
+    extern "C" {
+        fn pico_list_local_sockets(out: *mut PicoSocketEntry, cap: i32) -> i32;
+        fn pico_pid_process_info(
+            pid: i32,
+            path_buf: *mut c_char,
+            path_cap: i32,
+            name_buf: *mut c_char,
+            name_cap: i32,
+        ) -> i32;
+    }
+
+    pub struct LocalSocketTable {
+        matcher: SocketMatcher,
+        pid_info: FxHashMap<i32, Option<(String, String)>>,
+    }
+
+    impl LocalSocketTable {
+        pub fn snapshot() -> Self {
+            const MAX_ENTRIES: usize = 8192;
+            let mut buf = vec![PicoSocketEntry::default(); MAX_ENTRIES];
+            // SAFETY: buf has MAX_ENTRIES writable elements and pico_list_local_sockets bounds by cap.
+            let count = unsafe { pico_list_local_sockets(buf.as_mut_ptr(), MAX_ENTRIES as i32) }
+                .clamp(0, MAX_ENTRIES as i32) as usize;
+
+            Self {
+                matcher: SocketMatcher::from_entries(&buf[..count]),
+                pid_info: FxHashMap::default(),
+            }
+        }
+
+        pub fn lookup(
+            &mut self,
+            is_udp: bool,
+            src_ip: &str,
+            src_port: u16,
+            inbound_ip: Option<&str>,
+            inbound_port: u16,
+        ) -> Option<(String, String)> {
+            let ip = normalize_loopback_ip(src_ip)?;
+            let peer_ip = parse_inbound_loopback_ip(inbound_ip).ok()?;
+            let pid = self
+                .matcher
+                .lookup_pid(is_udp, ip, src_port, peer_ip, inbound_port)?;
+
+            if let Some(cached) = self.pid_info.get(&pid) {
+                return cached.clone();
+            }
+
+            let mut path_buf = [0i8; 4096];
+            let mut name_buf = [0i8; 256];
+            // SAFETY: both buffers are valid writable NUL-terminated arrays bounded by their lengths.
+            let ok = unsafe {
+                pico_pid_process_info(
+                    pid,
+                    path_buf.as_mut_ptr().cast::<c_char>(),
+                    path_buf.len() as i32,
+                    name_buf.as_mut_ptr().cast::<c_char>(),
+                    name_buf.len() as i32,
+                )
+            };
+            let resolved = if ok != 0 {
+                let path = unsafe { CStr::from_ptr(path_buf.as_ptr().cast::<c_char>()) }
+                    .to_string_lossy()
+                    .trim()
+                    .to_string();
+                let proc_short_name = unsafe { CStr::from_ptr(name_buf.as_ptr().cast::<c_char>()) }
+                    .to_string_lossy()
+                    .trim()
+                    .to_string();
+                // Prefer the full executable filename from proc_pidpath over proc_name, which macOS
+                // truncates at 31 bytes (breaking long helper/daemon binary names).
+                let name = if !path.is_empty() {
+                    Path::new(&path)
+                        .file_name()
+                        .and_then(|s| s.to_str())
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(ToString::to_string)
+                        .unwrap_or(proc_short_name)
+                } else {
+                    proc_short_name
+                };
+                if name.is_empty() && path.is_empty() {
+                    None
+                } else {
+                    Some((name, path))
+                }
+            } else {
+                None
+            };
+            self.pid_info.insert(pid, resolved.clone());
+            resolved
+        }
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+mod macos_sockets {
+    pub struct LocalSocketTable;
+
+    impl LocalSocketTable {
+        pub fn snapshot() -> Self {
+            Self
+        }
+
+        pub fn lookup(
+            &mut self,
+            _is_udp: bool,
+            _src_ip: &str,
+            _src_port: u16,
+            _inbound_ip: Option<&str>,
+            _inbound_port: u16,
+        ) -> Option<(String, String)> {
+            None
+        }
+    }
+}
+
+pub use macos_sockets::LocalSocketTable;
+
+#[cfg(test)]
+mod tests {
+    use super::socket_matcher::{PicoSocketEntry, SocketMatcher};
+    use super::{
+        is_local_controller_url, normalize_loopback_ip, parse_inbound_loopback_ip,
+        resolve_host_app_meta,
+    };
+    use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+
+    fn v4_bytes(a: u8, b: u8, c: u8, d: u8) -> [u8; 16] {
+        let mut out = [0u8; 16];
+        out[0] = a;
+        out[1] = b;
+        out[2] = c;
+        out[3] = d;
+        out
+    }
+
+    #[test]
+    fn socket_matcher_checks_addresses_families_and_ambiguity() {
+        let lo4 = v4_bytes(127, 0, 0, 1);
+        let lo4_alt = v4_bytes(127, 0, 0, 2);
+        let lan4 = v4_bytes(192, 168, 1, 50);
+        let lo6 = Ipv6Addr::LOCALHOST.octets();
+        let mapped_lo4 = Ipv4Addr::LOCALHOST.to_ipv6_mapped().octets();
+
+        let entries = vec![
+            // Non-loopback TCP on same ports must be ignored
+            PicoSocketEntry {
+                pid: 100,
+                lport: 50000,
+                fport: 7890,
+                family: 4,
+                is_udp: 0,
+                laddr_any: 0,
+                faddr_any: 0,
+                laddr: lan4,
+                faddr: lan4,
+            },
+            // Real IPv4 loopback TCP
+            PicoSocketEntry {
+                pid: 200,
+                lport: 50000,
+                fport: 7890,
+                family: 4,
+                is_udp: 0,
+                laddr_any: 0,
+                faddr_any: 0,
+                laddr: lo4,
+                faddr: lo4,
+            },
+            // Two loopback TCP connections sharing (laddr, lport, fport) to distinct loopback peers
+            PicoSocketEntry {
+                pid: 201,
+                lport: 50005,
+                fport: 7890,
+                family: 4,
+                is_udp: 0,
+                laddr_any: 0,
+                faddr_any: 0,
+                laddr: lo4,
+                faddr: lo4,
+            },
+            PicoSocketEntry {
+                pid: 202,
+                lport: 50005,
+                fport: 7890,
+                family: 4,
+                is_udp: 0,
+                laddr_any: 0,
+                faddr_any: 0,
+                laddr: lo4,
+                faddr: lo4_alt,
+            },
+            // Single loopback TCP to 127.0.0.2 must NOT match query for inbound_ip 127.0.0.1
+            PicoSocketEntry {
+                pid: 203,
+                lport: 50006,
+                fport: 7890,
+                family: 4,
+                is_udp: 0,
+                laddr_any: 0,
+                faddr_any: 0,
+                laddr: lo4,
+                faddr: lo4_alt,
+            },
+            // Distinct IPv6 loopback TCP on same port pair
+            PicoSocketEntry {
+                pid: 300,
+                lport: 50000,
+                fport: 7890,
+                family: 6,
+                is_udp: 0,
+                laddr_any: 0,
+                faddr_any: 0,
+                laddr: lo6,
+                faddr: lo6,
+            },
+            // Dual-stack IPv4-mapped loopback TCP
+            PicoSocketEntry {
+                pid: 400,
+                lport: 50001,
+                fport: 7890,
+                family: 6,
+                is_udp: 0,
+                laddr_any: 0,
+                faddr_any: 0,
+                laddr: mapped_lo4,
+                faddr: mapped_lo4,
+            },
+            // Connected UDP to a DIFFERENT peer port must NOT match local-port fallback
+            PicoSocketEntry {
+                pid: 500,
+                lport: 60000,
+                fport: 9999,
+                family: 4,
+                is_udp: 1,
+                laddr_any: 0,
+                faddr_any: 0,
+                laddr: lo4,
+                faddr: lo4,
+            },
+            // Connected UDP + unconnected UDP from DIFFERENT PIDs on same source tuple -> Ambiguous (None)
+            PicoSocketEntry {
+                pid: 510,
+                lport: 60010,
+                fport: 7890,
+                family: 4,
+                is_udp: 1,
+                laddr_any: 0,
+                faddr_any: 0,
+                laddr: lo4,
+                faddr: lo4,
+            },
+            PicoSocketEntry {
+                pid: 511,
+                lport: 60010,
+                fport: 0,
+                family: 4,
+                is_udp: 1,
+                laddr_any: 1,
+                faddr_any: 1,
+                laddr: [0; 16],
+                faddr: [0; 16],
+            },
+            // Connected UDP + unconnected UDP from the SAME PID on same source tuple -> Unique
+            PicoSocketEntry {
+                pid: 512,
+                lport: 60011,
+                fport: 7890,
+                family: 4,
+                is_udp: 1,
+                laddr_any: 0,
+                faddr_any: 0,
+                laddr: lo4,
+                faddr: lo4,
+            },
+            PicoSocketEntry {
+                pid: 512,
+                lport: 60011,
+                fport: 0,
+                family: 4,
+                is_udp: 1,
+                laddr_any: 1,
+                faddr_any: 1,
+                laddr: [0; 16],
+                faddr: [0; 16],
+            },
+            // Ambiguous unconnected UDP shared by two different PIDs must return None
+            PicoSocketEntry {
+                pid: 601,
+                lport: 60001,
+                fport: 0,
+                family: 4,
+                is_udp: 1,
+                laddr_any: 1,
+                faddr_any: 1,
+                laddr: [0; 16],
+                faddr: [0; 16],
+            },
+            PicoSocketEntry {
+                pid: 602,
+                lport: 60001,
+                fport: 0,
+                family: 4,
+                is_udp: 1,
+                laddr_any: 1,
+                faddr_any: 1,
+                laddr: [0; 16],
+                faddr: [0; 16],
+            },
+            // Unique unconnected UDP matches cleanly
+            PicoSocketEntry {
+                pid: 700,
+                lport: 60002,
+                fport: 0,
+                family: 4,
+                is_udp: 1,
+                laddr_any: 1,
+                faddr_any: 1,
+                laddr: [0; 16],
+                faddr: [0; 16],
+            },
+        ];
+
+        let matcher = SocketMatcher::from_entries(&entries);
+        let ip4 = IpAddr::V4(Ipv4Addr::LOCALHOST);
+        let ip4_alt = IpAddr::V4(Ipv4Addr::new(127, 0, 0, 2));
+        let ip6 = IpAddr::V6(Ipv6Addr::LOCALHOST);
+
+        assert_eq!(
+            matcher.lookup_pid(false, ip4, 50000, Some(ip4), 7890),
+            Some(200)
+        );
+        assert_eq!(matcher.lookup_pid(false, ip4, 50000, None, 7890), Some(200));
+        assert_eq!(
+            matcher.lookup_pid(false, ip4, 50005, Some(ip4), 7890),
+            Some(201)
+        );
+        assert_eq!(
+            matcher.lookup_pid(false, ip4, 50005, Some(ip4_alt), 7890),
+            Some(202)
+        );
+        assert_eq!(matcher.lookup_pid(false, ip4, 50005, None, 7890), None);
+        assert_eq!(matcher.lookup_pid(false, ip4, 50006, Some(ip4), 7890), None);
+        assert_eq!(
+            matcher.lookup_pid(false, ip4, 50006, Some(ip4_alt), 7890),
+            Some(203)
+        );
+        assert_eq!(
+            matcher.lookup_pid(false, ip6, 50000, Some(ip6), 7890),
+            Some(300)
+        );
+        assert_eq!(
+            matcher.lookup_pid(false, ip4, 50001, Some(ip4), 7890),
+            Some(400)
+        );
+        assert_eq!(matcher.lookup_pid(false, ip4, 50000, Some(ip4), 0), None);
+        assert_eq!(matcher.lookup_pid(true, ip4, 60000, Some(ip4), 7890), None);
+        assert_eq!(
+            matcher.lookup_pid(true, ip4, 60000, Some(ip4_alt), 9999),
+            None
+        );
+        assert_eq!(
+            matcher.lookup_pid(true, ip4, 60000, Some(ip4), 9999),
+            Some(500)
+        );
+        assert_eq!(matcher.lookup_pid(true, ip4, 60010, Some(ip4), 7890), None);
+        assert_eq!(matcher.lookup_pid(true, ip4, 60010, None, 7890), None);
+        assert_eq!(
+            matcher.lookup_pid(true, ip4, 60011, Some(ip4), 7890),
+            Some(512)
+        );
+        assert_eq!(matcher.lookup_pid(true, ip4, 60001, Some(ip4), 7890), None);
+        assert_eq!(
+            matcher.lookup_pid(true, ip4, 60002, Some(ip4), 7890),
+            Some(700)
+        );
+        assert_eq!(matcher.lookup_pid(true, ip4, 60002, Some(ip6), 7890), None);
+
+        assert_eq!(parse_inbound_loopback_ip(None), Ok(None));
+        assert_eq!(parse_inbound_loopback_ip(Some("")), Ok(None));
+        assert_eq!(parse_inbound_loopback_ip(Some("0.0.0.0")), Ok(None));
+        assert_eq!(parse_inbound_loopback_ip(Some("::")), Ok(None));
+        assert_eq!(
+            parse_inbound_loopback_ip(Some("127.0.0.2")),
+            Ok(Some(ip4_alt))
+        );
+        assert_eq!(parse_inbound_loopback_ip(Some("192.168.1.1")), Err(()));
+
+        assert_eq!(normalize_loopback_ip("::ffff:127.0.0.1"), Some(ip4));
+        assert_eq!(normalize_loopback_ip("[::1]"), Some(ip6));
+        assert_eq!(normalize_loopback_ip("192.168.1.1"), None);
+        assert!(is_local_controller_url("http://127.0.0.1:9090"));
+        assert!(is_local_controller_url("http://localhost:9090"));
+        assert!(is_local_controller_url("http://[::1]:9090"));
+        assert!(!is_local_controller_url("http://192.168.1.1:9090"));
+    }
+
+    #[test]
+    fn formats_macos_system_extension_bundles_cleanly() {
+        let proxy_bridge = resolve_host_app_meta(
+            "com.interceptsuite.ProxyBridge.extension",
+            "/Library/SystemExtensions/6FC757A6-93D3-4B8D-B9B0-084C82378993/com.interceptsuite.ProxyBridge.extension.systemextension/Contents/MacOS/com.interceptsuite.ProxyBridge.extension",
+        );
+        assert_eq!(
+            proxy_bridge.app_key,
+            "sysext:com.interceptsuite.proxybridge.extension"
+        );
+        assert_eq!(proxy_bridge.display_name, "ProxyBridge");
+        assert_eq!(
+            proxy_bridge.bundle_id.as_deref(),
+            Some("com.interceptsuite.ProxyBridge.extension")
+        );
+
+        let surge = resolve_host_app_meta(
+            "com.nssurge.surge-mac.ne",
+            "/Library/SystemExtensions/AAAA/com.nssurge.surge-mac.ne.systemextension/Contents/MacOS/com.nssurge.surge-mac.ne",
+        );
+        assert_eq!(surge.display_name, "surge-mac");
+
+        let tailscale = resolve_host_app_meta(
+            "com.tailscale.ipn.macsys.network-extension",
+            "/Library/SystemExtensions/BBBB/com.tailscale.ipn.macsys.network-extension.systemextension/Contents/MacOS/com.tailscale.ipn.macsys.network-extension",
+        );
+        assert_eq!(tailscale.display_name, "tailscale.ipn");
+
+        let wireguard = resolve_host_app_meta(
+            "org.wireguard.macos.network-extension",
+            "/Library/SystemExtensions/CCCC/org.wireguard.macos.network-extension.systemextension/Contents/MacOS/org.wireguard.macos.network-extension",
+        );
+        assert_eq!(wireguard.display_name, "wireguard");
     }
 }

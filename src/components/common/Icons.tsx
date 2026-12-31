@@ -670,3 +670,22 @@ export function SystemIcon(props: IconProps & { kind?: string }) {
     <path d={paths[props.kind ?? "cpu"]} />
   </svg>;
 }
+
+export function SystemProxyIcon(props: IconProps) {
+  return (
+    <svg
+      aria-hidden="true"
+      viewBox="0 0 16 16"
+      class={props.class ?? "w-4 h-4 shrink-0"}
+      fill="none"
+      stroke="currentColor"
+      stroke-width="1.5"
+      stroke-linecap="round"
+      stroke-linejoin="round"
+    >
+      <circle cx="8" cy="8" r="5.5" />
+      <path d="M2.8 8h10.4" />
+      <path d="M8 2.5a7.5 7.5 0 0 1 2 5.5A7.5 7.5 0 0 1 8 13.5a7.5 7.5 0 0 1-2-5.5A7.5 7.5 0 0 1 8 2.5Z" />
+    </svg>
+  );
+}

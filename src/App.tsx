@@ -15,6 +15,10 @@ import {
   closeCommandPalette,
   commandPaletteOpen,
   loadInitialSettings,
+  receiveCoreStatus,
+  receiveSysProxyStatus,
+  refreshCoreStatus,
+  refreshSysProxyStatus,
   openCommandPalette,
   setActivePage,
   setSystemTarget,
@@ -64,6 +68,8 @@ export async function prepareMainWindow() {
     isTauri() ? getWindowSession().catch(() => null) : null,
     isTauri() ? takePendingNavigation().catch(() => null) : null,
     loadInitialSettings(),
+    isTauri() ? refreshCoreStatus() : null,
+    isTauri() ? refreshSysProxyStatus().catch(() => {}) : null,
   ]);
   restoreWindowControls(session?.controls ?? null);
   if (target && navPages.includes(target.page)) applyNavigation(target);
@@ -115,6 +121,8 @@ export function App(props: { generation?: number; revision?: number }) {
       setWindowVisible(visible);
       if (visible && !isFixedHistoryRange() && !livePaused()) bumpRefresh();
     };
+    let unlistenCore: (() => void) | undefined;
+    let unlistenSysProxy: (() => void) | undefined;
     let unlistenVis: (() => void) | undefined;
     let unlistenPark: (() => void) | undefined;
     let unlistenNav: (() => void) | undefined;
@@ -126,6 +134,20 @@ export function App(props: { generation?: number; revision?: number }) {
     };
 
     if (isTauri()) {
+      void listen<import("./ipc/types").CoreStatus>("pico://core-state", ({payload}) => {
+        if (!disposed) receiveCoreStatus(payload);
+      }).then((fn) => {
+        if (disposed) return fn();
+        unlistenCore = fn;
+        void refreshCoreStatus();
+      });
+      void listen<import("./ipc/types").SysProxyStatus>("pico://sysproxy-state", ({ payload }) => {
+        if (!disposed) receiveSysProxyStatus(payload);
+      }).then((fn) => {
+        if (disposed) return fn();
+        unlistenSysProxy = fn;
+        void refreshSysProxyStatus().catch(() => {});
+      });
       void getCurrentWindow()
         .isFullscreen()
         .then((fs) => {
@@ -220,6 +242,8 @@ export function App(props: { generation?: number; revision?: number }) {
 
     onCleanup(() => {
       disposed = true;
+      unlistenCore?.();
+      unlistenSysProxy?.();
       unlistenVis?.();
       unlistenPark?.();
       delete document.documentElement.dataset.parked;

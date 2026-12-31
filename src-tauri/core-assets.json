@@ -1,0 +1,41 @@
+{
+  "version": "v1.19.36",
+  "targets": {
+    "aarch64-apple-darwin": {
+      "file": "mihomo-darwin-arm64-v1.19.36.gz",
+      "sha256": "49ef7ee8877093f645c1c3b233af7846411591fca2c02c95e9626ae558536acb"
+    },
+    "x86_64-apple-darwin": {
+      "file": "mihomo-darwin-amd64-v1-v1.19.36.gz",
+      "sha256": "727873a0c8d978bee015dfd2c14d89dac65b8b8e64b4e9af269566d50800d527"
+    },
+    "x86_64-pc-windows-msvc": {
+      "file": "mihomo-windows-amd64-v1-v1.19.36.zip",
+      "sha256": "a8d1ed596cf647bcc6075a4b277c75b5a11335e4c8d894efc3d663c412f99da1"
+    },
+    "x86_64-unknown-linux-gnu": {
+      "file": "mihomo-linux-amd64-v1-v1.19.36.gz",
+      "sha256": "5777e4707c64d3b49767509e052783345353d676df04652c50ac4795526f2f0d"
+    }
+  },
+  "geoDate": "2026-12-30",
+  "geoCommit": "7f362b4db618e9dc94229d68b685e116ca8da380",
+  "geo": {
+    "Country.mmdb": {
+      "file": "country.mmdb",
+      "sha256": "fded1433834a974a398e7c8f2841246df152badbbb69264e4c14b24b98a63a66"
+    },
+    "ASN.mmdb": {
+      "file": "GeoLite2-ASN.mmdb",
+      "sha256": "397f7c0549849a70463779c0710aa17c098ab705d98d0231f97e4cf4127a88c8"
+    },
+    "geoip.dat": {
+      "file": "geoip.dat",
+      "sha256": "ee2eef2e340ee28729eb2a81929e20fc4662a98151f893f1a04bf4b275606ffc"
+    },
+    "geosite.dat": {
+      "file": "geosite.dat",
+      "sha256": "bec00d6af03846c07318a7c362887d69d08530c4ea14979049138381d24c8ece"
+    }
+  }
+}

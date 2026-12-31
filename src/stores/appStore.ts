@@ -1,11 +1,22 @@
 import { defaultMonitor } from "../ipc/types";
 import { batch, createSignal } from "solid-js";
 import { setLocale, type Locale } from "../i18n";
-import { getSettings, saveSettings, setProxyMode } from "../ipc/commands";
+import {
+  getSettings,
+  saveSettings,
+  setProxyMode,
+  acceptCoreGeneration,
+  getCoreStatus,
+  getSystemProxyStatus,
+  cancelSystemProxyPacConfirmation,
+  setSystemProxy,
+} from "../ipc/commands";
 import { syncAppearanceFromSettings } from "./appearanceStore";
 import type {
   Metric,
   AppSettings,
+  CoreStatus,
+  SysProxyStatus,
   NavPage,
   RealtimeWaveTick,
   RoutingMode,
@@ -97,6 +108,11 @@ const [appSettings, setAppSettings] = createSignal<AppSettings>({
   accentId: "blue",
   chartPaletteId: "classic",
   vibrancy: "auto",
+  sysproxyAutoEnable: false,
+  sysproxyGuard: false,
+  sysproxyGuardIntervalSec: 30,
+  sysproxyBypass: [],
+  coreFindProcessMode: "always",
 });
 
 export async function loadInitialSettings() {
@@ -116,7 +132,8 @@ let settingsPatchDepth = 0;
 export function updateAppSettingsPatch(
   patchOrUpdater:
     | Partial<AppSettings>
-    | ((prev: AppSettings) => Partial<AppSettings>)
+    | ((prev: AppSettings) => Partial<AppSettings>),
+  discovered = false
 ): Promise<AppSettings> {
   settingsPatchDepth += 1;
   const run = async (): Promise<AppSettings> => {
@@ -130,7 +147,7 @@ export function updateAppSettingsPatch(
       if (patch.language) {
         setLocale(patch.language as Locale);
       }
-      const saved = await saveSettings(merged);
+      const saved = await saveSettings(merged, patch, discovered);
       setAppSettings(saved);
       setLocale(saved.language === "en" ? "en" : "zh");
       if (settingsPatchDepth === 1) {
@@ -138,8 +155,15 @@ export function updateAppSettingsPatch(
       }
       return saved;
     } catch (err) {
+      // Resynchronize authoritative settings (including revision) in case the backend committed
+      // settings before a post-save application error (e.g. OS bypass write or core activation).
+      const latest = await getSettings().catch(() => null);
+      if (latest) {
+        setAppSettings(latest);
+        setLocale(latest.language === "en" ? "en" : "zh");
+      }
       if (settingsPatchDepth === 1) {
-        syncAppearanceFromSettings(appSettings());
+        syncAppearanceFromSettings(latest ?? appSettings());
       }
       throw err;
     } finally {
@@ -177,7 +201,7 @@ export function routingMode(): RoutingMode {
 export async function switchRoutingMode(target: RoutingMode): Promise<boolean> {
   if (switchingRoutingMode() || routingMode() === target) return false;
   const inTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
-  if (inTauri && !latestTick().connected) return false;
+  if (inTauri && !canControlCore()) return false;
 
   setSwitchingRoutingMode(target);
   setRoutingModeError(null);
@@ -223,3 +247,58 @@ export {
 
 export const [systemTarget, setSystemTarget] = createSignal<Metric | undefined>(undefined, { equals: false });
 export const [focusMonitorSettings, setFocusMonitorSettings] = createSignal(false);
+
+export const [coreStatus, setCoreStatus] = createSignal<CoreStatus>();
+export const canControlCore = () => coreStatus()?.source === "managed"
+  ? !!coreStatus()?.instance && !coreStatus()?.busy
+  : latestTick().connected;
+
+export function receiveCoreStatus(status: CoreStatus) {
+  const prev = coreStatus();
+  if (prev && status.seq < prev.seq) return;
+  acceptCoreGeneration(status.generation);
+  setCoreStatus(status);
+  if (prev && prev.source !== status.source) {
+    void getSettings().then(setAppSettings).catch(() => {});
+  }
+}
+
+export const refreshCoreStatus = () => getCoreStatus().then(receiveCoreStatus);
+
+export const [sysproxyStatus, setSysproxyStatus] = createSignal<SysProxyStatus>();
+export const [switchingSysproxy, setSwitchingSysproxy] = createSignal(false);
+
+export function receiveSysProxyStatus(status: SysProxyStatus) {
+  const prev = sysproxyStatus();
+  if (prev && status.seq < prev.seq) return;
+  setSysproxyStatus(status);
+}
+
+export const refreshSysProxyStatus = () =>
+  getSystemProxyStatus().then(receiveSysProxyStatus);
+
+export const cancelSysProxyPacConfirmation = () =>
+  cancelSystemProxyPacConfirmation().then(receiveSysProxyStatus);
+
+export async function toggleSystemProxyFromBar(): Promise<{ ok: boolean; error?: string }> {
+  const cur = sysproxyStatus();
+  if (switchingSysproxy() || !cur || !cur.supported) return { ok: false };
+  if (cur.state === "externalModified" || cur.state === "needsRepair") {
+    openSettings("connection");
+    return { ok: false };
+  }
+  const nextEnabled = cur.state !== "active";
+  if (nextEnabled && !cur.canEnable) return { ok: false };
+  setSwitchingSysproxy(true);
+  try {
+    const updated = await setSystemProxy(nextEnabled, null);
+    receiveSysProxyStatus(updated);
+    return { ok: true };
+  } catch (err) {
+    await refreshSysProxyStatus().catch(() => {});
+    openSettings("connection");
+    return { ok: false, error: String(err) };
+  } finally {
+    setSwitchingSysproxy(false);
+  }
+}

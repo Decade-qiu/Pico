@@ -42,6 +42,7 @@ use crate::state::{
     build_proxy_switch_check, classify_switch_connections, AppState, LiveProfileQuota,
     SwitchCheckReportDto, SwitchCheckSummaryDto,
 };
+use crate::{config::Source, core_manager::Status, mihomo::transport::Endpoint};
 use chrono::DateTime;
 use std::collections::HashMap;
 use std::fs;
@@ -425,22 +426,169 @@ async fn run_audit<T: Send + 'static>(
 
 #[tauri::command]
 pub async fn close_connections(
+    window: tauri::WebviewWindow,
+    generation: u64,
     state: State<'_, Arc<AppState>>,
     ids: Option<Vec<String>>,
 ) -> Result<u32, String> {
-    let (url, secret) = {
-        let cfg = state.settings.read();
-        (cfg.controller_url.clone(), cfg.secret.clone())
+    require_main(&window)?;
+
+    let _guard = state.mode_switch_lock.lock().await;
+    state.expect_core(generation)?;
+    let e = state.core.target()?;
+    e.client.close_connections(&e.url, &e.secret, ids).await
+}
+
+#[tauri::command]
+pub async fn discover_controllers(
+    window: tauri::WebviewWindow,
+    state: State<'_, Arc<AppState>>,
+) -> Result<Vec<DiscoveredBackend>, String> {
+    require_main(&window)?;
+    let _guard = state.mode_switch_lock.lock().await;
+    state.core.external()?;
+    let results = discover_local_backends().await?;
+    *state.core.discovered.write() = results.clone();
+    Ok(results)
+}
+
+#[tauri::command]
+pub fn get_core_status(
+    window: tauri::WebviewWindow,
+    state: State<'_, Arc<AppState>>,
+) -> Result<Status, String> {
+    require_main(&window)?;
+    Ok(state.core.status())
+}
+#[tauri::command]
+pub async fn import_core_profile(
+    window: tauri::WebviewWindow,
+    state: State<'_, Arc<AppState>>,
+    url: Option<String>,
+    generation: u64,
+) -> Result<Status, String> {
+    require_main(&window)?;
+    state.expect_core(generation)?;
+    if let Some(url) = url {
+        return state.import(None, Some(url), generation).await;
+    }
+    let Some(file) = rfd::AsyncFileDialog::new()
+        .add_filter("Mihomo YAML", &["yaml", "yml"])
+        .pick_file()
+        .await
+    else {
+        return Ok(state.core.status());
     };
+    let path = file.path().to_owned();
+    let text = tokio::task::spawn_blocking(move || crate::core_manager::read_profile(&path))
+        .await
+        .map_err(|_| "missing_file")??;
+    state.import(Some(text), None, generation).await
+}
+#[tauri::command]
+pub async fn activate_profile(
+    window: tauri::WebviewWindow,
+    state: State<'_, Arc<AppState>>,
+    draft: String,
+    generation: u64,
+    port: Option<u16>,
+) -> Result<Status, String> {
+    require_main(&window)?;
+    state.activate(generation, Some(draft), false, port).await
+}
+#[tauri::command]
+pub async fn restart_core(
+    window: tauri::WebviewWindow,
+    state: State<'_, Arc<AppState>>,
+    generation: u64,
+    port: Option<u16>,
+) -> Result<Status, String> {
+    require_main(&window)?;
+    state.activate(generation, None, true, port).await
+}
+#[tauri::command]
+pub async fn clear_core_owner_conflict(
+    window: tauri::WebviewWindow,
+    state: State<'_, Arc<AppState>>,
+    generation: u64,
+) -> Result<Status, String> {
+    require_main(&window)?;
+    state.clear_owner_conflict(generation).await
+}
+#[tauri::command]
+pub async fn reclaim_core_owner_conflict(
+    window: tauri::WebviewWindow,
+    state: State<'_, Arc<AppState>>,
+    generation: u64,
+) -> Result<Status, String> {
+    require_main(&window)?;
+    state.reclaim_owner_conflict(generation).await
+}
+#[tauri::command]
+pub async fn leave_managed_core(
+    window: tauri::WebviewWindow,
+    state: State<'_, Arc<AppState>>,
+    generation: u64,
+    resume: bool,
+) -> Result<Status, String> {
+    require_main(&window)?;
+    state.leave_core(generation, resume).await
+}
+
+#[tauri::command]
+pub async fn get_system_proxy_status(
+    window: tauri::WebviewWindow,
+    state: State<'_, Arc<AppState>>,
+) -> Result<crate::sysproxy_mgr::SysProxyStatus, String> {
+    require_main(&window)?;
+    state.sync_sysproxy_core_hint();
+    Ok(state.sysproxy.refresh_status().await)
+}
+
+#[tauri::command]
+pub async fn cancel_system_proxy_pac_confirmation(
+    window: tauri::WebviewWindow,
+    state: State<'_, Arc<AppState>>,
+) -> Result<crate::sysproxy_mgr::SysProxyStatus, String> {
+    require_main(&window)?;
+    state.sync_sysproxy_core_hint();
+    Ok(state.sysproxy.cancel_pac_confirmation().await)
+}
+
+#[tauri::command]
+pub async fn set_system_proxy(
+    window: tauri::WebviewWindow,
+    state: State<'_, Arc<AppState>>,
+    generation: u64,
+    enabled: bool,
+    confirm_token: Option<String>,
+) -> Result<crate::sysproxy_mgr::SysProxyStatus, String> {
+    require_main(&window)?;
     state
-        .rest_client
-        .close_connections(&url, &secret, ids)
+        .set_system_proxy_checked(generation, enabled, confirm_token)
         .await
 }
 
 #[tauri::command]
-pub async fn discover_controllers() -> Result<Vec<DiscoveredBackend>, String> {
-    Ok(discover_local_backends().await)
+pub async fn restore_system_proxy(
+    window: tauri::WebviewWindow,
+    state: State<'_, Arc<AppState>>,
+    force_restore_ambiguous: Option<bool>,
+) -> Result<crate::sysproxy_mgr::SysProxyStatus, String> {
+    require_main(&window)?;
+    state
+        .restore_system_proxy_checked(force_restore_ambiguous)
+        .await
+}
+
+#[tauri::command]
+pub async fn reset_sysproxy_bypass(
+    window: tauri::WebviewWindow,
+    state: State<'_, Arc<AppState>>,
+    generation: u64,
+) -> Result<crate::sysproxy_mgr::SysProxyStatus, String> {
+    require_main(&window)?;
+    state.reset_sysproxy_bypass_checked(generation).await
 }
 
 #[tauri::command]
@@ -606,17 +754,40 @@ pub fn open_data_dir(state: State<'_, Arc<AppState>>) -> Result<(), String> {
 
 #[tauri::command]
 pub async fn test_controller_connection(
+    window: tauri::WebviewWindow,
+    discovered: bool,
     state: State<'_, Arc<AppState>>,
     controller_url: String,
     secret: String,
 ) -> Result<String, String> {
+    require_main(&window)?;
+    let _guard = state.mode_switch_lock.lock().await;
+
+    state.core.external()?;
     let normalized = validate_and_normalize_controller_url(&controller_url)?;
-    state.rest_client.fetch_version(&normalized, &secret).await
+    let secret = state
+        .core
+        .credentials(&state.settings.read(), &normalized, &secret, discovered);
+    let e = Endpoint::external(normalized, secret)?;
+    e.client
+        .fetch_version(&e.url, &e.secret)
+        .await
+        .map_err(|_| "external_offline".into())
+}
+
+fn public_settings(mut cfg: AppSettings) -> AppSettings {
+    cfg.secret.clear();
+    cfg.socket_path = None;
+    cfg
 }
 
 #[tauri::command]
-pub fn get_settings(state: State<'_, Arc<AppState>>) -> AppSettings {
-    state.settings.read().clone()
+pub fn get_settings(
+    window: tauri::WebviewWindow,
+    state: State<'_, Arc<AppState>>,
+) -> Result<AppSettings, String> {
+    require_main(&window)?;
+    Ok(public_settings(state.settings.read().clone()))
 }
 
 fn validate_and_normalize_controller_url(raw: &str) -> Result<String, String> {
@@ -633,7 +804,13 @@ fn validate_and_normalize_controller_url(raw: &str) -> Result<String, String> {
     };
     let parsed = Url::parse(&normalized).map_err(|e| format!("无效的 Controller 地址: {e}"))?;
     match parsed.scheme() {
-        "http" | "https" if parsed.host_str().is_some() => {
+        "http" | "https"
+            if parsed.host_str().is_some()
+                && parsed.username().is_empty()
+                && parsed.password().is_none()
+                && parsed.query().is_none()
+                && parsed.fragment().is_none() =>
+        {
             Ok(normalized.trim_end_matches('/').to_string())
         }
         _ => Err("Controller 地址必须为有效的 http:// 或 https:// 地址".to_string()),
@@ -641,12 +818,60 @@ fn validate_and_normalize_controller_url(raw: &str) -> Result<String, String> {
 }
 
 #[tauri::command]
-pub fn save_settings(
+pub async fn save_settings(
+    window: tauri::WebviewWindow,
     app_handle: AppHandle,
     state: State<'_, Arc<AppState>>,
-    mut settings: AppSettings,
+    patch: serde_json::Map<String, serde_json::Value>,
+    revision: u64,
+    discovered: bool,
 ) -> Result<AppSettings, String> {
-    settings.controller_url = validate_and_normalize_controller_url(&settings.controller_url)?;
+    require_main(&window)?;
+    let _guard = state.mode_switch_lock.lock().await;
+    state.expect_core(state.core.generation())?;
+    let current = state.settings.read().clone();
+    if current.revision != revision {
+        return Err("stale".into());
+    }
+    let edit_connection = patch.contains_key("controllerUrl");
+    let patch_has_bypass = patch.contains_key("sysproxyBypass");
+    if edit_connection {
+        state.core.external()?;
+    }
+    let mut value = serde_json::to_value(&current).map_err(|_| "settings")?;
+    if edit_connection {
+        // A retained secret is only eligible for the same normalized origin.
+        value["secret"] = "".into();
+    }
+    for (key, val) in patch {
+        if !matches!(
+            key.as_str(),
+            "source" | "schemaVersion" | "revision" | "recentProxySwitches" | "socketPath"
+        ) && (key != "secret" || edit_connection)
+        {
+            value[&key] = val;
+        }
+    }
+    let mut settings = serde_json::from_value::<AppSettings>(value).map_err(|_| "settings")?;
+    let next_endpoint = if edit_connection {
+        settings.controller_url = validate_and_normalize_controller_url(&settings.controller_url)?;
+        settings.secret = state.core.credentials(
+            &current,
+            &settings.controller_url,
+            &settings.secret,
+            discovered,
+        );
+        settings.source = Source::External;
+        settings.socket_path = None;
+        let e = Endpoint::external(settings.controller_url.clone(), settings.secret.clone())?;
+        e.client
+            .fetch_version(&e.url, &e.secret)
+            .await
+            .map_err(|_| "external_offline")?;
+        Some(e)
+    } else {
+        None
+    };
     settings.retention_minute_days = settings.retention_minute_days.clamp(1, 30);
     settings.retention_hour_days = settings.retention_hour_days.clamp(7, 365);
     settings.language = if settings.language == "en" {
@@ -660,6 +885,14 @@ pub fn save_settings(
     };
     settings.delay_test_url = validate_and_normalize_delay_url(&settings.delay_test_url)?;
     settings.delay_test_timeout_ms = settings.delay_test_timeout_ms.clamp(1000, 15000);
+    settings.sysproxy_guard_interval_sec = settings.sysproxy_guard_interval_sec.clamp(10, 300);
+    settings.sysproxy_bypass =
+        crate::sysproxy_mgr::sanitize_bypass_list(&settings.sysproxy_bypass)?;
+    settings.core_find_process_mode = if settings.core_find_process_mode == "profile" {
+        "profile".to_string()
+    } else {
+        "always".to_string()
+    };
     settings.proxy_sort_mode = match settings.proxy_sort_mode.as_str() {
         "delay_asc" | "name_asc" => settings.proxy_sort_mode,
         _ => "default".to_string(),
@@ -674,25 +907,59 @@ pub fn save_settings(
     settings.show_tray_speed = settings.monitor.mihomo();
     let login_changed;
     let window_appearance_changed;
+    let sysproxy_prefs_changed;
+    let sysproxy_bypass_changed;
+    let find_process_pref_changed;
+    let only_find_process_changed;
     // `recent_proxy_switches` is backend-owned (recorded by `select_proxy_node`), so preserve
     // the authoritative server copy to avoid overwriting freshly recorded switches with a stale
     // frontend snapshot during concurrent `save_settings` calls.
     {
         let mut guard = state.settings.write();
         settings.recent_proxy_switches = guard.recent_proxy_switches.clone();
-        if settings == *guard {
-            return Ok(settings);
+        let settings_unchanged = settings == *guard;
+        let needs_bypass_retry =
+            patch_has_bypass && state.sysproxy.bypass_needs_apply(&settings.sysproxy_bypass);
+        if settings_unchanged && !needs_bypass_retry {
+            return Ok(public_settings(settings));
         }
         login_changed = settings.auto_start != guard.auto_start;
         window_appearance_changed = guard.appearance_mode != settings.appearance_mode
             || guard.theme_id != settings.theme_id
             || guard.vibrancy != settings.vibrancy;
-        persist_settings(&state.app_data_dir, &settings)?;
-        if guard.controller_url != settings.controller_url || guard.secret != settings.secret {
-            state.invalidate_switch_check_on_reconnect();
+        sysproxy_bypass_changed =
+            guard.sysproxy_bypass != settings.sysproxy_bypass || needs_bypass_retry;
+        sysproxy_prefs_changed = sysproxy_bypass_changed
+            || guard.sysproxy_guard != settings.sysproxy_guard
+            || guard.sysproxy_guard_interval_sec != settings.sysproxy_guard_interval_sec
+            || guard.sysproxy_auto_enable != settings.sysproxy_auto_enable;
+        find_process_pref_changed = guard.core_find_process_mode != settings.core_find_process_mode;
+        only_find_process_changed = find_process_pref_changed && {
+            let mut probe = guard.clone();
+            probe.core_find_process_mode = settings.core_find_process_mode.clone();
+            probe == settings
+        };
+        if !settings_unchanged {
+            settings.revision += 1;
+            persist_settings(&state.app_data_dir, &settings)?;
+            *guard = settings.clone();
         }
-        *guard = settings.clone();
-        let _ = state.settings_tx.send(settings.clone());
+    }
+    if sysproxy_prefs_changed {
+        state.sysproxy.sync_preferences(&settings);
+        if sysproxy_bypass_changed {
+            // Pure OS bypass update never reloads Mihomo core. Surface OS apply errors so the UI
+            // does not report success and can retry the exact same bypass list.
+            state
+                .sysproxy
+                .apply_bypass_if_active(&settings.sysproxy_bypass)
+                .await?;
+        }
+    }
+    if let Some(e) = next_endpoint
+        .filter(|_| crate::collector::engine::connection_settings_changed(&current, &settings))
+    {
+        state.change_endpoint(Some(e), Source::External);
     }
     if window_appearance_changed {
         crate::appearance::apply_to_app(&app_handle, &settings);
@@ -713,7 +980,32 @@ pub fn save_settings(
     }
 
     refresh_tray_presentation(&app_handle, &state);
-    Ok(settings)
+    drop(_guard);
+    if find_process_pref_changed && state.core.ready() && settings.source == Source::Managed {
+        if let Err(err) = state
+            .activate(state.core.generation(), None, false, None)
+            .await
+        {
+            // Roll back `core_find_process_mode` (and restore `revision` when it was the sole
+            // modified field with no concurrent save) so callers never get stuck with a stale revision.
+            let _rb_guard = state.mode_switch_lock.lock().await;
+            let mut guard = state.settings.write();
+            if guard.revision == settings.revision {
+                let mut rolled = guard.clone();
+                rolled.core_find_process_mode = current.core_find_process_mode.clone();
+                if only_find_process_changed {
+                    rolled.revision = current.revision;
+                } else {
+                    rolled.revision += 1;
+                }
+                if persist_settings(&state.app_data_dir, &rolled).is_ok() {
+                    *guard = rolled;
+                }
+            }
+            return Err(err);
+        }
+    }
+    Ok(public_settings(settings))
 }
 
 #[tauri::command]
@@ -746,7 +1038,15 @@ fn validate_and_normalize_delay_url(raw: &str) -> Result<String, String> {
     }
     let parsed = Url::parse(trimmed).map_err(|e| format!("无效的测速 URL: {e}"))?;
     match parsed.scheme() {
-        "http" | "https" if parsed.host_str().is_some() => Ok(trimmed.to_string()),
+        "http" | "https"
+            if parsed.host_str().is_some()
+                && parsed.username().is_empty()
+                && parsed.password().is_none()
+                && parsed.query().is_none()
+                && parsed.fragment().is_none() =>
+        {
+            Ok(trimmed.to_string())
+        }
         _ => Err("测速 URL 必须为有效的 http:// 或 https:// 地址".to_string()),
     }
 }
@@ -891,24 +1191,30 @@ async fn fetch_proxies_snapshot_inner(
     app_handle: &AppHandle,
     state: &Arc<AppState>,
 ) -> Result<ProxiesSnapshotDto, String> {
-    let (url, secret) = {
-        let cfg = state.settings.read();
-        (cfg.controller_url.clone(), cfg.secret.clone())
-    };
-
+    let generation = state.core.generation();
+    let target = state.core.target()?;
+    let (url, secret) = (target.url, target.secret);
+    let managed = target.ipc.is_some();
     let mode_epoch = state.backend_mode_epoch.load(Ordering::Acquire);
     let (configs_res, proxies_res, providers_res, local_meta_res) = tokio::join!(
-        state.rest_client.fetch_configs(&url, &secret),
-        state.rest_client.fetch_proxies(&url, &secret),
-        state.rest_client.fetch_proxy_providers(&url, &secret),
-        tokio::task::spawn_blocking(|| {
-            (
-                read_clash_verge_remote_profiles(),
-                detect_clash_client_app(),
-            )
-        })
+        target.client.fetch_configs(&url, &secret),
+        target.client.fetch_proxies(&url, &secret),
+        target.client.fetch_proxy_providers(&url, &secret),
+        async {
+            if managed {
+                return Default::default();
+            }
+            tokio::task::spawn_blocking(|| {
+                (
+                    read_clash_verge_remote_profiles(),
+                    detect_clash_client_app(),
+                )
+            })
+            .await
+            .unwrap_or_default()
+        }
     );
-
+    state.expect_core(generation)?;
     let raw_proxies = proxies_res?;
     let fetched_mode = configs_res.ok().and_then(|c| normalize_proxy_mode(&c.mode));
 
@@ -930,7 +1236,7 @@ async fn fetch_proxies_snapshot_inner(
     };
 
     let (groups, nodes) = build_proxies_and_groups(raw_proxies, &mode);
-    let (verge_profiles, client_app_detected) = local_meta_res.unwrap_or_default();
+    let (verge_profiles, client_app_detected) = local_meta_res;
 
     let native_subs = providers_res
         .map(build_provider_subscriptions)
@@ -970,63 +1276,58 @@ pub async fn apply_proxy_mode(
     app_handle: &AppHandle,
     state: &Arc<AppState>,
     raw_mode: &str,
+    generation: u64,
 ) -> Result<String, String> {
     let canonical =
         normalize_proxy_mode(raw_mode).ok_or_else(|| format!("不支持的路由模式: {raw_mode}"))?;
     let _guard = state.mode_switch_lock.lock().await;
-    state.backend_mode_epoch.fetch_add(1, Ordering::AcqRel);
-
-    let (url, secret) = {
-        let cfg = state.settings.read();
-        (cfg.controller_url.clone(), cfg.secret.clone())
-    };
-    state
-        .rest_client
-        .set_proxy_mode(&url, &secret, canonical)
-        .await?;
-    state.backend_mode_epoch.fetch_add(1, Ordering::AcqRel);
-
+    state.expect_core(generation)?;
+    let endpoint = state.core.target()?;
+    state.set_mode_checked(&endpoint, canonical).await?;
     let display_mode = format_display_mode(canonical);
-    *state.backend_mode.write() = display_mode.clone();
-    let wave_tick = {
-        let mut rt = state.runtime.write();
-        rt.latest_tick.backend_mode = display_mode.clone();
-        rt.latest_tick.clone()
-    };
-    state.dispatch_wave_tick(&wave_tick);
     refresh_tray_presentation(app_handle, state);
     Ok(display_mode)
 }
 
 #[tauri::command]
 pub async fn set_proxy_mode(
+    window: tauri::WebviewWindow,
+    generation: u64,
     app_handle: AppHandle,
     state: State<'_, Arc<AppState>>,
     mode: String,
 ) -> Result<String, String> {
-    apply_proxy_mode(&app_handle, state.inner(), &mode).await
+    require_main(&window)?;
+
+    apply_proxy_mode(&app_handle, state.inner(), &mode, generation).await
 }
 
 #[tauri::command]
 pub async fn get_proxies_snapshot(
+    window: tauri::WebviewWindow,
     app_handle: AppHandle,
     state: State<'_, Arc<AppState>>,
 ) -> Result<ProxiesSnapshotDto, String> {
+    require_main(&window)?;
+    let _guard = state.mode_switch_lock.lock().await;
+
     fetch_proxies_snapshot_inner(&app_handle, state.inner()).await
 }
 
 #[tauri::command]
 pub async fn select_proxy_node(
+    window: tauri::WebviewWindow,
+    generation: u64,
     state: State<'_, Arc<AppState>>,
     group: String,
     node: String,
     from_node: Option<String>,
 ) -> Result<Option<SwitchCheckSummaryDto>, String> {
-    let (url, secret) = {
-        let cfg = state.settings.read();
-        (cfg.controller_url.clone(), cfg.secret.clone())
-    };
+    require_main(&window)?;
+    let _guard = state.mode_switch_lock.lock().await;
+    state.expect_core(generation)?;
 
+    let target = state.core.target()?;
     // Take an on-demand in-memory snapshot right before the switch confirmation so idle
     // frames carry zero snapshot overhead.
     let ws_epoch_before = state.ws_session_epoch.load(Ordering::Acquire);
@@ -1034,18 +1335,11 @@ pub async fn select_proxy_node(
         .request_live_conns_snapshot(Duration::from_millis(500))
         .await;
 
-    state
-        .rest_client
-        .select_proxy(&url, &secret, &group, &node)
-        .await?;
-
+    state.select_checked(&target, &group, &node).await?;
     let switched_at = chrono::Utc::now().timestamp();
 
     // Record recent switch in settings (bounded to 12 deduplicated entries)
     let mut cfg = state.settings.write();
-    if cfg.controller_url != url || cfg.secret != secret {
-        return Ok(None);
-    }
     cfg.recent_proxy_switches
         .retain(|entry| !(entry.group == group && entry.node == node));
     cfg.recent_proxy_switches.insert(
@@ -1087,16 +1381,21 @@ pub async fn select_proxy_node(
 
 #[tauri::command]
 pub async fn close_switch_connections(
+    window: tauri::WebviewWindow,
+    generation: u64,
     state: State<'_, Arc<AppState>>,
     check_id: u64,
     ids: Vec<String>,
 ) -> Result<u32, String> {
+    require_main(&window)?;
+    let _guard = state.mode_switch_lock.lock().await;
+    state.expect_core(generation)?;
+
     let live = state
         .request_live_conns_snapshot(Duration::from_millis(500))
         .await
         .ok_or("switch_check_invalid")?;
-    let (url, secret) = {
-        let cfg = state.settings.read();
+    {
         let current = state.switch_check.read();
         let check = current.as_ref().ok_or("switch_check_invalid")?;
         check.validate_close(
@@ -1106,11 +1405,10 @@ pub async fn close_switch_connections(
             live,
             &ids,
         )?;
-        (cfg.controller_url.clone(), cfg.secret.clone())
-    };
-    state
-        .rest_client
-        .close_connections(&url, &secret, Some(ids))
+    }
+    let e = state.core.target()?;
+    e.client
+        .close_connections(&e.url, &e.secret, Some(ids))
         .await
 }
 
@@ -1247,66 +1545,86 @@ pub async fn quick_search_entities(
 
 #[tauri::command]
 pub async fn test_proxy_delay(
+    window: tauri::WebviewWindow,
+    generation: u64,
     state: State<'_, Arc<AppState>>,
     node: String,
 ) -> Result<Option<u32>, String> {
-    let (url, secret, test_url, timeout_ms) = {
-        let cfg = state.settings.read();
-        (
-            cfg.controller_url.clone(),
-            cfg.secret.clone(),
-            cfg.delay_test_url.clone(),
+    require_main(&window)?;
+    state.expect_core(generation)?;
+
+    let target = state.core.target()?;
+    let cfg = state.settings.read().clone();
+    let result = target
+        .client
+        .test_proxy_delay(
+            &target.url,
+            &target.secret,
+            &node,
+            &cfg.delay_test_url,
             cfg.delay_test_timeout_ms.clamp(1000, 15000),
         )
-    };
-    state
-        .rest_client
-        .test_proxy_delay(&url, &secret, &node, &test_url, timeout_ms)
-        .await
+        .await;
+    state.expect_core(generation)?;
+    result
 }
 
 #[tauri::command]
 pub async fn test_group_delay(
+    window: tauri::WebviewWindow,
+    generation: u64,
     state: State<'_, Arc<AppState>>,
     group: String,
 ) -> Result<HashMap<String, u32>, String> {
-    let (url, secret, test_url, timeout_ms) = {
-        let cfg = state.settings.read();
-        (
-            cfg.controller_url.clone(),
-            cfg.secret.clone(),
-            cfg.delay_test_url.clone(),
+    require_main(&window)?;
+    state.expect_core(generation)?;
+
+    let target = state.core.target()?;
+    let cfg = state.settings.read().clone();
+    let result = target
+        .client
+        .test_group_delay(
+            &target.url,
+            &target.secret,
+            &group,
+            &cfg.delay_test_url,
             cfg.delay_test_timeout_ms.clamp(1000, 15000),
         )
-    };
-    state
-        .rest_client
-        .test_group_delay(&url, &secret, &group, &test_url, timeout_ms)
-        .await
+        .await;
+    state.expect_core(generation)?;
+    result
 }
 
 #[tauri::command]
 pub async fn update_proxy_provider(
+    window: tauri::WebviewWindow,
+    generation: u64,
     app_handle: AppHandle,
     state: State<'_, Arc<AppState>>,
     name: String,
 ) -> Result<ProxiesSnapshotDto, String> {
-    let (url, secret) = {
-        let cfg = state.settings.read();
-        (cfg.controller_url.clone(), cfg.secret.clone())
-    };
-    state
-        .rest_client
-        .update_proxy_provider(&url, &secret, &name)
+    require_main(&window)?;
+    let _guard = state.mode_switch_lock.lock().await;
+    state.expect_core(generation)?;
+
+    let target = state.core.target()?;
+    target
+        .client
+        .update_proxy_provider(&target.url, &target.secret, &name)
         .await?;
+    state.check_providers(&target).await?;
     fetch_proxies_snapshot_inner(&app_handle, state.inner()).await
 }
 
 #[tauri::command]
 pub async fn refresh_profile_userinfo(
+    window: tauri::WebviewWindow,
     state: State<'_, Arc<AppState>>,
     profile_id: String,
 ) -> Result<Option<SubscriptionInfoDto>, String> {
+    require_main(&window)?;
+    state.core.external()?;
+
     let profiles = tokio::task::spawn_blocking(read_clash_verge_remote_profiles)
         .await
         .map_err(|e| e.to_string())?;
@@ -1318,13 +1636,10 @@ pub async fn refresh_profile_userinfo(
         return Err("该订阅配置缺少远程链接".to_string());
     }
 
-    let (controller_url, secret) = {
-        let cfg = state.settings.read();
-        (cfg.controller_url.clone(), cfg.secret.clone())
-    };
-    let local_proxy_port = state
-        .rest_client
-        .fetch_configs(&controller_url, &secret)
+    let controller = state.core.target()?;
+    let local_proxy_port = controller
+        .client
+        .fetch_configs(&controller.url, &controller.secret)
         .await
         .ok()
         .and_then(|c| {
@@ -1352,7 +1667,14 @@ pub async fn refresh_profile_userinfo(
 }
 
 #[tauri::command]
-pub fn open_clash_client(client_name: String) -> Result<(), String> {
+pub fn open_clash_client(
+    window: tauri::WebviewWindow,
+    state: State<'_, Arc<AppState>>,
+    client_name: String,
+) -> Result<(), String> {
+    require_main(&window)?;
+    state.core.external()?;
+
     launch_clash_client(&client_name)
 }
 

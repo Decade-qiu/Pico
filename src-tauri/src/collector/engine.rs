@@ -1,5 +1,8 @@
 use crate::collector::accumulator::{MinuteAccumulator, ResolvedDims};
-use crate::collector::app_resolver::{extract_app_icon_sync, resolve_host_app_meta};
+use crate::collector::app_resolver::{
+    extract_app_icon_sync, is_local_controller_url, is_loopback_source_ip, resolve_host_app_meta,
+    LocalSocketTable,
+};
 use crate::collector::closed_ring::{ConnIdentity, LiveConnItem};
 use crate::collector::normalizer::{
     classify_proxy_chains, encode_protocol, extract_target_and_root, normalize_rule,
@@ -12,10 +15,10 @@ use crate::db::rollup::{local_day_bounds, run_periodic_rollup_and_gc};
 use crate::db::writer::{
     flush_coverage_only, flush_minute_buckets_with_coverage, start_sampling_session,
 };
-use crate::macos::tray::refresh_tray_presentation;
+use crate::macos::tray::refresh_tray_state;
 use crate::mihomo::client::{format_display_mode, normalize_proxy_mode};
-use crate::mihomo::models::ConnectionsSnapshot;
-use crate::mihomo::stream::build_ws_url;
+use crate::mihomo::models::{ConnectionEntry, ConnectionMeta, ConnectionsSnapshot};
+
 use crate::state::{AppState, RealtimeWaveTick};
 use futures_util::StreamExt;
 use rusqlite::{params, Connection};
@@ -23,15 +26,15 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Weak};
 use std::time::Duration;
-use tauri::AppHandle;
 use tokio::sync::{mpsc, oneshot};
-use tokio_tungstenite::connect_async;
 
 pub(crate) const FOREGROUND_FLUSH_INTERVAL_SEC: i64 = 5;
 const BACKGROUND_FLUSH_INTERVAL_SEC: i64 = 30;
 
-fn connection_settings_changed(prev: &AppSettings, next: &AppSettings) -> bool {
-    prev.controller_url != next.controller_url || prev.secret != next.secret
+pub(crate) fn connection_settings_changed(prev: &AppSettings, next: &AppSettings) -> bool {
+    prev.source != next.source
+        || prev.controller_url != next.controller_url
+        || prev.secret != next.secret
 }
 
 struct TrackedConn {
@@ -190,6 +193,7 @@ fn try_flush_accumulator(
         Some(coverage),
     ) {
         Ok(()) => {
+            state.core.offline(false);
             state.last_minute_commit_ts.store(now_ts, Ordering::Release);
             accumulator.recycle(buckets, proc_buckets, proc_fact_buckets);
             state
@@ -202,7 +206,13 @@ fn try_flush_accumulator(
             Ok(true)
         }
         Err(e) => {
-            accumulator.merge_back(buckets, proc_buckets, proc_fact_buckets);
+            state.core.offline(true);
+            if buckets.len() < 10000 {
+                accumulator.merge_back(buckets, proc_buckets, proc_fact_buckets);
+            } else {
+                coverage.on_disconnected(now_ts, "storage_offline");
+                sync_live_coverage(state, coverage);
+            }
             state.accumulator_has_pending.store(true, Ordering::Release);
             if let Some(oldest) = accumulator.oldest_bucket_ts() {
                 state
@@ -369,13 +379,13 @@ fn query_today_totals(conn: &Connection, today_start: i64) -> TodayTotals {
     })
 }
 
-pub fn spawn_collector_loop(app_handle: AppHandle, state: Arc<AppState>) {
+pub fn spawn_collector_loop(state: Arc<AppState>) {
     tauri::async_runtime::spawn(async move {
         let mut flush_req_rx = match state.flush_req_rx.lock().take() {
             Some(rx) => rx,
             None => {
                 eprintln!("[pico] collector loop already started");
-                let _ = state.flush_done_tx.send(true);
+                state.flush_done_tx.send_replace(true);
                 return;
             }
         };
@@ -383,23 +393,25 @@ pub fn spawn_collector_loop(app_handle: AppHandle, state: Arc<AppState>) {
             Some(rx) => rx,
             None => {
                 eprintln!("[pico] collector conn snapshot channel already taken");
-                let _ = state.flush_done_tx.send(true);
+                state.flush_done_tx.send_replace(true);
                 return;
             }
         };
         let mut db_conn = match crate::db::open_writer_connection(&state.db_path) {
             Ok(conn) => conn,
             Err(e) => {
+                state.core.offline(true);
                 eprintln!("[pico] failed to open writer SQLite DB: {e}");
-                let _ = state.flush_done_tx.send(true);
+                state.flush_done_tx.send_replace(true);
                 return;
             }
         };
         let mut dict_cache = match DictCache::load(&db_conn) {
             Ok(cache) => cache,
             Err(e) => {
+                state.core.offline(true);
                 eprintln!("[pico] failed to load DictCache: {e}");
-                let _ = state.flush_done_tx.send(true);
+                state.flush_done_tx.send_replace(true);
                 return;
             }
         };
@@ -409,7 +421,7 @@ pub fn spawn_collector_loop(app_handle: AppHandle, state: Arc<AppState>) {
             state.runtime.write().app_icons = Arc::new(dict_cache.all_app_icons());
         }
 
-        let mut settings_rx = state.settings_tx.subscribe();
+        let mut settings_rx = state.core.endpoint.subscribe();
         let mut shutdown_rx = state.shutdown_tx.subscribe();
         let (icon_tx, mut icon_rx) = mpsc::unbounded_channel::<(String, String)>();
         let mut icon_attempted_keys: FxHashSet<String> = FxHashSet::default();
@@ -440,11 +452,21 @@ pub fn spawn_collector_loop(app_handle: AppHandle, state: Arc<AppState>) {
                 ) {
                     eprintln!("[pico] failed to flush buckets on shutdown: {e}");
                 }
-                let _ = state.flush_done_tx.send(true);
+                state.flush_done_tx.send_replace(true);
                 return;
             }
 
-            let cfg = settings_rx.borrow_and_update().clone();
+            let current = settings_rx.borrow_and_update().clone();
+            let Some(target) = current else {
+                tokio::select! {
+                    _=settings_rx.changed()=>{},
+                    _=shutdown_rx.changed()=>{},
+                    Some(reply)=conn_snapshot_req_rx.recv()=>drop(reply),
+                    Some(first)=flush_req_rx.recv()=>handle_flush_requests(first,&mut flush_req_rx,&mut accumulator,&mut coverage,&mut db_conn,None,&state,&mut last_flush_ts),
+                }
+                continue;
+            };
+            let cfg = state.settings.read().clone();
             let now_ts = chrono::Utc::now().timestamp();
 
             if now_ts - last_rollup_ts >= 1800 {
@@ -466,16 +488,17 @@ pub fn spawn_collector_loop(app_handle: AppHandle, state: Arc<AppState>) {
 
             // Probe /configs once on connect to detect mode & find-process-mode
             let mode_epoch_before_connect = state.backend_mode_epoch.load(Ordering::Acquire);
-            let (initial_mode, find_process_off) = match state
-                .rest_client
-                .fetch_configs(&cfg.controller_url, &cfg.secret)
+            let (initial_mode, mut find_process_off) = match target
+                .client
+                .fetch_configs(&target.url, &target.secret)
                 .await
             {
                 Ok(c) => {
                     let mode = normalize_proxy_mode(&c.mode)
                         .map(format_display_mode)
                         .unwrap_or_else(|| "Rule".to_string());
-                    let fp_off = c.find_process_mode.eq_ignore_ascii_case("off");
+                    let fp_off = !c.find_process_mode.is_empty()
+                        && !c.find_process_mode.eq_ignore_ascii_case("always");
                     (Some(mode), fp_off)
                 }
                 Err(_) => (None, false),
@@ -486,80 +509,18 @@ pub fn spawn_collector_loop(app_handle: AppHandle, state: Arc<AppState>) {
                 }
             }
 
-            let ws_url = match build_ws_url(&cfg.controller_url, "connections", &cfg.secret) {
-                Ok(url) => url,
-                Err(e) => {
-                    eprintln!(
-                        "[pico] invalid controller URL '{}': {e}",
-                        cfg.controller_url
-                    );
-                    let disc_ts = chrono::Utc::now().timestamp();
-                    coverage.on_disconnected(disc_ts, "invalid_controller");
-                    sync_live_coverage(&state, &coverage);
-                    let _ = flush_on_state_transition(
-                        &mut accumulator,
-                        &mut coverage,
-                        &mut db_conn,
-                        None,
-                        disc_ts,
-                        &state,
-                    );
-                    let sleep = tokio::time::sleep(Duration::from_secs(3));
-                    tokio::pin!(sleep);
-                    loop {
-                        tokio::select! {
-                            _ = &mut sleep => break,
-                            Some(reply_tx) = conn_snapshot_req_rx.recv() => {
-                                drop(reply_tx);
-                            }
-                            Some(first_req) = flush_req_rx.recv() => {
-                                handle_flush_requests(
-                                    first_req,
-                                    &mut flush_req_rx,
-                                    &mut accumulator,
-                                    &mut coverage,
-                                    &mut db_conn,
-                                    None,
-                                    &state,
-                                    &mut last_flush_ts,
-                                );
-                            }
-                            _ = settings_rx.changed() => {
-                                let next_cfg = settings_rx.borrow_and_update().clone();
-                                if connection_settings_changed(&cfg, &next_cfg) {
-                                    break;
-                                }
-                            }
-                            _ = shutdown_rx.changed() => {
-                                if *shutdown_rx.borrow() {
-                                    let now = chrono::Utc::now().timestamp();
-                                    coverage.on_shutdown(now);
-                                    sync_live_coverage(&state, &coverage);
-                                    if let Err(fe) = flush_on_state_transition(&mut accumulator, &mut coverage, &mut db_conn, None, now, &state) {
-                                        eprintln!("[pico] failed to flush buckets on shutdown: {fe}");
-                                    }
-                                    let _ = state.flush_done_tx.send(true);
-                                    return;
-                                }
-                            }
-                        }
-                    }
-                    continue;
-                }
-            };
-
-            let ws_stream = match connect_async(&ws_url).await {
-                Ok((stream, _)) => {
+            if settings_rx.has_changed().unwrap_or(true) {
+                continue;
+            }
+            let ws_stream = match target.connections().await {
+                Ok(stream) => {
                     backoff_ms = 1000;
                     last_ws_err_logged = false;
                     stream
                 }
                 Err(e) => {
                     if !last_ws_err_logged {
-                        eprintln!(
-                            "[pico] Mihomo WebSocket connect failed ({}): {e}",
-                            cfg.controller_url
-                        );
+                        eprintln!("[pico] Mihomo WebSocket connect failed: {e}");
                         last_ws_err_logged = true;
                     }
                     let disc_ts = chrono::Utc::now().timestamp();
@@ -573,7 +534,7 @@ pub fn spawn_collector_loop(app_handle: AppHandle, state: Arc<AppState>) {
                         disc_ts,
                         &state,
                     );
-                    mark_disconnected(&app_handle, &state);
+                    mark_disconnected(&state);
                     let sleep = tokio::time::sleep(Duration::from_millis(backoff_ms));
                     tokio::pin!(sleep);
                     loop {
@@ -595,12 +556,9 @@ pub fn spawn_collector_loop(app_handle: AppHandle, state: Arc<AppState>) {
                                 );
                             }
                             _ = settings_rx.changed() => {
-                                let next_cfg = settings_rx.borrow_and_update().clone();
-                                if connection_settings_changed(&cfg, &next_cfg) {
-                                    backoff_ms = 500;
-                                    last_ws_err_logged = false;
-                                    break;
-                                }
+                                backoff_ms=500;
+                                last_ws_err_logged=false;
+                                break;
                             }
                             _ = shutdown_rx.changed() => {
                                 if *shutdown_rx.borrow() {
@@ -610,7 +568,7 @@ pub fn spawn_collector_loop(app_handle: AppHandle, state: Arc<AppState>) {
                                     if let Err(fe) = flush_on_state_transition(&mut accumulator, &mut coverage, &mut db_conn, None, now, &state) {
                                         eprintln!("[pico] failed to flush buckets on shutdown: {fe}");
                                     }
-                                    let _ = state.flush_done_tx.send(true);
+                                    state.flush_done_tx.send_replace(true);
                                     return;
                                 }
                             }
@@ -621,17 +579,27 @@ pub fn spawn_collector_loop(app_handle: AppHandle, state: Arc<AppState>) {
                 }
             };
 
+            if settings_rx.has_changed().unwrap_or(true) {
+                continue;
+            }
             let connect_ts = chrono::Utc::now().timestamp();
             state.invalidate_switch_check_on_reconnect();
-            let session_id = match start_sampling_session(&db_conn, connect_ts, &cfg.controller_url)
-            {
+            let session_id = match start_sampling_session(
+                &db_conn,
+                connect_ts,
+                if target.ipc.is_some() {
+                    "pico:managed"
+                } else {
+                    &target.url
+                },
+            ) {
                 Ok(id) => Some(id),
                 Err(e) => {
                     eprintln!("[pico] failed to start sampling session: {e}");
                     None
                 }
             };
-            let (_, mut read) = ws_stream.split();
+            let mut read = ws_stream;
 
             let mut frame_deltas = FrameDeltas::default();
             let mut tracked_map: FxHashMap<Arc<str>, TrackedConn> = FxHashMap::default();
@@ -643,6 +611,7 @@ pub fn spawn_collector_loop(app_handle: AppHandle, state: Arc<AppState>) {
             }
             let mut last_tray_ts = 0i64;
             let mut last_config_sync_ts = connect_ts;
+            let mut last_core_gen = state.core.generation();
 
             // Check wall-clock elapsed time every 60s so rollup still fires cleanly
             // during long-lived WS connections and after macOS sleep/wake.
@@ -660,15 +629,12 @@ pub fn spawn_collector_loop(app_handle: AppHandle, state: Arc<AppState>) {
                             if let Err(e) = flush_on_state_transition(&mut accumulator, &mut coverage, &mut db_conn, session_id, now, &state) {
                                 eprintln!("[pico] failed to flush buckets on shutdown: {e}");
                             }
-                            let _ = state.flush_done_tx.send(true);
+                            state.flush_done_tx.send_replace(true);
                             return;
                         }
                     }
                     _ = settings_rx.changed() => {
-                        let next_cfg = settings_rx.borrow_and_update().clone();
-                        if !connection_settings_changed(&cfg, &next_cfg) {
-                            continue;
-                        }
+                        mark_disconnected(&state);
                         let now = chrono::Utc::now().timestamp();
                         state.invalidate_switch_check_on_reconnect();
                         coverage.on_disconnected(now, "settings_changed");
@@ -749,6 +715,7 @@ pub fn spawn_collector_loop(app_handle: AppHandle, state: Arc<AppState>) {
                         }
                     }
                     msg_opt = read.next() => {
+                        if settings_rx.has_changed().unwrap_or(true){continue}
                         let msg = match msg_opt {
                             Some(Ok(m)) => m,
                             Some(Err(e)) => {
@@ -766,7 +733,7 @@ pub fn spawn_collector_loop(app_handle: AppHandle, state: Arc<AppState>) {
                                         eprintln!("[pico] failed to flush buckets on WS error: {fe}");
                                     }
                                 }
-                                mark_disconnected(&app_handle, &state);
+                                mark_disconnected( &state);
                                 break;
                             }
                             None => {
@@ -784,13 +751,25 @@ pub fn spawn_collector_loop(app_handle: AppHandle, state: Arc<AppState>) {
                                         eprintln!("[pico] failed to flush buckets on WS close: {fe}");
                                     }
                                 }
-                                mark_disconnected(&app_handle, &state);
+                                mark_disconnected( &state);
                                 break;
                             }
                         };
 
                         if !msg.is_text() && !msg.is_binary() {
                             continue;
+                        }
+                        let cur_core_gen = state.core.generation();
+                        if cur_core_gen != last_core_gen {
+                            last_core_gen = cur_core_gen;
+                            if let Ok(c) = target
+                                .client
+                                .fetch_configs(&target.url, &target.secret)
+                                .await
+                            {
+                                find_process_off = !c.find_process_mode.is_empty()
+                                    && !c.find_process_mode.eq_ignore_ascii_case("always");
+                            }
                         }
                         if state.paused.load(Ordering::Relaxed) {
                             if !was_paused {
@@ -893,8 +872,11 @@ pub fn spawn_collector_loop(app_handle: AppHandle, state: Arc<AppState>) {
                         let core_memory_bytes = snapshot.memory.unwrap_or(0);
 
                         if let Some(entries) = snapshot.connections {
-                            let mut dict_tx = LazyDictTx::new(&db_conn);
-                            let mut pending_new_conns: Vec<PendingNewConn> = Vec::new();
+                            let is_local_controller =
+                                target.ipc.is_some() || is_local_controller_url(&target.url);
+                            let mut new_entries: Vec<(ConnectionEntry<'_>, ConnectionMeta)> =
+                                Vec::new();
+                            let mut needs_local_socket_snapshot = false;
 
                             for entry in entries {
                                 if let Some(tracked) = tracked_map.get_mut(entry.id.as_ref()) {
@@ -933,9 +915,79 @@ pub fn spawn_collector_loop(app_handle: AppHandle, state: Arc<AppState>) {
                                         continue;
                                     }
 
-                                    // First sight of this connection: lazily parse metadata & chains RawValues
+                                    // First sight of this connection: lazily parse metadata RawValue
                                     let metadata = entry.parse_metadata();
+                                    if !needs_local_socket_snapshot
+                                        && is_local_controller
+                                        && metadata.process.trim().is_empty()
+                                        && metadata.process_path.trim().is_empty()
+                                        && is_loopback_source_ip(&metadata.source_ip)
+                                        && metadata.source_port.trim().parse::<u16>().is_ok()
+                                    {
+                                        needs_local_socket_snapshot = true;
+                                    }
+                                    new_entries.push((entry, metadata));
+                                }
+                            }
+
+                            // macOS 27+ truncates sysctl("net.inet.tcp.pcblist_n") for non-Apple-signed
+                            // non-root binaries, so Mihomo may report empty process/processPath even when
+                            // find-process-mode=always. Preload libproc socket snapshot off the Tokio
+                            // worker and before opening `LazyDictTx` at most once per 1 Hz frame.
+                            let mut local_sockets = if needs_local_socket_snapshot {
+                                tokio::task::spawn_blocking(LocalSocketTable::snapshot)
+                                    .await
+                                    .ok()
+                            } else {
+                                None
+                            };
+
+                            if !new_entries.is_empty() {
+                                let mut dict_tx = LazyDictTx::new(&db_conn);
+                                let mut pending_new_conns: Vec<PendingNewConn> =
+                                    Vec::with_capacity(new_entries.len());
+
+                                for (entry, mut metadata) in new_entries {
                                     let chains = entry.parse_chains();
+
+                                    if let Some(table) = local_sockets.as_mut() {
+                                        if is_local_controller
+                                            && metadata.process.trim().is_empty()
+                                            && metadata.process_path.trim().is_empty()
+                                            && is_loopback_source_ip(&metadata.source_ip)
+                                        {
+                                            if let Ok(src_port) =
+                                                metadata.source_port.trim().parse::<u16>()
+                                            {
+                                                let inbound_port = metadata
+                                                    .inbound_port
+                                                    .trim()
+                                                    .parse::<u16>()
+                                                    .unwrap_or(0);
+                                                let inbound_ip =
+                                                    if !metadata.inbound_ip.trim().is_empty() {
+                                                        Some(metadata.inbound_ip.trim())
+                                                    } else if target.ipc.is_some() {
+                                                        // Managed core always binds its mixed listener on 127.0.0.1.
+                                                        Some("127.0.0.1")
+                                                    } else {
+                                                        None
+                                                    };
+                                                let is_udp =
+                                                    metadata.network.eq_ignore_ascii_case("udp");
+                                                if let Some((proc_name, proc_path)) = table.lookup(
+                                                    is_udp,
+                                                    &metadata.source_ip,
+                                                    src_port,
+                                                    inbound_ip,
+                                                    inbound_port,
+                                                ) {
+                                                    metadata.process = proc_name;
+                                                    metadata.process_path = proc_path;
+                                                }
+                                            }
+                                        }
+                                    }
 
                                     let resolved_app = resolve_host_app_meta(
                                         &metadata.process,
@@ -1092,58 +1144,63 @@ pub fn spawn_collector_loop(app_handle: AppHandle, state: Arc<AppState>) {
                                         icon_job,
                                     });
                                 }
-                            }
 
-                            match dict_tx.commit() {
-                                Ok(()) => {
-                                    let icons_dir_root = &state.icons_dir;
-                                    apply_committed_new_conns(
-                                        pending_new_conns,
-                                        is_first_frame,
-                                        tick_ts,
-                                        frame_gen,
-                                        &mut tracked_map,
-                                        &mut accumulator,
-                                        &mut frame_deltas,
-                                        &mut frame_up_rate,
-                                        &mut frame_down_rate,
-                                        &mut today,
-                                        &mut app_rate_agg,
-                                        &mut recorded_to_accumulator,
-                                        |app_key, bundle_path| {
-                                            if icon_attempted_keys.insert(app_key.clone()) {
-                                                let icons_dir = icons_dir_root.clone();
-                                                let tx = icon_tx.clone();
-                                                tokio::task::spawn_blocking(move || {
-                                                    if let Some(cache_name) =
-                                                        extract_app_icon_sync(&bundle_path, &icons_dir)
-                                                    {
-                                                        let _ = tx.send((app_key, cache_name));
+                                match dict_tx.commit() {
+                                        Ok(()) => {
+                                            let icons_dir_root = &state.icons_dir;
+                                            apply_committed_new_conns(
+                                                pending_new_conns,
+                                                is_first_frame,
+                                                tick_ts,
+                                                frame_gen,
+                                                &mut tracked_map,
+                                                &mut accumulator,
+                                                &mut frame_deltas,
+                                                &mut frame_up_rate,
+                                                &mut frame_down_rate,
+                                                &mut today,
+                                                &mut app_rate_agg,
+                                                &mut recorded_to_accumulator,
+                                                |app_key, bundle_path| {
+                                                    if icon_attempted_keys.insert(app_key.clone()) {
+                                                        let icons_dir = icons_dir_root.clone();
+                                                        let tx = icon_tx.clone();
+                                                        tokio::task::spawn_blocking(move || {
+                                                            if let Some(cache_name) =
+                                                                extract_app_icon_sync(
+                                                                    &bundle_path,
+                                                                    &icons_dir,
+                                                                )
+                                                            {
+                                                                let _ = tx.send((app_key, cache_name));
+                                                            }
+                                                        });
                                                     }
-                                                });
-                                            }
-                                        },
-                                    );
-                                }
-                                Err(e) => {
-                                    dict_resolution_err = true;
-                                    eprintln!("[pico] failed to commit dict cache transaction: {e}");
-                                    drop(pending_new_conns);
-                                    match DictCache::load(&db_conn) {
-                                        Ok(reloaded) => {
-                                            dict_cache = reloaded;
-                                            dict_cache_dirty = false;
-                                            meta_intern.clear();
+                                                },
+                                            );
                                         }
-                                        Err(re) => {
-                                            eprintln!("[pico] failed to reload DictCache after rollback: {re}");
-                                            dict_cache_dirty = true;
-                                            meta_intern.clear();
+                                        Err(e) => {
+                                            dict_resolution_err = true;
+                                            eprintln!(
+                                                "[pico] failed to commit dict cache transaction: {e}"
+                                            );
+                                            drop(pending_new_conns);
+                                            match DictCache::load(&db_conn) {
+                                                Ok(reloaded) => {
+                                                    dict_cache = reloaded;
+                                                    dict_cache_dirty = false;
+                                                    meta_intern.clear();
+                                                }
+                                                Err(re) => {
+                                                    eprintln!("[pico] failed to reload DictCache after rollback: {re}");
+                                                    dict_cache_dirty = true;
+                                                    meta_intern.clear();
+                                                }
+                                            }
                                         }
                                     }
                                 }
                             }
-                        }
 
                         if recorded_to_accumulator {
                             state.accumulator_has_pending.store(true, Ordering::Release);
@@ -1220,7 +1277,7 @@ pub fn spawn_collector_loop(app_handle: AppHandle, state: Arc<AppState>) {
                         // Diff-cached macOS NSMenu (every 3s) & optional live status bar title (1s)
                         let show_speed = state.settings.read().monitor.mihomo();
                         if tick_ts - last_tray_ts >= 3 {
-                            refresh_tray_presentation(&app_handle, &state);
+                            refresh_tray_state(&state);
                             last_tray_ts = tick_ts;
                         } else if show_speed {
                             state.monitor.changed.notify_one();
@@ -1229,17 +1286,14 @@ pub fn spawn_collector_loop(app_handle: AppHandle, state: Arc<AppState>) {
                         // Lightweight non-blocking sync of Mihomo routing mode so external changes
                         // (e.g. from Clash clients or CLI) stay reflected in sidebar & tray.
                         let config_sync_interval = if state.monitor.is_visible() { 10 } else { 30 };
-                        if tick_ts - last_config_sync_ts >= config_sync_interval {
+                        if target.ipc.is_none() && tick_ts - last_config_sync_ts >= config_sync_interval {
                             last_config_sync_ts = tick_ts;
                             let sync_state = Arc::clone(&state);
-                            let sync_app = app_handle.clone();
-                            let sync_url = cfg.controller_url.clone();
-                            let sync_secret = cfg.secret.clone();
+
+                            let sync_target = target.clone();
                             let sync_epoch = state.backend_mode_epoch.load(Ordering::Acquire);
                             tokio::spawn(async move {
-                                let Ok(remote) = sync_state
-                                    .rest_client
-                                    .fetch_configs(&sync_url, &sync_secret)
+                                let Ok(remote) = sync_target.client.fetch_configs(&sync_target.url, &sync_target.secret)
                                     .await
                                 else {
                                     return;
@@ -1267,7 +1321,7 @@ pub fn spawn_collector_loop(app_handle: AppHandle, state: Arc<AppState>) {
                                         rt.latest_tick.clone()
                                     };
                                     sync_state.dispatch_wave_tick(&wave_tick);
-                                    refresh_tray_presentation(&sync_app, &sync_state);
+                                    refresh_tray_state(&sync_state);
                                 }
                             });
                         }
@@ -1296,7 +1350,7 @@ pub fn spawn_collector_loop(app_handle: AppHandle, state: Arc<AppState>) {
     });
 }
 
-fn mark_disconnected(app_handle: &AppHandle, state: &Arc<AppState>) {
+fn mark_disconnected(state: &Arc<AppState>) {
     state.invalidate_switch_check_on_reconnect();
     {
         let mut rt = state.runtime.write();
@@ -1311,7 +1365,7 @@ fn mark_disconnected(app_handle: &AppHandle, state: &Arc<AppState>) {
     }
     let tick = state.runtime.read().latest_tick.clone();
     dispatch_channel_streams(state, &tick);
-    refresh_tray_presentation(app_handle, state);
+    refresh_tray_state(state);
 }
 
 fn dispatch_channel_streams(state: &Arc<AppState>, wave_tick: &RealtimeWaveTick) {

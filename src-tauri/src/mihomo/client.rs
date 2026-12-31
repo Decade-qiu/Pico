@@ -45,19 +45,76 @@ pub struct MihomoRestClient {
     action_http: reqwest::Client,
 }
 
+#[derive(serde::Deserialize)]
+pub struct RuleTarget {
+    pub proxy: String,
+}
+
 impl MihomoRestClient {
-    pub fn new() -> Self {
-        let http = reqwest::Client::builder()
-            .no_proxy()
-            .timeout(Duration::from_secs(3))
-            .build()
-            .unwrap_or_default();
-        let action_http = reqwest::Client::builder()
-            .no_proxy()
-            .timeout(Duration::from_secs(18))
-            .build()
-            .unwrap_or_default();
-        Self { http, action_http }
+    pub async fn local_rules(&self) -> Result<Vec<RuleTarget>, String> {
+        #[derive(serde::Deserialize)]
+        struct Response {
+            rules: Vec<RuleTarget>,
+        }
+        self.http
+            .get("http://localhost/rules")
+            .send()
+            .await
+            .and_then(|r| r.error_for_status())
+            .map_err(|_| "ipc_unavailable")?
+            .json::<Response>()
+            .await
+            .map(|v| v.rules)
+            .map_err(|_| "ipc_response".into())
+    }
+
+    pub fn new(ipc: Option<&std::path::Path>) -> Result<Self, String> {
+        let build = |timeout| {
+            let mut builder = reqwest::Client::builder()
+                .no_proxy()
+                .redirect(reqwest::redirect::Policy::none())
+                .timeout(Duration::from_secs(timeout));
+            if let Some(path) = ipc {
+                #[cfg(unix)]
+                {
+                    builder = builder.unix_socket(path);
+                }
+                #[cfg(windows)]
+                {
+                    builder = builder.windows_named_pipe(path.as_os_str());
+                }
+            }
+            builder.build().map_err(|_| "controller_client".to_string())
+        };
+        Ok(Self {
+            http: build(3)?,
+            action_http: build(18)?,
+        })
+    }
+
+    pub async fn reload(&self, path: &std::path::Path) -> Result<(), String> {
+        self.action_http
+            .put("http://localhost/configs?force=true")
+            .json(&json!({"path": path}))
+            .send()
+            .await
+            .map_err(|_| "reload_unknown")?
+            .error_for_status()
+            .map_err(|_| "reload_rejected")?;
+        Ok(())
+    }
+
+    pub async fn local_json(&self, resource: &str) -> Result<serde_json::Value, String> {
+        self.http
+            .get(format!("http://localhost/{resource}"))
+            .send()
+            .await
+            .map_err(|_| "ipc_unavailable")?
+            .error_for_status()
+            .map_err(|_| "ipc_error")?
+            .json()
+            .await
+            .map_err(|_| "ipc_response".into())
     }
 
     pub async fn fetch_version(&self, base_url: &str, secret: &str) -> Result<String, String> {
@@ -71,11 +128,11 @@ impl MihomoRestClient {
             return Err(format!("HTTP {}", resp.status()));
         }
         let val: serde_json::Value = resp.json().await.map_err(|e| e.to_string())?;
-        Ok(val
-            .get("version")
+        val.get("version")
             .and_then(|v| v.as_str())
-            .unwrap_or("OK")
-            .to_string())
+            .filter(|v| !v.trim().is_empty())
+            .map(String::from)
+            .ok_or_else(|| "invalid_version".into())
     }
 
     pub async fn fetch_configs(
@@ -113,12 +170,7 @@ impl MihomoRestClient {
         let resp = req.send().await.map_err(|e| e.to_string())?;
         if !resp.status().is_success() {
             let status = resp.status();
-            let detail = resp.text().await.unwrap_or_default();
-            return Err(if detail.is_empty() {
-                format!("HTTP {status}")
-            } else {
-                format!("HTTP {status}: {detail}")
-            });
+            return Err(format!("HTTP {status}"));
         }
         Ok(())
     }
@@ -162,12 +214,7 @@ impl MihomoRestClient {
         let resp = req.send().await.map_err(|e| e.to_string())?;
         if !resp.status().is_success() {
             let status = resp.status();
-            let detail = resp.text().await.unwrap_or_default();
-            return Err(if detail.is_empty() {
-                format!("HTTP {status}")
-            } else {
-                format!("HTTP {status}: {detail}")
-            });
+            return Err(format!("HTTP {status}"));
         }
         Ok(())
     }
@@ -362,12 +409,7 @@ impl MihomoRestClient {
         let resp = req.send().await.map_err(|e| e.to_string())?;
         if !resp.status().is_success() {
             let status = resp.status();
-            let detail = resp.text().await.unwrap_or_default();
-            return Err(if detail.is_empty() {
-                format!("HTTP {status}")
-            } else {
-                format!("HTTP {status}: {detail}")
-            });
+            return Err(format!("HTTP {status}"));
         }
         Ok(())
     }
