@@ -25,7 +25,8 @@ flowchart LR
     Overview["Overview & Entity Profiles"]
     Audit["Routing Audit"]
     Conns["Connections"]
-    Proxies["Proxies & Subscriptions"]
+    Proxies["Proxies"]
+    Profiles["Profiles"]
     System["System Resources"]
     Settings["Settings"]
   end
@@ -48,6 +49,7 @@ flowchart LR
   DB --> Audit
   LiveStore --> Conns
   ProxyCtrl --> Proxies
+  ProxyCtrl --> Profiles
   DB --> Settings
 ```
 
@@ -83,7 +85,13 @@ The system monitor in `system_monitor/` is independent of Mihomo. CPU, memory, a
 
 ### Proxies and subscriptions
 
-Policy groups, latency, and subscription metadata are fetched on demand. Switching a `Selector` node can snapshot current connections and close those that stayed on the previous exit. Native `proxy-providers` and read-only Clash Verge Rev profiles are both supported. Controller HTTP clients use `.no_proxy()`.
+Proxies reads policy groups, latency and native `proxy-providers` from the connected controller. Switching a `Selector` can snapshot connections for optional cleanup. Controller HTTP clients use `.no_proxy()`.
+
+Profiles manages private subscription revisions, drafts, update schedules, script grants and per-profile selections in `profiles/catalog.json` and its adjacent version directories. The core index in `profiles.yaml` tracks validated runtime versions. Import, activation and system proxy takeover are separate actions.
+
+The scheduler and manual refresh share one validation and activation path. An open profile editor holds the latest download in `versions.incoming`. Only changes to the source file or its file draft create a conflict. The matching editor session releases a clean download on close. The scheduler also recovers held downloads after a WebView or app restart. A refresh can reload only the current running managed profile. Independent enhancement drafts survive updates. The catalog records application time separately from download time, and a failed refresh leaves the last working configuration in place.
+
+The renderer applies profile sequence edits, global Merge and Script, then profile Merge and Script. Pico inserts individual rules at the top or before the first `MATCH`, with profile rules ahead of global rules at each position. A confirmed preview reuses the rendered bytes. Changes to the catalog, core generation or managed process setting invalidate outstanding previews.
 
 ### Charts and development isolation
 

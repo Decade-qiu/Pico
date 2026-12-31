@@ -11,25 +11,29 @@ Guide for AI agents and contributors developing, verifying, and shipping **Pico*
 
 ```text
 src-tauri/src/
-├── collector/   # Mihomo WS engine, app/icon resolver, 360s second ring, closed-conn ring
-├── db/          # SQLite schema migrations, DictCache, batch writer, rollup/GC, history/coverage/routing/saved_views queries
-├── discovery/   # Local Clash/Mihomo config & port auto-discovery, read-only Clash Verge profiles
-├── ipc/         # Tauri invoke commands and realtime stream channels
-├── macos/       # Hide-on-close window manager, system tray, pico-icon:// protocol
-├── mihomo/      # REST client, WS URL builder, API models
+├── collector/      # Mihomo WS engine, app/icon resolver, 360s second ring, closed-conn ring
+├── core_manager/   # Bundled Mihomo child lifecycle, profile validation/activation, Geo updates
+├── db/             # SQLite schema migrations, DictCache, batch writer, rollup/GC, history/coverage/routing/saved_views queries
+├── discovery/      # Local Clash/Mihomo config & port auto-discovery
+├── enhance/        # Profile YAML merge, rule/sequence edits, isolated JS script execution (boa_engine)
+├── ipc/            # Tauri invoke commands and realtime stream channels
+├── macos/          # Hide-on-close window manager, system tray, pico-icon:// protocol
+├── mihomo/         # REST client, WS URL builder, API models
+├── profiles/       # Multi-profile catalog, revisions, drafts, update scheduler, script grants
+├── sysproxy_mgr/   # macOS system proxy takeover, recovery journal, and Proxy Guard
 ├── system_monitor/ # Local OS samplers, 5-minute trends, panel scheduling and tray metrics
-├── appearance.rs # Native window theme and vibrancy sync
-├── config.rs    # Atomic settings.json persistence
-└── state.rs     # Shared AppState, LiveRuntimeStore & ProxySwitchCheck
+├── appearance.rs   # Native window theme and vibrancy sync
+├── config.rs       # Atomic settings.json persistence
+└── state.rs        # Shared AppState, LiveRuntimeStore & ProxySwitchCheck
 
 src/
-├── components/  # charts (uPlot), common (icons, pickers, CommandPalette, CopyRuleMenu, TrafficFilterPopover, TrafficSearchInput), layout, overview (EntityProfileDrawer, RoutingAuditPanel, ...), proxies, system, tables
+├── components/  # charts (uPlot), common (icons, pickers, ActionMenu, CommandPalette, CopyRuleMenu, TrafficFilterPopover, TrafficSearchInput), layout, overview (EntityProfileDrawer, RoutingAuditPanel, ...), profiles, proxies, settings, system, tables
 ├── i18n/        # zh / en reactive dictionary
 ├── ipc/         # Typed Tauri invoke & channel wrappers
-├── pages/       # OverviewPage, RoutingAuditPage, ConnectionsPage, ProxiesPage, SystemResourcesPage, SettingsPage (Connection / General / Appearance / Storage)
-├── stores/      # appStore, appearanceStore, filterStore, auditStore, profileStore, connectionsStore, proxiesStore, privacyStore, systemMonitorStore
-├── styles/      # app.css (appearance, theme, accent and chart tokens for light & dark)
-└── utils/       # Byte/rate formatters, appearance prefs, chart theme, monotone spline / binary scale, coverage strip, time-range, Clash rule, and CSV helpers
+├── pages/       # OverviewPage, RoutingAuditPage, ConnectionsPage, ProxiesPage, ProfilesPage, SystemResourcesPage, SettingsPage (Connection / General / Appearance / Storage)
+├── stores/      # appStore, appearanceStore, filterStore, auditStore, profileStore, profilesStore, connectionsStore, proxiesStore, privacyStore, systemMonitorStore, windowSession
+├── styles/      # app.css (appearance, theme, accent and chart tokens for light & dark), profileControls.css, system.css
+└── utils/       # Byte/rate formatters, appearance prefs, chart theme, monotone spline / binary scale, coverage strip, time-range, Clash rule, proxies, profiles, and CSV helpers
 
 tests/
 ├── overview.test.mjs  # Node tests for traffic, coverage, time ranges, Clash rules, CSV safety and system monitor helpers

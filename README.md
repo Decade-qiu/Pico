@@ -34,7 +34,7 @@
 
 Pico is a local-first desktop companion for **Mihomo / Clash** traffic analytics. It can run the bundled Mihomo core or connect to an existing controller. A single collector records traffic in the background and shows which apps, domains, routing rules, and proxy nodes use your bandwidth.
 
-Use **Overview** (`⌘1`) for totals, traffic curves, and cross-dimensional drill-down; **Connections** (`⌘2`) for the live 60-second wave and active connections; **Routing Audit** (`⌘4`) for `MATCH` fallbacks, split routes, and unattributed traffic; and **Settings** (`⌘,`) for controller setup and local storage. **Proxies** (`⌘3`) switches nodes and tracks subscription quotas. **System Resources** (`⌘5`) shows local CPU, memory, and network readings even when Mihomo is offline. Press `⌘K` for the Command Palette, `⇧⌘P` for Privacy Mode, or `⌘W` to hide the window.
+Use **Overview** (`⌘1`) for totals, traffic curves, and cross-dimensional drill-down; **Connections** (`⌘2`) for the live 60-second wave and active connections; **Routing Audit** (`⌘4`) for `MATCH` fallbacks, split routes, and unattributed traffic; and **Settings** (`⌘,`) for controller setup and local storage. **Proxies** (`⌘3`) switches nodes and tests latency. **Profiles** manages subscriptions, updates and quotas. **System Resources** (`⌘5`) shows local CPU, memory, and network readings even when Mihomo is offline. Press `⌘K` for the Command Palette, `⇧⌘P` for Privacy Mode, or `⌘W` to hide the window.
 
 ## Why Pico
 
@@ -45,10 +45,12 @@ Use **Overview** (`⌘1`) for totals, traffic curves, and cross-dimensional dril
 
 ## Using the built-in core
 
-1. Open **Settings → Connection** and select a native Mihomo YAML file or import a URL. URL imports use a direct connection. Pico saves a private draft and shows the fields it manages.
-2. Review the draft and choose **Verify and activate**. Activation downloads any supported HTTP providers directly. Profiles that require TUN, additional listeners, scripts or local file dependencies need the external client.
+1. In **Profiles**, paste a subscription URL and choose **Direct**, **System proxy** or **Pico proxy**. Import saves a private copy. You can also load a local Mihomo YAML file in **Settings → Connection**.
+2. Select the profile and review its configuration before choosing **Activate**. Use **Rules** for individual routes, **Merge** for YAML overrides and **Script** for dynamic changes. Script versions require explicit authorization. Activation downloads supported HTTP providers directly. TUN, extra listeners and local file dependencies require an external client.
 3. Point an application at the displayed loopback **Mixed** port using HTTP or SOCKS5, or on macOS optionally enable **System Proxy** from **Settings → Connection**, the sidebar, or the menu bar. System proxy takeover stays off by default, supports custom bypass rules and Proxy Guard, and restores the original OS proxy settings when turned off or when Pico quits. Only requests routed through this port appear in managed traffic totals.
 4. Use **Proxies** to change the mode or selection. Use **Settings → Connection** to stop the child or switch back to the saved external controller.
+
+With **Auto update** enabled, Pico checks for updates on the server’s schedule or at your custom interval. If the server provides no schedule, set a custom interval in **Profile info**. Pico validates and applies updates to the running profile automatically. Other profiles update quietly in the background. If you have the editor open, Pico holds the latest download until you close it. A **Conflict** means the downloaded file and your local file have both changed. Choose which version to keep in **Edit file**. Rules, Merge and Script drafts are stored separately.
 
 Fresh installations wait for an explicit choice. Existing installations keep their external connection and history. Profile checks use local targets only. If the rules do not provide a safe local test route, the UI reports the limited verification scope. A running configuration is preserved when a replacement cannot be verified.
 
@@ -57,7 +59,7 @@ Fresh installations wait for an explicit choice. Existing installations keep the
 | Category | Supported Clients / Requirements |
 |---|---|
 | **Built-in** | Bundled Mihomo, private control socket or named pipe, loopback Mixed port |
-| **External discovery** | Clash Verge Rev, Clash Party, FlClash, Stash, Mihomo CLI, Clash CLI |
+| **External discovery** | Clash Party, FlClash, Stash, Mihomo CLI, Clash CLI |
 | **External requirements** | HTTP `external-controller` enabled (`find-process-mode: always` recommended for complete app attribution) |
 
 See [docs/DATA_AND_COUNTING.md](docs/DATA_AND_COUNTING.md) for capture boundaries and counting semantics.

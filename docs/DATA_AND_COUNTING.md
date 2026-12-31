@@ -72,7 +72,7 @@ Mihomo pushes 1 Hz snapshots of live connections, so connections shorter than on
 
 ### Local proxy loops and subscription probes
 
-Controller HTTP clients use `.no_proxy()` so requests to the local External Controller do not loop through the system proxy. Clash Verge Rev quota refresh reads the `subscription-userinfo` header only and does not modify Clash files or Mihomo `/configs`.
+Controller HTTP clients use `.no_proxy()` so requests to the local External Controller do not loop through the system proxy. Profile downloads follow the configured route and read quota data from `subscription-userinfo`. If the selected proxy is unavailable, the download fails. An unchanged subscription refreshes its metadata without reloading the core. Provider updates operate on the connected controller independently of saved subscriptions.
 
 ### App attribution and `System / Unknown`
 
