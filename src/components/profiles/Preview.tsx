@@ -125,13 +125,13 @@ export function Preview(props: {
               "border-color": "var(--status-danger-border)",
             }}
           >
-            <strong class="block text-xs" style={{ color: "var(--status-danger)" }}>
+            <strong class="block text-control" style={{ color: "var(--status-danger)" }}>
               {t("profiles.ruleErrorsTitle").replace("{n}", String(errorDiags().length))}
             </strong>
             <div class="space-y-1.5">
               <For each={errorDiags()}>
                 {(d) => (
-                  <div class="text-xs font-mono flex flex-wrap items-center gap-2">
+                  <div class="text-control font-mono flex flex-wrap items-center gap-2">
                     <Show when={d.lineNumber > 0}>
                       <span class="tabular-nums text-[var(--label-secondary)]">#{d.lineNumber}</span>
                     </Show>
@@ -158,7 +158,7 @@ export function Preview(props: {
                 </span>
               </summary>
               <div class="preview-content">
-                <div class="no-scrollbar space-y-1.5 max-h-40 overflow-auto text-xs font-mono">
+                <div class="no-scrollbar space-y-1.5 max-h-40 overflow-auto text-control font-mono">
                   <For each={warnDiags()}>
                     {(d) => (
                       <div class="flex flex-wrap items-center gap-2">
@@ -191,7 +191,7 @@ export function Preview(props: {
 
         <Show when={(v().mergeArrayReplacements ?? []).length > 0}>
           <div
-            class="rounded-xl px-4 py-2.5 text-xs border"
+            class="rounded-xl px-4 py-2.5 text-control border"
             style={{
               background: "var(--status-warn-soft)",
               "border-color": "var(--status-warn-border)",
@@ -206,7 +206,7 @@ export function Preview(props: {
         </Show>
 
         <Show when={(v().affectedGroups ?? []).length > 0}>
-          <div class="macos-card px-4 py-2.5 text-xs text-[var(--label-secondary)]">
+          <div class="macos-card px-4 py-2.5 text-control text-[var(--label-secondary)]">
             <strong class="text-[var(--label-primary)] font-medium">
               {t("profiles.affectedGroups")}
             </strong>
@@ -223,14 +223,14 @@ export function Preview(props: {
                 {t("profiles.picoRulesPlaced").replace("{n}", String(v().rulePlacements.length))}
               </summary>
               <div class="preview-content">
-                <div class="no-scrollbar space-y-1.5 max-h-36 overflow-auto text-xs font-mono">
+                <div class="no-scrollbar space-y-1.5 max-h-36 overflow-auto text-control font-mono">
                   <For each={v().rulePlacements}>
                     {(p) => (
                       <div class="flex items-center gap-2">
                         <span class="tabular-nums text-[var(--label-tertiary)] w-10 text-right shrink-0">
                           #{p.lineNumber}
                         </span>
-                        <span class="px-1.5 py-0.5 rounded text-[10px] font-sans font-medium bg-[var(--accent-soft)] text-[var(--accent)] shrink-0">
+                        <span class="px-1.5 py-0.5 rounded text-micro font-sans font-medium bg-[var(--accent-soft)] text-[var(--accent)] shrink-0">
                           {p.scope === "global"
                             ? t("profiles.scopeGlobal")
                             : t("profiles.scopeLocal")}
@@ -255,7 +255,7 @@ export function Preview(props: {
                 <summary>
                   <ChevronRightIcon />
                   {t("profiles.diff")}
-                  <span class="ml-auto flex items-center gap-4 text-xs">
+                  <span class="ml-auto flex items-center gap-4 text-control">
                     <For each={changes()}>
                       {(group) => (
                         <span class="inline-flex gap-1.5">
@@ -323,7 +323,7 @@ export function Preview(props: {
                     <ChevronRightIcon />
                     {s.scope === "global" ? t("profiles.global") : t("profiles.script")}
                     <span
-                      class="ml-auto text-xs font-medium"
+                      class="ml-auto text-control font-medium"
                       style={{ color: s.authorized ? "var(--status-ok)" : "var(--status-warn)" }}
                     >
                       {s.authorized ? t("profiles.authorized") : t("profiles.auth")}
@@ -374,7 +374,7 @@ export function Preview(props: {
             <summary>
               <ChevronRightIcon />
               {t("profiles.managed")}
-              <span class="ml-auto text-xs">{v().overrides.length}</span>
+              <span class="ml-auto text-control">{v().overrides.length}</span>
             </summary>
             <div class="preview-content">
               <Show
@@ -383,7 +383,7 @@ export function Preview(props: {
               >
                 <div class="preview-chips">
                   <For each={v().overrides}>
-                    {(field) => <span class="preview-chip">{field}</span>}
+                    {(field) => <span class="preview-chip font-mono">{field}</span>}
                   </For>
                 </div>
               </Show>
@@ -393,7 +393,7 @@ export function Preview(props: {
             <summary>
               <ChevronRightIcon />
               {t("profiles.groups")} · {t("profiles.nodes")}
-              <span class="ml-auto text-xs">
+              <span class="ml-auto text-control">
                 {v().groups.length} · {v().proxies.length}
               </span>
             </summary>
@@ -403,10 +403,10 @@ export function Preview(props: {
                   {(g) => (
                     <div class="preview-kv-row">
                       <div class="flex items-center justify-between gap-2 mb-1.5">
-                        <span class="font-medium text-[12.5px] text-[var(--label-primary)] truncate">
+                        <span class="font-medium text-body text-[var(--label-primary)] truncate">
                           {g.name}
                         </span>
-                        <span class="text-[11px] tabular-nums text-[var(--label-tertiary)] shrink-0">
+                        <span class="text-micro tabular-nums text-[var(--label-tertiary)] shrink-0">
                           {g.members.length}
                         </span>
                       </div>
@@ -421,10 +421,10 @@ export function Preview(props: {
                 <Show when={v().proxies.length > 0}>
                   <div class="preview-kv-row">
                     <div class="flex items-center justify-between gap-2 mb-1.5">
-                      <span class="font-medium text-[12.5px] text-[var(--label-primary)]">
+                      <span class="font-medium text-body text-[var(--label-primary)]">
                         {t("profiles.nodes")}
                       </span>
-                      <span class="text-[11px] tabular-nums text-[var(--label-tertiary)] shrink-0">
+                      <span class="text-micro tabular-nums text-[var(--label-tertiary)] shrink-0">
                         {v().proxies.length}
                       </span>
                     </div>
@@ -442,7 +442,7 @@ export function Preview(props: {
             <summary>
               <ChevronRightIcon />
               {t("profiles.rules")}
-              <span class="ml-auto text-xs">{v().rules.length}</span>
+              <span class="ml-auto text-control">{v().rules.length}</span>
             </summary>
             <div class="preview-content">
               <VirtualRuleList

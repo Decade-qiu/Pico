@@ -91,7 +91,7 @@ export function ProxyToolbar(props: {
   const search = () => (
     <TrafficSearchInput
       class={
-        "macos-input proxy-search-input h-7 px-2.5 text-[13px] " +
+        "macos-input proxy-search-input h-7 px-2.5 text-body " +
         (narrow() ? "w-full" : "w-[clamp(160px,20vw,260px)]")
       }
       placeholder={t("proxies.searchPlaceholder")}
@@ -109,7 +109,7 @@ export function ProxyToolbar(props: {
               when={bound()}
               fallback={
                 <Show when={coreStatus()?.source === "external"}>
-                  <span class="text-xs truncate">{t("proxies.external")}</span>
+                  <span class="text-control truncate">{t("proxies.external")}</span>
                 </Show>
               }
             >
@@ -202,7 +202,7 @@ export function ProxyToolbar(props: {
                     <p class="truncate font-medium">{maskSubscriptionName(provider.name)}</p>
                     <Show when={provider.subscriptionInfo}>
                       {(info) => (
-                        <span class="text-xs text-[var(--label-secondary)] tabular-nums">
+                        <span class="text-control text-[var(--label-secondary)] tabular-nums">
                           {formatBytes(info().upload + info().download)}
                           {info().total > 0 ? " / " + formatBytes(info().total) : ""}
                         </span>

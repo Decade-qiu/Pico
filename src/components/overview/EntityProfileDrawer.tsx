@@ -255,19 +255,19 @@ export function EntityProfileDrawer() {
             </Show>
             <div class="flex-1 min-w-0">
               <div class="flex gap-2 items-center">
-                <h2 id="profile-title" class="text-[15px] font-semibold break-all leading-5 select-text"
+                <h2 id="profile-title" class="text-title font-semibold break-all leading-5 select-text"
                   classList={{ "font-mono": currentProfileTarget()?.entityType === "domain" }}>
                   {displayTitle()}
                 </h2>
                 <Show when={ipTag()}>
-                  <span class="shrink-0 text-[10.5px] text-[var(--label-secondary)] bg-[var(--surface-control)] px-1.5 py-0.5 rounded">
+                  <span class="shrink-0 text-micro text-[var(--label-secondary)] bg-[var(--surface-control)] px-1.5 py-0.5 rounded">
                     {ipTag()}
                   </span>
                 </Show>
               </div>
               <Show when={profile()}>
                 {(p) => (
-                  <div class="mt-0.5 text-[11px] text-[var(--label-secondary)] tabular-nums">
+                  <div class="mt-0.5 text-micro text-[var(--label-secondary)] tabular-nums">
                     {formatRangeDisplay(p().range.effectiveStartTs, p().range.effectiveEndTs, locale(), p().range.bucketSec < 60)}
                   </div>
                 )}
@@ -296,13 +296,13 @@ export function EntityProfileDrawer() {
           </Show>
         </header>
         <Show when={loading() || error()}>
-          <div class="py-16 text-center text-xs text-[var(--label-secondary)]">
+          <div class="py-16 text-center text-control text-[var(--label-secondary)]">
             {error() ? t("overview.queryFailed") : t("profile.loading")}
           </div>
         </Show>
         <Show when={profile()} keyed>
           {(p) => (
-            <div class="profile-body flex-1 overflow-y-auto px-5 pb-5 tabular-nums text-xs">
+            <div class="profile-body flex-1 overflow-y-auto px-5 pb-5 tabular-nums text-control">
               <Show when={p.totals.totalBytes > 0} fallback={
                 <div class="py-16 text-center text-[var(--label-secondary)]">{t("profile.empty")}</div>
               }>
@@ -333,8 +333,8 @@ export function EntityProfileDrawer() {
                           const label = () => proc ? maskProcessName(sub.name, sub.name) : maskDomain(sub.name);
                           return (
                             <div class="profile-row flex gap-3 items-center">
-                              <span class="font-mono truncate flex-1 text-[11.5px]" title={label()}>{label()}</span>
-                              <span class="text-[11px] text-[var(--label-secondary)]">
+                              <span class="font-mono truncate flex-1 text-control" title={label()}>{label()}</span>
+                              <span class="text-micro text-[var(--label-secondary)]">
                                 {t("profile.proxyRatio")} {formatTrafficShare(sub.proxyBytes, sub.totalBytes)}
                               </span>
                               <strong>{formatBytes(sub.totalBytes)}</strong>
@@ -359,9 +359,9 @@ export function EntityProfileDrawer() {
 function ProfileSection(props: { title: string; count?: number; children: JSX.Element }) {
   return (
     <section class="mt-5">
-      <h3 class="text-[12.5px] font-semibold mb-2">
+      <h3 class="text-section font-semibold mb-2">
         {props.title}
-        <span class="ml-2 font-normal text-[11px] text-[var(--label-tertiary)]">{props.count}</span>
+        <span class="ml-2 font-normal text-micro text-[var(--label-tertiary)]">{props.count}</span>
       </h3>
       <div class="profile-group">{props.children}</div>
     </section>
@@ -381,18 +381,18 @@ function TrafficSummary(props: { data: EntityProfileResponse }) {
 
   return (
     <section class="pt-4">
-      <div class="grid grid-cols-[1.3fr_1fr_1fr] items-baseline gap-3 text-[11px] text-[var(--label-secondary)]">
+      <div class="grid grid-cols-[1.3fr_1fr_1fr] items-baseline gap-3 text-control text-[var(--label-secondary)]">
         <div>
           {t("profile.totalTraffic")}
-          <div class="text-[22px] font-semibold tracking-tight text-[var(--label-primary)] mt-0.5">{formatBytes(tot.totalBytes)}</div>
+          <div class="text-kpi font-semibold tracking-tight text-[var(--label-primary)] mt-0.5">{formatBytes(tot.totalBytes)}</div>
         </div>
         <div>
           {t("overview.downLabel")}
-          <div class="text-[16px] font-semibold text-[var(--list-down)] mt-1.5">{formatBytes(down)}</div>
+          <div class="text-title font-semibold text-[var(--list-down)] mt-1.5">{formatBytes(down)}</div>
         </div>
         <div>
           {t("overview.upLabel")}
-          <div class="text-[16px] font-semibold text-[var(--list-up)] mt-1.5">{formatBytes(up)}</div>
+          <div class="text-title font-semibold text-[var(--list-up)] mt-1.5">{formatBytes(up)}</div>
         </div>
       </div>
       <div class="mt-3 mb-2 h-1.5 flex gap-px rounded-full overflow-hidden">
@@ -400,7 +400,7 @@ function TrafficSummary(props: { data: EntityProfileResponse }) {
           {(segment) => <div style={{ flex: segment.bytes, background: segment.color }} />}
         </For>
       </div>
-      <div class="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-[var(--label-secondary)]">
+      <div class="flex flex-wrap items-center gap-x-3 gap-y-1 text-control text-[var(--label-secondary)]">
         <For each={segments}>
           {(segment) => (
             <span class="inline-flex items-center gap-1.5">
@@ -434,7 +434,7 @@ function ExitDistribution(props: { data: EntityProfileResponse }) {
           <h3 class="font-semibold">{t("profile.driftTitle")}</h3>
           <Show when={slot()}>
             {(s) => (
-              <div class="text-[10.5px] text-[var(--label-secondary)]">
+              <div class="text-micro text-[var(--label-secondary)]">
                 {formatRangeDisplay(s().startTs, s().endTs, locale(), s().endTs - s().startTs < 60)}
                 <strong class="ml-2">{s().totalBytes ? formatBytes(s().totalBytes)
                   : ["uncollected", "unknown"].includes(s().coverageState)
@@ -459,7 +459,7 @@ function ExitDistribution(props: { data: EntityProfileResponse }) {
             )}
           </For>
         </div>
-        <div class="mt-2.5 min-h-4 flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px]">
+        <div class="mt-2.5 min-h-4 flex flex-wrap items-center gap-x-4 gap-y-1 text-control">
           <For each={labels()}>
             {(item) => (
               <span class="inline-flex items-center gap-1.5 min-w-0">
@@ -483,12 +483,12 @@ function RouteRow(props: { route: ObservedRouteDto }) {
       <div class="flex justify-between gap-4">
         <div class="min-w-0">
           <div class="flex items-baseline gap-2">
-            <span class="font-mono text-[11.5px] font-medium break-all select-text">{maskRule(r.ruleFull)}</span>
-            <span class="text-[10px] text-[var(--label-secondary)] shrink-0">
+            <span class="font-mono text-control font-medium break-all select-text">{maskRule(r.ruleFull)}</span>
+            <span class="text-micro text-[var(--label-secondary)] shrink-0">
               {r.udpBytes ? r.tcpBytes ? "TCP / UDP" : "UDP" : "TCP"}
             </span>
           </div>
-          <div class="mt-1 flex items-center gap-1 flex-wrap text-[11.5px] text-[var(--label-secondary)]">
+          <div class="mt-1 flex items-center gap-1 flex-wrap text-control text-[var(--label-secondary)]">
             <For each={maskProxyChain(r.chainFull).split(" > ")}>
               {(node, index) => (
                 <>
@@ -501,12 +501,12 @@ function RouteRow(props: { route: ObservedRouteDto }) {
         </div>
         <div class="text-right shrink-0">
           <strong>{formatBytes(r.totalBytes)}</strong>
-          <div class="mt-1 text-[11px] text-[var(--label-secondary)]">{formatTrafficShare(r.share, 1)}</div>
+          <div class="mt-1 text-micro text-[var(--label-secondary)]">{formatTrafficShare(r.share, 1)}</div>
         </div>
       </div>
       <For each={diffs()}>
         {(d) => (
-          <p class="mt-1 text-[11px] text-[var(--accent)]">
+          <p class="mt-1 text-control text-[var(--accent)]">
             {t("profile.groupDiverged").replace("{group}", maskProxyGroup(d.group))
               .replace("{now}", maskProxyNode(d.currentNow)).replace("{obs}", maskProxyNode(d.observedNext))}
           </p>
@@ -535,7 +535,7 @@ function RelatedRow(props: { item: RelatedEntityDto; isDomain: boolean; groups: 
             {label()}
             <Show when={item.ipClass === "fake_ip"}><span class="ml-2 text-[var(--status-warn)]">Fake-IP</span></Show>
           </div>
-          <div class="mt-0.5 text-[11px] truncate text-[var(--label-secondary)]">
+          <div class="mt-0.5 text-control truncate text-[var(--label-secondary)]">
             {[item.topRule && maskRule(item.topRule), item.topExit && maskProxyNode(item.topExit)].filter(Boolean).join(" · ")}
           </div>
         </div>

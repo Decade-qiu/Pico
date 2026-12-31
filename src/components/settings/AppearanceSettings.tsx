@@ -82,10 +82,10 @@ export function AppearanceSettings() {
   return (
     <div class="space-y-5">
       <section class="space-y-2">
-        <h2 class="px-1 text-[13px] font-semibold">{t("appearance.section.mode")}</h2>
-        <div class="macos-settings-group text-xs">
+        <h2 class="px-1 text-section font-semibold">{t("appearance.section.mode")}</h2>
+        <div class="macos-settings-group text-control">
           <div class="macos-settings-row">
-            <div class="font-medium text-[13px]">{t("appearance.mode")}</div>
+            <div class="font-medium text-body">{t("appearance.mode")}</div>
             <div class="macos-segmented shrink-0">
               <For each={APPEARANCE_MODES}>
                 {(mode) => (
@@ -103,7 +103,7 @@ export function AppearanceSettings() {
           </div>
           <Show when={isMac}>
             <div class="macos-settings-row">
-              <div class="font-medium text-[13px]">{t("appearance.vibrancy")}</div>
+              <div class="font-medium text-body">{t("appearance.vibrancy")}</div>
               <div class="macos-segmented shrink-0">
                 <For each={["auto", "on", "off"] as VibrancyMode[]}>
                   {(vibrancy) => (
@@ -127,7 +127,7 @@ export function AppearanceSettings() {
             </div>
           </Show>
           <div class="macos-settings-row">
-            <div class="font-medium text-[13px]">{t("appearance.accent")}</div>
+            <div class="font-medium text-body">{t("appearance.accent")}</div>
             <div class="flex items-center gap-2 flex-wrap justify-end max-w-[312px]">
               <For each={ACCENT_IDS}>
                 {(accentId) => (
@@ -153,7 +153,7 @@ export function AppearanceSettings() {
       </section>
 
       <section class="space-y-2">
-        <h2 class="px-1 text-[13px] font-semibold">{t("appearance.section.theme")}</h2>
+        <h2 class="px-1 text-section font-semibold">{t("appearance.section.theme")}</h2>
         <div class="grid grid-cols-2 gap-2.5">
           <For each={THEME_IDS}>
             {(themeId) => {
@@ -194,7 +194,7 @@ export function AppearanceSettings() {
                     </div>
                   </div>
                   <div class="mt-2 flex items-center justify-between gap-2">
-                    <span class="text-[12.5px] font-medium">{t(THEME_LABEL[themeId])}</span>
+                    <span class="text-body font-medium">{t(THEME_LABEL[themeId])}</span>
                     <span
                       class="w-2.5 h-2.5 rounded-full"
                       style={{ background: preview.accent }}
@@ -208,8 +208,8 @@ export function AppearanceSettings() {
       </section>
 
       <section class="space-y-2">
-        <h2 class="px-1 text-[13px] font-semibold">{t("appearance.section.chart")}</h2>
-        <div class="macos-settings-group text-xs">
+        <h2 class="px-1 text-section font-semibold">{t("appearance.section.chart")}</h2>
+        <div class="macos-settings-group text-control">
           <For each={CHART_PALETTE_IDS}>
             {(chartPaletteId) => (
               <button
@@ -218,7 +218,7 @@ export function AppearanceSettings() {
                 class="macos-settings-row w-full text-left cursor-pointer transition-colors hover:bg-[var(--surface-hover)]"
               >
                 <div class="min-w-0">
-                  <div class="font-medium text-[13px]">{t(CHART_LABEL[chartPaletteId])}</div>
+                  <div class="font-medium text-body">{t(CHART_LABEL[chartPaletteId])}</div>
                 </div>
                 <div class="flex items-center gap-2 shrink-0">
                   <span

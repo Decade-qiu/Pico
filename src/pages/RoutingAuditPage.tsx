@@ -43,7 +43,7 @@ function AuditPagination(props: {
     return Array.from({ length: count }, (_, i) => start + i);
   });
   return (
-    <div class="flex items-center gap-3 tabular-nums text-[11px] text-[var(--label-secondary)]">
+    <div class="flex items-center gap-3 tabular-nums text-control text-[var(--label-secondary)]">
       <span aria-live="polite">
         {t("audit.resultCount")
           .replace("{from}", String(props.page * PAGE_SIZE + 1))
@@ -193,7 +193,7 @@ export function RoutingAuditPage() {
             <div class="audit-search relative flex items-center">
               <SearchIcon class="absolute left-2.5 size-3.5 pointer-events-none text-[var(--label-secondary)]" />
               <TrafficSearchInput value={auditSearch()} onInput={setAuditSearch}
-                placeholder={t("audit.search")} class="macos-input h-7 pl-7 pr-6 text-[11.5px] w-full" />
+                placeholder={t("audit.search")} class="macos-input h-7 pl-7 pr-6 text-control w-full" />
               <Show when={auditSearch()}>
                 <button type="button" class="absolute right-1 p-1 cursor-pointer text-[var(--label-secondary)] hover:text-[var(--label-primary)]"
                   title={t("audit.clearSearch")} onClick={() => setAuditSearch("")}>
@@ -233,7 +233,7 @@ export function RoutingAuditPage() {
           </For>
         </div>
         <Show when={auditTab() === "ip_and_unknown"}>
-          <div class="flex gap-3.5 items-center text-[11.5px] text-[var(--label-secondary)] py-2.5">
+          <div class="flex gap-3.5 items-center text-control text-[var(--label-secondary)] py-2.5">
             <label class="flex items-center gap-1.5 cursor-pointer">
               <input type="checkbox" class="accent-[var(--accent)]" checked={groupByNetwork()}
                 onChange={(e) => setGroupByNetwork(e.currentTarget.checked)} />
@@ -248,13 +248,13 @@ export function RoutingAuditPage() {
         </Show>
       </div>
       <Show when={error()}>
-        <div role="alert" class="py-4 text-center text-xs text-[var(--status-danger)]">
+        <div role="alert" class="py-4 text-center text-control text-[var(--status-danger)]">
           {t("overview.queryFailed")}
           <button onClick={refreshAudit} class="ml-2 text-[var(--accent)] cursor-pointer">{t("overview.retry")}</button>
         </div>
       </Show>
       <Show when={loading() && !result()}>
-        <div class="py-16 text-center text-xs text-[var(--label-secondary)]">{t("audit.loading")}</div>
+        <div class="py-16 text-center text-control text-[var(--label-secondary)]">{t("audit.loading")}</div>
       </Show>
       <Show when={result()} keyed>
         {({ data, page, request }) => (
@@ -270,7 +270,7 @@ export function RoutingAuditPage() {
                 }
               />
             </div>
-            <footer class="mx-5 shrink-0 flex items-center justify-between gap-2 py-2 border-t border-[var(--separator)] text-[11px] tabular-nums text-[var(--label-secondary)]">
+            <footer class="mx-5 shrink-0 flex items-center justify-between gap-2 py-2 border-t border-[var(--separator)] text-control tabular-nums text-[var(--label-secondary)]">
               <span class="truncate">
                 {formatRangeDisplay(data.range.effectiveStartTs, data.range.effectiveEndTs, locale(), data.range.bucketSec < 60)}
               </span>

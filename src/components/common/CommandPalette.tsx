@@ -661,12 +661,12 @@ export function CommandPalette() {
                 setSelectedIdx(0);
               }}
               placeholder={t("cmd.placeholder")}
-              class="flex-1 bg-transparent text-[13.5px] focus:outline-none"
+              class="flex-1 bg-transparent text-body focus:outline-none"
               style={{ color: "var(--label-primary)" }}
             />
             <Show when={privacyMode()}>
               <span
-                class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-medium shrink-0"
+                class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-micro font-medium shrink-0"
                 style={{ background: "var(--accent-soft)", color: "var(--accent)" }}
               >
                 <ShieldIcon class="w-3 h-3" />
@@ -687,7 +687,7 @@ export function CommandPalette() {
               </button>
             </Show>
             <kbd
-              class="px-1.5 py-0.5 rounded text-[10px] font-mono shrink-0"
+              class="px-1.5 py-0.5 rounded text-micro font-mono shrink-0"
               style={{
                 background: "var(--surface-control)",
                 color: "var(--label-tertiary)",
@@ -698,12 +698,12 @@ export function CommandPalette() {
           </div>
 
           {/* Results List */}
-          <div class="max-h-[380px] overflow-y-auto p-1.5 space-y-0.5 text-xs">
+          <div class="max-h-[380px] overflow-y-auto p-1.5 space-y-0.5 text-control">
             <Show
               when={flatEntries().length > 0}
               fallback={
                 <div
-                  class="py-10 text-center text-xs"
+                  class="py-10 text-center text-control"
                   style={{ color: "var(--label-tertiary)" }}
                 >
                   {searching() ? t("cmd.searching") : t("cmd.empty")}
@@ -736,7 +736,7 @@ export function CommandPalette() {
                     <>
                       <Show when={showSectionHeader()}>
                         <div
-                          class="px-2.5 pt-2 pb-1 text-[10px] font-semibold uppercase tracking-wider"
+                          class="px-2.5 pt-2 pb-1 text-micro font-semibold uppercase tracking-wider"
                           style={{ color: "var(--label-tertiary)" }}
                         >
                           {sectionTitle()}
@@ -805,7 +805,7 @@ export function CommandPalette() {
                             </div>
                             <Show when={entry.subtitle}>
                               <div
-                                class="text-[10.5px] truncate"
+                                class="text-micro truncate"
                                 style={{ color: "var(--label-tertiary)" }}
                               >
                                 {entry.subtitle}
@@ -892,7 +892,7 @@ export function CommandPalette() {
                                       setActivePage("proxies");
                                       closeCommandPalette();
                                     }}
-                                    class="px-1.5 py-0.5 rounded text-[10px] font-medium cursor-pointer"
+                                    class="px-1.5 py-0.5 rounded text-micro font-medium cursor-pointer"
                                     style={{
                                       background: "var(--surface-control)",
                                       color: "var(--label-secondary)",
@@ -926,7 +926,7 @@ export function CommandPalette() {
                                       }
                                       closeCommandPalette();
                                     }}
-                                    class="px-1.5 py-0.5 rounded text-[10px] font-medium cursor-pointer"
+                                    class="px-1.5 py-0.5 rounded text-micro font-medium cursor-pointer"
                                     style={{
                                       background: "var(--accent-soft)",
                                       color: "var(--accent)",
@@ -957,7 +957,7 @@ export function CommandPalette() {
 
                           <Show when={entry.badge}>
                             <span
-                              class="px-1.5 py-0.5 rounded text-[10px] font-medium"
+                              class="px-1.5 py-0.5 rounded text-micro font-medium"
                               style={{
                                 background: "var(--surface-control)",
                                 color: "var(--label-secondary)",
@@ -969,7 +969,7 @@ export function CommandPalette() {
 
                           <Show when={entry.shortcut}>
                             <kbd
-                              class="px-1.5 py-0.5 rounded text-[10px] font-mono"
+                              class="px-1.5 py-0.5 rounded text-micro font-mono"
                               style={{
                                 background: "var(--surface-control)",
                                 color: "var(--label-tertiary)",
@@ -986,7 +986,7 @@ export function CommandPalette() {
               </For>
               <Show when={searching() && entityItems().length === 0}>
                 <div
-                  class="px-2.5 py-2.5 text-center text-[11px]"
+                  class="px-2.5 py-2.5 text-center text-control"
                   style={{ color: "var(--label-tertiary)" }}
                 >
                   {t("cmd.searching")}
@@ -997,7 +997,7 @@ export function CommandPalette() {
 
           {/* Footer Hint */}
           <div
-            class="px-3.5 py-2 border-t flex items-center justify-between text-[10.5px]"
+            class="px-3.5 py-2 border-t flex items-center justify-between text-micro"
             style={{
               background: "var(--surface-subtle)",
               "border-color": "var(--separator)",

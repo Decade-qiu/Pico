@@ -67,20 +67,20 @@ export function VirtualConnTable(props: VirtualConnTableProps) {
     <div class="macos-card flex-1 flex flex-col overflow-hidden min-h-0">
       {/* Header */}
       <div
-        class="grid grid-cols-12 gap-2.5 px-4 py-2 text-[11px] font-medium border-b shrink-0"
+        class="connection-grid gap-2.5 px-4 py-2 text-control font-medium border-b shrink-0"
         style={{
           background: "var(--surface-subtle)",
           "border-color": "var(--separator)",
           color: "var(--label-tertiary)",
         }}
       >
-        <div class="col-span-2">{t("conn.col.app")}</div>
-        <div class="col-span-4">{t("conn.col.target")}</div>
-        <div class="col-span-2">{t("conn.col.proxy")}</div>
-        <div class="col-span-2 text-right">
+        <div>{t("conn.col.app")}</div>
+        <div>{t("conn.col.target")}</div>
+        <div>{t("conn.col.proxy")}</div>
+        <div class="text-right">
           {props.isClosedTab ? t("conn.col.duration") : t("conn.col.rate")}
         </div>
-        <div class="col-span-2 text-right">{t("conn.col.total")}</div>
+        <div class="text-right">{t("conn.col.total")}</div>
       </div>
 
       {/* Virtualized Body */}
@@ -89,7 +89,7 @@ export function VirtualConnTable(props: VirtualConnTableProps) {
           when={props.items.length > 0}
           fallback={
             <div
-              class="h-44 flex items-center justify-center text-xs"
+              class="h-44 flex items-center justify-center text-control"
               style={{ color: "var(--label-tertiary)" }}
             >
               {t("conn.empty")}
@@ -121,9 +121,9 @@ export function VirtualConnTable(props: VirtualConnTableProps) {
                       "border-color": "var(--separator-subtle)",
                       background: isSel() ? "var(--accent-soft)" : undefined,
                     }}
-                    class="grid grid-cols-12 gap-2.5 items-center px-4 text-xs border-b cursor-pointer hover:bg-black/[0.024] dark:hover:bg-white/[0.035] transition-colors"
+                    class="connection-grid gap-2.5 items-center px-4 text-control border-b cursor-pointer hover:bg-black/[0.024] dark:hover:bg-white/[0.035] transition-colors"
                   >
-                    <div class="col-span-2 flex items-center gap-2 min-w-0">
+                    <div class="flex items-center gap-2 min-w-0">
                       <AppIcon
                         name={row.appName}
                         iconCache={row.iconCache}
@@ -137,7 +137,7 @@ export function VirtualConnTable(props: VirtualConnTableProps) {
                           {maskAppName(row.appName)}
                         </div>
                         <div
-                          class="text-[10px] truncate mt-0.5"
+                          class="text-micro truncate mt-0.5"
                           style={{ color: "var(--label-tertiary)" }}
                         >
                           {row.protocol}
@@ -154,15 +154,15 @@ export function VirtualConnTable(props: VirtualConnTableProps) {
                       </div>
                     </div>
 
-                    <div class="col-span-4 min-w-0">
+                    <div class="min-w-0">
                       <div
-                        class="truncate font-mono text-[11.5px] leading-tight"
+                        class="truncate font-mono text-control leading-tight"
                         title={maskDomain(row.target)}
                       >
                         {maskDomain(row.target)}
                       </div>
                       <div
-                        class="text-[10px] truncate mt-0.5"
+                        class="text-micro truncate mt-0.5"
                         style={{ color: "var(--label-tertiary)" }}
                         title={
                           row.rule.toUpperCase() === "MATCH"
@@ -176,9 +176,9 @@ export function VirtualConnTable(props: VirtualConnTableProps) {
                       </div>
                     </div>
 
-                    <div class="col-span-2 min-w-0">
+                    <div class="min-w-0">
                       <span
-                        class="inline-block max-w-full truncate px-1.5 py-0.5 rounded text-[11px] font-medium"
+                        class="inline-block max-w-full truncate px-1.5 py-0.5 rounded text-micro font-medium"
                         style={{
                           background: row.isProxy
                             ? "var(--accent-soft)"
@@ -193,7 +193,7 @@ export function VirtualConnTable(props: VirtualConnTableProps) {
                       </span>
                     </div>
 
-                    <div class="col-span-2 text-right tabular-nums text-[11px]">
+                    <div class="text-right tabular-nums text-control">
                       <Show
                         when={!props.isClosedTab}
                         fallback={
@@ -211,7 +211,7 @@ export function VirtualConnTable(props: VirtualConnTableProps) {
                           ↓ {formatRate(row.downRate)}
                         </div>
                         <div
-                          class="text-[10px] leading-tight mt-0.5 opacity-90"
+                          class="text-micro leading-tight mt-0.5 opacity-90"
                           style={{ color: "var(--metric-up)" }}
                         >
                           ↑ {formatRate(row.upRate)}
@@ -219,12 +219,12 @@ export function VirtualConnTable(props: VirtualConnTableProps) {
                       </Show>
                     </div>
 
-                    <div class="col-span-2 flex items-center justify-end gap-2 tabular-nums">
+                    <div class="flex items-center justify-end gap-2 tabular-nums">
                       <div class="text-right min-w-0">
                         <div class="font-semibold leading-tight">
                           {formatBytes(row.downBytes + row.upBytes)}
                         </div>
-                        <div class="text-[10px] leading-tight mt-0.5 flex items-center justify-end gap-1.5 font-medium">
+                        <div class="text-micro leading-tight mt-0.5 flex items-center justify-end gap-1.5 font-medium">
                           <span style={{ color: "var(--list-down)" }}>
                             ↓{formatCompactBytes(row.downBytes)}
                           </span>
@@ -259,7 +259,7 @@ export function VirtualConnTable(props: VirtualConnTableProps) {
       <Show when={selectedConn()}>
         {(conn) => (
           <div
-            class="shrink-0 px-4 py-2 border-t flex flex-wrap items-center justify-between gap-3 text-[11px]"
+            class="shrink-0 px-4 py-2 border-t flex flex-wrap items-center justify-between gap-3 text-control"
             style={{
               background: "var(--surface-subtle)",
               "border-color": "var(--separator)",
@@ -303,7 +303,7 @@ export function VirtualConnTable(props: VirtualConnTableProps) {
                     },
                   })
                 }
-                class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10.5px] font-medium border cursor-pointer transition-colors"
+                class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-control font-medium border cursor-pointer transition-colors"
                 style={{
                   background: "var(--surface-control)",
                   "border-color": "var(--separator)",
@@ -327,7 +327,7 @@ export function VirtualConnTable(props: VirtualConnTableProps) {
                     },
                   })
                 }
-                class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10.5px] font-medium border cursor-pointer transition-colors"
+                class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-control font-medium border cursor-pointer transition-colors"
                 style={{
                   background: "var(--surface-control)",
                   "border-color": "var(--separator)",

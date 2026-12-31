@@ -113,7 +113,7 @@ export function TrafficFilterPopover(props: {
         aria-label={t("filter.popoverTitle")} data-active={active()}
         onClick={() => props.onOpenChange(!props.open)}
         class={props.compact ? "macos-icon-btn relative" :
-          "inline-flex items-center gap-1.5 px-2.5 py-[4px] rounded-[8px] border text-[11.5px] font-medium cursor-pointer transition-colors whitespace-nowrap tabular-nums"}
+          "inline-flex items-center gap-1.5 px-2.5 py-[4px] rounded-[8px] border text-control font-medium cursor-pointer transition-colors whitespace-nowrap tabular-nums"}
         style={props.compact ? {} : {
           background: active() ? "var(--accent-soft)" : "var(--surface-control)",
           "border-color": active() ? "var(--accent-border)" : "var(--separator)",
@@ -129,11 +129,11 @@ export function TrafficFilterPopover(props: {
       </button>
       <Show when={props.open}>
         <Portal>
-          <div ref={panel} class="macos-context-menu !w-[252px] !p-3 space-y-3 text-xs"
+          <div ref={panel} class="macos-context-menu !w-[252px] !p-3 space-y-3 text-control"
             style={{ position: "fixed", top: position().top + "px", left: position().left + "px", "z-index": 40 }}
             onClick={(event) => event.stopPropagation()}>
             <div class="space-y-1.5">
-              <div class="flex items-center justify-between text-[10.5px] font-medium text-[var(--label-secondary)]">
+              <div class="flex items-center justify-between text-micro font-medium text-[var(--label-secondary)]">
                 {t("filter.scopeLabel")}
                 <Show when={canReset()}>
                   <button type="button" class="cursor-pointer hover:underline text-[var(--accent)]"
@@ -159,7 +159,7 @@ export function TrafficFilterPopover(props: {
               </Show>
             </div>
             <div class="space-y-1.5">
-              <div class="text-[10.5px] font-medium text-[var(--label-secondary)]">{t("filter.protocolLabel")}</div>
+              <div class="text-micro font-medium text-[var(--label-secondary)]">{t("filter.protocolLabel")}</div>
               <div class="macos-segmented w-full grid grid-cols-3">
                 <For each={["all", "tcp", "udp"] as const}>
                   {(protocol) => (
@@ -173,16 +173,16 @@ export function TrafficFilterPopover(props: {
             </div>
             <Show when={props.onMinBytesChange}>
               <div class="space-y-1.5">
-                <div class="flex items-center justify-between text-[10.5px] font-medium text-[var(--label-secondary)]">
+                <div class="flex items-center justify-between text-micro font-medium text-[var(--label-secondary)]">
                   <span>{t("filter.minBytesLabel")}</span>
                   <Show when={props.minBytesHint}>
-                    <span class="text-[10px] font-normal text-[var(--label-tertiary)]">{props.minBytesHint}</span>
+                    <span class="text-micro font-normal text-[var(--label-tertiary)]">{props.minBytesHint}</span>
                   </Show>
                 </div>
                 <div class="relative">
                   <select
                     aria-label={t("filter.minBytesLabel")}
-                    class="macos-input w-full h-7 pl-2.5 pr-7 text-[11.5px] font-medium appearance-none cursor-pointer tabular-nums"
+                    class="macos-input w-full h-7 pl-2.5 pr-7 text-control font-medium appearance-none cursor-pointer tabular-nums"
                     value={String(props.minBytes ?? 0)}
                     onChange={(event) => props.onMinBytesChange?.(Number(event.currentTarget.value))}
                   >
@@ -200,11 +200,11 @@ export function TrafficFilterPopover(props: {
             </Show>
             <Show when={props.onMinMixPercentChange}>
               <div class="space-y-1.5">
-                <div class="text-[10.5px] font-medium text-[var(--label-secondary)]">{t("filter.minMixLabel")}</div>
+                <div class="text-micro font-medium text-[var(--label-secondary)]">{t("filter.minMixLabel")}</div>
                 <div class="relative">
                   <select
                     aria-label={t("filter.minMixLabel")}
-                    class="macos-input w-full h-7 pl-2.5 pr-7 text-[11.5px] font-medium appearance-none cursor-pointer tabular-nums"
+                    class="macos-input w-full h-7 pl-2.5 pr-7 text-control font-medium appearance-none cursor-pointer tabular-nums"
                     value={String(props.minMixPercent ?? 0)}
                     onChange={(event) => props.onMinMixPercentChange?.(Number(event.currentTarget.value))}
                   >

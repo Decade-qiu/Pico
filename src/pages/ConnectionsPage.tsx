@@ -124,7 +124,7 @@ export function ConnectionsPage() {
         leftExtra={
           <div class="flex items-center gap-2 shrink-0">
             <span
-              class="px-2 py-0.5 rounded-full text-[11px] font-medium tabular-nums"
+              class="px-2 py-0.5 rounded-full text-micro font-medium tabular-nums"
               style={{
                 background: "var(--surface-control)",
                 color: "var(--label-secondary)",
@@ -161,7 +161,7 @@ export function ConnectionsPage() {
               type="button"
               onClick={() => setConnPaused(!connPaused())}
               title={connPaused() ? t("conn.paused") : t("conn.pause")}
-              class={`inline-flex items-center justify-center gap-1.5 rounded-lg text-[11.5px] font-medium border transition-colors cursor-pointer ${
+              class={`inline-flex items-center justify-center gap-1.5 rounded-lg text-control font-medium border transition-colors cursor-pointer ${
                 compactToolbar() ? "w-7 h-7 p-0" : "px-2.5 py-1"
               }`}
               style={{
@@ -188,7 +188,7 @@ export function ConnectionsPage() {
                 type="button"
                 disabled={items().length === 0}
                 onClick={handleCloseAllVisible}
-                class="px-2.5 py-1 rounded-lg text-[11.5px] font-medium transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed whitespace-nowrap"
+                class="px-2.5 py-1 rounded-lg text-control font-medium transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed whitespace-nowrap"
                 style={{
                   background: confirmCloseAll()
                     ? "var(--status-danger)"
@@ -209,7 +209,7 @@ export function ConnectionsPage() {
       <div class="flex-1 flex flex-col overflow-hidden px-5 py-3.5 gap-3">
         {/* Live Speed Oscilloscope Card */}
         <section class="macos-card px-4 pt-3 pb-2.5 shrink-0">
-          <div class="flex flex-wrap items-center justify-between gap-2 mb-1.5 text-xs tabular-nums">
+          <div class="flex flex-wrap items-center justify-between gap-2 mb-1.5 text-control tabular-nums">
             <div class="flex items-center gap-4">
               <div class="inline-flex items-center gap-1.5 min-w-[104px]">
                 <span
@@ -232,7 +232,7 @@ export function ConnectionsPage() {
             </div>
 
             <div
-              class="flex items-center gap-3 text-[11px]"
+              class="flex items-center gap-3 text-control"
               style={{ color: "var(--label-secondary)" }}
             >
               <span>
@@ -270,7 +270,7 @@ export function ConnectionsPage() {
               value={connSearch()}
               onInput={setConnSearch}
               placeholder={t("conn.searchPlaceholder")}
-              class="macos-input w-full pl-7 pr-6 py-1 text-[11.5px]"
+              class="macos-input w-full pl-7 pr-6 py-1 text-control"
             />
             <Show when={connSearch().length > 0}>
               <button
@@ -305,7 +305,7 @@ export function ConnectionsPage() {
             <button
               type="button"
               onClick={() => setConnOnlyProxy(!connOnlyProxy())}
-              class="px-2.5 py-1 rounded-lg text-[11.5px] font-medium border transition-colors cursor-pointer whitespace-nowrap"
+              class="px-2.5 py-1 rounded-lg text-control font-medium border transition-colors cursor-pointer whitespace-nowrap"
               style={{
                 background: connOnlyProxy()
                   ? "var(--accent-soft)"

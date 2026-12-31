@@ -28,7 +28,7 @@ html[data-appearance="dark"] {
   background: var(--surface-popover);
   border: 1px solid var(--separator);
   box-shadow: 0 10px 32px #0002;
-  font-size: 13px;
+  font-size: var(--text-body);
   font-variant-numeric: tabular-nums;
 }
 .pico-menu {
@@ -105,8 +105,8 @@ html[data-appearance="dark"] {
   border-bottom: 1px solid var(--separator);
 }
 .pico-sheet-header h2 {
-  font-size: 16px;
-  font-weight: 600;
+  font-size: var(--text-title);
+  font-weight: var(--font-weight-semibold);
   letter-spacing: -0.015em;
 }
 .pico-sheet > section {
@@ -153,14 +153,13 @@ html[data-appearance="dark"] {
 .pico-sheet summary {
   cursor: pointer;
   padding-block: 6px;
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
 }
 .pico-sheet pre {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   user-select: text;
-  font-size: 12px;
-  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: var(--text-control);
   padding: 10px 12px;
   border-radius: 8px;
   background: var(--surface-card);
@@ -193,8 +192,8 @@ p.pico-error {
   align-items: center;
   justify-content: center;
   gap: 5px;
-  font-size: 12.5px;
-  font-weight: 500;
+  font-size: var(--text-control);
+  font-weight: var(--font-weight-medium);
   height: 28px;
   padding: 0 11px;
   border-radius: 7px;
@@ -242,7 +241,7 @@ p.pico-error {
 .pico-profiles,
 .pico-proxies {
   color: var(--label-primary);
-  font-size: 13px;
+  font-size: var(--text-body);
   font-variant-numeric: tabular-nums;
 }
 .proxy-search-input:focus,
@@ -310,7 +309,7 @@ p.pico-error {
   border-radius: 0;
   background: transparent;
   color: var(--label-secondary);
-  font-size: 12px;
+  font-size: var(--text-control);
   cursor: pointer;
   outline: none;
   box-shadow: none;
@@ -378,12 +377,12 @@ p.pico-error {
 }
 .sub-expiry {
   white-space: nowrap;
-  font-size: 12px;
+  font-size: var(--text-control);
 }
 .sub-activate {
   display: none;
   color: var(--accent);
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
 }
 .sub-body:is(:hover, :focus-visible) .sub-activate {
   display: inline;
@@ -419,7 +418,7 @@ p.pico-error {
 .pico-subtitle,
 .pico-guide {
   color: var(--label-secondary);
-  font-size: 12px;
+  font-size: var(--text-control);
   line-height: 18px;
 }
 .pico-subtitle {
@@ -431,8 +430,8 @@ p.pico-error {
 }
 .pico-heading {
   margin: 0 0 7px 3px;
-  font-size: 12.5px;
-  font-weight: 600;
+  font-size: var(--text-section);
+  font-weight: var(--font-weight-semibold);
 }
 .profile-form > fieldset,
 .profile-facts {
@@ -516,8 +515,8 @@ p.pico-error {
 }
 .preview-stats strong {
   margin-left: auto;
-  font-size: 20px;
-  font-weight: 550;
+  font-size: var(--text-kpi);
+  font-weight: var(--font-weight-semibold);
   color: var(--label-primary);
   letter-spacing: -0.02em;
 }
@@ -534,7 +533,7 @@ p.pico-error {
   min-height: 44px;
   list-style: none;
   padding: 10px 16px;
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
   user-select: none;
   transition: background-color 140ms ease;
 }
@@ -585,7 +584,7 @@ p.pico-error {
   flex-wrap: wrap;
   padding-bottom: 10px;
   border-bottom: 1px solid var(--separator-subtle);
-  font-size: 12px;
+  font-size: var(--text-control);
   color: var(--label-secondary);
 }
 .preview-sub-section + .preview-sub-section {
@@ -598,8 +597,8 @@ p.pico-error {
   justify-content: space-between;
   gap: 8px;
   margin-bottom: 8px;
-  font-size: 11.5px;
-  font-weight: 600;
+  font-size: var(--text-control);
+  font-weight: var(--font-weight-semibold);
   color: var(--label-secondary);
 }
 .preview-chips {
@@ -612,8 +611,7 @@ p.pico-error {
   align-items: center;
   padding: 3px 8px;
   border-radius: 6px;
-  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-  font-size: 11.5px;
+  font-size: var(--text-control);
   line-height: 1.45;
   background: var(--surface-control);
   color: var(--label-primary);
@@ -671,11 +669,11 @@ button.pico-list-row:disabled {
   text-align: center;
   padding: 20px;
   color: var(--label-secondary);
-  font-size: 12px;
+  font-size: var(--text-control);
 }
 .pico-empty-rules strong {
-  font-weight: 600;
-  font-size: 14px;
+  font-weight: var(--font-weight-semibold);
+  font-size: var(--text-section);
   margin-top: 6px;
   color: var(--label-primary);
 }
@@ -692,8 +690,8 @@ button.pico-list-row:disabled {
   margin-top: 20px;
 }
 .pico-global-heading {
-  font-size: 13px;
-  font-weight: 600;
+  font-size: var(--text-section);
+  font-weight: var(--font-weight-semibold);
   margin: 0 0 8px 2px;
   color: var(--label-primary);
 }
@@ -711,7 +709,7 @@ button.pico-list-row:disabled {
   min-width: 0;
   height: 46px;
   padding: 0 16px;
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
   cursor: pointer;
   text-align: left;
   border-radius: 0;
@@ -775,7 +773,7 @@ button.pico-list-row:disabled {
   width: 100%;
   border-collapse: collapse;
   text-align: left;
-  font-size: 12.5px;
+  font-size: var(--text-control);
 }
 .pico-rules-table th,
 .pico-rules-table td {
@@ -793,9 +791,9 @@ button.pico-list-row:disabled {
   border-bottom: none;
 }
 .pico-rules-table th {
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
   color: var(--label-secondary);
-  font-size: 12px;
+  font-size: var(--text-control);
 }
 
 .pico-note {

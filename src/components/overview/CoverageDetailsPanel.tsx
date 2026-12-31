@@ -72,13 +72,13 @@ function CoverageProportionBar(props: {
 function GapList(props: { segments: MergedUncollectedSegment[]; total: number }) {
   return (
     <section class="min-w-0">
-      <div class="mb-1.5 flex items-center gap-2 text-[11.5px] font-medium">
+      <div class="mb-1.5 flex items-center gap-2 text-control font-medium">
         {t("cov.segmentsTitle")}
-        <span class="text-[11px] text-[var(--status-warn)]">
+        <span class="text-control text-[var(--status-warn)]">
           {formatGapCount(props.total)}
         </span>
         <Show when={props.total > props.segments.length}>
-          <span class="ml-auto text-[10.5px] text-[var(--label-secondary)]">{t("cov.segmentsTruncated").replace("{n}", String(props.segments.length))}</span>
+          <span class="ml-auto text-micro text-[var(--label-secondary)]">{t("cov.segmentsTruncated").replace("{n}", String(props.segments.length))}</span>
         </Show>
       </div>
       <div class="max-h-[93px] overflow-y-auto rounded-[9px] bg-[var(--surface-elevated)] px-3">
@@ -86,12 +86,12 @@ function GapList(props: { segments: MergedUncollectedSegment[]; total: number })
           {(seg) => {
             const duration = seg.endTs - seg.startTs;
             return (
-              <div class="flex items-center gap-2.5 h-[31px] text-[11.5px] border-b border-[var(--separator-subtle)] last:border-0">
+              <div class="flex items-center gap-2.5 h-[31px] text-control border-b border-[var(--separator-subtle)] last:border-0">
                 <span class="shrink-0">
                   {formatRangeDisplay(seg.startTs, seg.endTs, locale(), duration < 120)}
                 </span>
                 <Show when={formatSegmentReasons(seg.reasons)}>
-                  {(reason) => <span class="truncate text-[10.5px] text-[var(--label-secondary)]" title={reason()}>{reason()}</span>}
+                  {(reason) => <span class="truncate text-micro text-[var(--label-secondary)]" title={reason()}>{reason()}</span>}
                 </Show>
                 <span class="ml-auto shrink-0 font-medium text-[var(--label-secondary)]">
                   {formatCoverageDuration(duration, locale())}
@@ -119,8 +119,8 @@ function CoveragePeriod(props: { cov: CoverageSummaryDto; title?: string }) {
     <div class="min-w-0 px-4 py-3.5 tabular-nums">
       <Show when={props.title}>
         <div class="flex items-center gap-2 mb-3">
-          <h3 class="text-xs font-semibold truncate">{props.title}</h3>
-          <span class="text-[10.5px] text-[var(--label-secondary)]">{precisionText(props.cov.archivedPrecision)}</span>
+          <h3 class="text-section font-semibold truncate">{props.title}</h3>
+          <span class="text-micro text-[var(--label-secondary)]">{precisionText(props.cov.archivedPrecision)}</span>
         </div>
       </Show>
       <div class="grid gap-4 items-center" classList={{
@@ -131,13 +131,13 @@ function CoveragePeriod(props: { cov: CoverageSummaryDto; title?: string }) {
             <For each={metrics}>
               {(metric) => (
                 <div class="space-y-1">
-                  <div class="flex items-center gap-1.5 text-[11px] text-[var(--label-secondary)]">
+                  <div class="flex items-center gap-1.5 text-control text-[var(--label-secondary)]">
                     <span class="size-1.5 rounded-full" style={{ background: metric.color }} />
                     {t(metric.label)}
                   </div>
                   <div class="flex items-baseline gap-x-2 flex-wrap">
-                    <span class="text-[15px] font-semibold tracking-tight">{formatCoverageDuration(metric.seconds(), locale())}</span>
-                    <span class="text-[11px] font-medium" style={{ color: metric.color }}>
+                    <span class="text-title font-semibold tracking-tight">{formatCoverageDuration(metric.seconds(), locale())}</span>
+                    <span class="text-control font-medium" style={{ color: metric.color }}>
                       {formatCoveragePercent(metric.seconds(), total())}
                     </span>
                   </div>
@@ -146,7 +146,7 @@ function CoveragePeriod(props: { cov: CoverageSummaryDto; title?: string }) {
             </For>
           </div>
           <CoverageProportionBar collectedSec={collected()} uncollectedSec={missing()} totalSec={total()} />
-          <div class="flex items-center justify-between gap-2 text-[11px] text-[var(--label-secondary)]">
+          <div class="flex items-center justify-between gap-2 text-control text-[var(--label-secondary)]">
             <span>{t("cov.totalDuration")} {formatCoverageDuration(total(), locale())}</span>
             <Show when={!gaps().length}>
               <Show when={missing() === 0 && total() > 0} fallback={t("cov.noSegmentDetails")}>
@@ -169,9 +169,9 @@ export function CoverageDetailsPanel(props: CoverageDetailsPanelProps) {
   return (
     <section class="macos-card overflow-hidden">
       <div class="px-4 py-2.5 border-b border-[var(--separator)] flex items-center gap-2">
-        <h2 class="text-[13px] font-semibold">{t("cov.title")}</h2>
+        <h2 class="text-section font-semibold">{t("cov.title")}</h2>
         <Show when={!props.compare}>
-          <span class="px-1.5 py-0.5 rounded-md text-[10px] bg-[var(--surface-control)] text-[var(--label-secondary)]">
+          <span class="px-1.5 py-0.5 rounded-md text-micro bg-[var(--surface-control)] text-[var(--label-secondary)]">
             {precisionText(props.current.archivedPrecision)}
           </span>
         </Show>

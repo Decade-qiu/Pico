@@ -113,7 +113,7 @@ export default function MonitorPreferences() {
   return (
     <section ref={section} class="res-config space-y-2 tabular-nums">
       <div class="res-row px-1">
-        <h2>{label("settings")}</h2>
+        <h2 class="text-section font-semibold">{label("settings")}</h2>
         <Show when={cfg().version === 1}>
           <div class="flex items-center gap-3">
             <button class="res-link" disabled={caps.loading} onClick={() => void refetch(true)}>
@@ -128,7 +128,7 @@ export default function MonitorPreferences() {
       <Show when={cfg().version === 1} fallback={<p>{label("future")}</p>}>
         <div class="macos-settings-group">
           <div class="macos-settings-row">
-            <span>{label("preview")}</span>
+            <span class="text-body font-medium">{label("preview")}</span>
             <div class="res-preview">
               <Show when={graphics() && (cfg().showIcon || !cfg().enabled.length)}>
                 <span class="res-preview-icon" aria-hidden="true" />
@@ -145,7 +145,7 @@ export default function MonitorPreferences() {
           </div>
           <Show when={graphics()}>
             <div class="macos-settings-row">
-              <span>{label("showIcon")}</span>
+              <span class="text-body font-medium">{label("showIcon")}</span>
               <button
                 role="switch"
                 class="macos-switch"
@@ -180,7 +180,7 @@ export default function MonitorPreferences() {
                   }}
                 >
                   <div class="res-row">
-                    <span class="res-order-name">
+                    <span class="res-order-name text-body font-medium">
                       <SystemIcon kind="grip" />
                       {label(key)}
                     </span>
@@ -292,7 +292,7 @@ export default function MonitorPreferences() {
             }}
           </For>
           <div class="macos-settings-row res-other">
-            <label>
+            <label class="text-body font-medium">
               {label("interval")}
               <MonitorSelect
                 title="interval"
@@ -302,7 +302,7 @@ export default function MonitorPreferences() {
                 text={(v) => v + "s"}
               />
             </label>
-            <label>
+            <label class="text-body font-medium">
               {label("leftClick")}
               <MonitorSelect
                 title="leftClick"

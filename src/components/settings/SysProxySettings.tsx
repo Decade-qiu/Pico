@@ -210,13 +210,13 @@ export function SysProxySettings() {
   };
 
   return (
-    <section class="space-y-2 text-xs">
+    <section class="space-y-2 text-control">
       <div class="px-1 flex items-center justify-between">
-        <h2 class="text-[13px] font-semibold inline-flex items-center gap-2">
+        <h2 class="text-section font-semibold inline-flex items-center gap-2">
           <span>{t("sysproxy.title")}</span>
           <Show when={sp()?.simulated}>
             <span
-              class="px-1.5 py-0.5 rounded text-[10px] font-medium"
+              class="px-1.5 py-0.5 rounded text-micro font-medium"
               style={{ background: "var(--accent-soft)", color: "var(--accent)" }}
             >
               {t("sysproxy.simulated")}
@@ -224,7 +224,7 @@ export function SysProxySettings() {
           </Show>
         </h2>
         <Show when={pending()}>
-          <span class="inline-flex items-center gap-1 text-[11px]" style={muted}>
+          <span class="inline-flex items-center gap-1 text-control" style={muted}>
             <RefreshIcon class="w-3 h-3 animate-spin" />
             {t("core.working")}
           </span>
@@ -235,7 +235,7 @@ export function SysProxySettings() {
         {/* Main Takeover Row */}
         <div class="macos-settings-row">
           <div class="min-w-0 space-y-0.5">
-            <div class="text-[13px] font-medium flex items-center gap-2 flex-wrap tabular-nums">
+            <div class="text-body font-medium flex items-center gap-2 flex-wrap tabular-nums">
               <span
                 class="w-2 h-2 rounded-full shrink-0"
                 style={{
@@ -251,18 +251,18 @@ export function SysProxySettings() {
               />
               <span>{stateTitle()}</span>
               <Show when={sp()?.state === "active" && sp()?.activePort && !privacyMode()}>
-                <code class="text-xs select-text font-mono" style={{ color: "var(--accent)" }}>
+                <code class="text-control select-text font-mono" style={{ color: "var(--accent)" }}>
                   127.0.0.1:{sp()?.activePort}
                 </code>
               </Show>
               <Show when={sp()?.serviceName && !privacyMode()}>
-                <span class="text-[11.5px] font-normal" style={muted}>
+                <span class="text-control font-normal" style={muted}>
                   · {sp()?.serviceName}
                 </span>
               </Show>
             </div>
             <Show when={!sp()?.supported}>
-              <div class="text-[11.5px]" style={muted}>
+              <div class="text-control" style={muted}>
                 {t("sysproxy.unsupportedDesc")}
               </div>
             </Show>
@@ -511,10 +511,10 @@ export function SysProxySettings() {
           {/* Proxy Guard Row */}
           <div class="macos-settings-row flex-wrap gap-3">
             <div class="min-w-0 flex-1 flex items-center gap-2">
-              <span class="text-[13px] font-medium">{t("sysproxy.guard")}</span>
+              <span class="text-body font-medium">{t("sysproxy.guard")}</span>
               <Show when={sp()?.guardPaused}>
                 <span
-                  class="px-1.5 py-0.5 rounded text-[10px] font-medium"
+                  class="px-1.5 py-0.5 rounded text-micro font-medium"
                   style={{
                     background: "var(--status-warn-soft)",
                     color: "var(--status-warn)",
@@ -540,7 +540,7 @@ export function SysProxySettings() {
           {/* Guard Interval Row (shown when Guard is enabled) */}
           <Show when={sp()?.guardEnabled}>
             <div class="macos-settings-row flex-wrap gap-3">
-              <div class="text-[13px] font-medium">{t("sysproxy.guardInterval")}</div>
+              <div class="text-body font-medium">{t("sysproxy.guardInterval")}</div>
               <div class="flex items-center gap-2 flex-wrap tabular-nums">
                 <div class="macos-segmented">
                   <For each={GUARD_INTERVAL_PRESETS}>
@@ -593,7 +593,7 @@ export function SysProxySettings() {
 
           {/* Auto-Enable on Launch Row */}
           <div class="macos-settings-row">
-            <div class="text-[13px] font-medium">{t("sysproxy.autoEnable")}</div>
+            <div class="text-body font-medium">{t("sysproxy.autoEnable")}</div>
             <button
               type="button"
               role="switch"
@@ -610,10 +610,10 @@ export function SysProxySettings() {
           {/* Bypass Domains Row */}
           <div class="macos-settings-row !items-start flex-col gap-2.5">
             <div class="w-full flex items-center justify-between gap-2 flex-wrap">
-              <div class="text-[13px] font-medium">{t("sysproxy.bypass")}</div>
+              <div class="text-body font-medium">{t("sysproxy.bypass")}</div>
               <div class="flex items-center gap-2">
                 <Show when={bypassToast()}>
-                  <span class="text-[11px] font-medium" style={{ color: "var(--status-ok)" }}>
+                  <span class="text-control font-medium" style={{ color: "var(--status-ok)" }}>
                     {t("sysproxy.bypassSaved")}
                   </span>
                 </Show>
@@ -645,7 +645,7 @@ export function SysProxySettings() {
                 setBypassText(e.currentTarget.value);
                 setBypassDirty(true);
               }}
-              class="macos-input no-scrollbar w-full px-2.5 py-2 font-mono text-[11.5px] leading-4 resize-y"
+              class="macos-input no-scrollbar w-full px-2.5 py-2 font-mono text-control leading-4 resize-y"
             />
           </div>
         </Show>

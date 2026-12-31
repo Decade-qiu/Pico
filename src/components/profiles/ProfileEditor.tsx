@@ -784,7 +784,7 @@ export default function ProfileEditor(props: {
             <div class="py-12 text-center space-y-2">
               <p class="font-medium">{t("profiles.private")}</p>
               <Show when={anyDirty()}>
-                <p class="text-xs text-[var(--label-secondary)]">
+                <p class="text-control text-[var(--label-secondary)]">
                   {t("profiles.privateUnsavedPreserved")}
                 </p>
               </Show>
@@ -841,7 +841,7 @@ export default function ProfileEditor(props: {
                         when={p().targets.length > 0}
                         fallback={<div class="pico-note">{t("profiles.globalNeedProfile")}</div>}
                       >
-                        <p class="text-xs text-[var(--label-secondary)]">
+                        <p class="text-control text-[var(--label-secondary)]">
                           {p().applyLive ? t("profiles.applyLive") : t("profiles.onlySaved")}
                         </p>
 
@@ -871,7 +871,7 @@ export default function ProfileEditor(props: {
                                       </Show>
                                       <span class="truncate font-medium">{label()}</span>
                                     </span>
-                                    <span class="flex items-center gap-2 shrink-0 text-xs tabular-nums">
+                                    <span class="flex items-center gap-2 shrink-0 text-control tabular-nums">
                                       <Show when={target.ok && target.preview?.diff}>
                                         {(d) => (
                                           <span class="text-[var(--label-secondary)]">
@@ -1048,7 +1048,7 @@ export default function ProfileEditor(props: {
                             )}
                           </Show>
                           <Show when={fileSourceTag() !== "default"}>
-                            <span class="text-xs text-[var(--accent)]">
+                            <span class="text-control text-[var(--accent)]">
                               {fileSourceTag() === "incoming"
                                 ? t("profiles.loadedIncoming")
                                 : fileSourceTag() === "kept"
@@ -1119,7 +1119,7 @@ export default function ProfileEditor(props: {
                           <SearchIcon class="size-3.5 shrink-0 text-[var(--label-secondary)]" />
                           <input
                             type="text"
-                            class="flex-1 min-w-0 bg-transparent outline-none text-[13px]"
+                            class="flex-1 min-w-0 bg-transparent outline-none text-body"
                             aria-label={t("profiles.searchRules")}
                             placeholder={t("profiles.searchRules")}
                             value={ruleSearch()}
@@ -1157,7 +1157,7 @@ export default function ProfileEditor(props: {
                           }}
                         >
                           <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2">
-                            <label class="space-y-1 text-xs">
+                            <label class="space-y-1 text-control">
                               <span class="block text-[var(--label-secondary)]">
                                 {t("profiles.rulePosition")}
                               </span>
@@ -1170,7 +1170,7 @@ export default function ProfileEditor(props: {
                                 <option value="beforeMatch">{t("profiles.posBeforeMatch")}</option>
                               </select>
                             </label>
-                            <label class="space-y-1 text-xs">
+                            <label class="space-y-1 text-control">
                               <span class="block text-[var(--label-secondary)]">
                                 {t("profiles.ruleType")}
                               </span>
@@ -1184,7 +1184,7 @@ export default function ProfileEditor(props: {
                                 </For>
                               </select>
                             </label>
-                            <label class="space-y-1 text-xs">
+                            <label class="space-y-1 text-control">
                               <span class="block text-[var(--label-secondary)]">
                                 {t("profiles.ruleValue")}
                               </span>
@@ -1198,7 +1198,7 @@ export default function ProfileEditor(props: {
                                 onInput={(e) => setRuleValue(e.currentTarget.value)}
                               />
                             </label>
-                            <label class="space-y-1 text-xs">
+                            <label class="space-y-1 text-control">
                               <span class="block text-[var(--label-secondary)]">
                                 {t("profiles.ruleTarget")}
                               </span>
@@ -1216,7 +1216,7 @@ export default function ProfileEditor(props: {
 
                           <div class="flex items-center justify-between gap-2 flex-wrap pt-1">
                             <Show when={supportsNoResolve(ruleType())} fallback={<span />}>
-                              <label class="inline-flex items-center gap-1.5 text-xs cursor-pointer">
+                              <label class="inline-flex items-center gap-1.5 text-control cursor-pointer">
                                 <input
                                   type="checkbox"
                                   checked={ruleNoResolve()}
@@ -1313,7 +1313,7 @@ export default function ProfileEditor(props: {
                                           rule.ruleType.length + 1,
                                         )}
                                         <Show when={rule.noResolve && supportsNoResolve(rule.ruleType)}>
-                                          <span class="ml-1 text-[11px] text-[var(--label-secondary)]">
+                                          <span class="ml-1 text-control text-[var(--label-secondary)]">
                                             no-resolve
                                           </span>
                                         </Show>
@@ -1322,7 +1322,7 @@ export default function ProfileEditor(props: {
                                         <span class="font-mono">{rule.target}</span>
                                         <Show when={missing().length > 0}>
                                           <span
-                                            class="block text-[11px]"
+                                            class="block text-control"
                                             style={{ color: "var(--status-danger)" }}
                                           >
                                             {t("profiles.missingOnProfiles").replace(
@@ -1368,7 +1368,7 @@ export default function ProfileEditor(props: {
                                           </button>
                                           <button
                                             type="button"
-                                            class="pico-btn !h-6 !px-2 text-xs"
+                                            class="pico-btn !h-6 !px-2"
                                             disabled={busy() || ruleFormOpen()}
                                             onClick={() => openRuleForm(rule)}
                                           >
@@ -1442,7 +1442,7 @@ export default function ProfileEditor(props: {
                             </summary>
                             <div class="preview-content">
                               <div class="space-y-1.5">
-                                <span class="block text-xs font-medium text-[var(--label-secondary)]">
+                                <span class="block text-control font-medium text-[var(--label-secondary)]">
                                   {t("profiles.proxiesSeq")}
                                 </span>
                                 <CodeEditor
@@ -1455,7 +1455,7 @@ export default function ProfileEditor(props: {
                                 />
                               </div>
                               <div class="space-y-1.5">
-                                <span class="block text-xs font-medium text-[var(--label-secondary)]">
+                                <span class="block text-control font-medium text-[var(--label-secondary)]">
                                   {t("profiles.groupsSeq")}
                                 </span>
                                 <CodeEditor
@@ -1480,7 +1480,7 @@ export default function ProfileEditor(props: {
                       <div class="flex items-center justify-between gap-2 flex-wrap">
                         <div class="flex items-center gap-2 flex-wrap">
                           <Show when={!isProfile && w().profileTargets.length > 0}>
-                            <label class="inline-flex items-center gap-1.5 text-xs">
+                            <label class="inline-flex items-center gap-1.5 text-control">
                               <span>{t("profiles.testSample")}</span>
                               <select
                                 class="macos-input !h-7"
@@ -1501,7 +1501,7 @@ export default function ProfileEditor(props: {
                             </label>
                           </Show>
                           <span
-                            class="text-xs font-medium"
+                            class="text-control font-medium"
                             style={{
                               color:
                                 w().script.identity && !dirtyScript()
@@ -1519,7 +1519,7 @@ export default function ProfileEditor(props: {
                           </span>
                           <Show when={!dirtyScript() ? w().script.activeDigest : null}>
                             {(d) => (
-                              <span class="text-xs font-mono text-[var(--label-secondary)]">
+                              <span class="text-control font-mono text-[var(--label-secondary)]">
                                 {d().slice(0, 12)}
                               </span>
                             )}
@@ -1568,8 +1568,8 @@ export default function ProfileEditor(props: {
                         <div class="macos-card overflow-hidden border border-[var(--accent-border)]">
                           <div class="px-4 py-3 flex items-center justify-between gap-3 flex-wrap">
                             <div class="min-w-0">
-                              <p class="font-medium text-[12.5px]">{t("profiles.authConfirmTitle")}</p>
-                              <p class="text-xs text-[var(--label-secondary)] mt-0.5">
+                              <p class="font-medium text-body">{t("profiles.authConfirmTitle")}</p>
+                              <p class="text-control text-[var(--label-secondary)] mt-0.5">
                                 {isProfile
                                   ? `${t("profiles.scopeLocal")} · ${currentItem()?.urlHost || t("profiles.local")}`
                                   : `${t("profiles.scopeGlobal")} · ${t("profiles.affectsCount").replace("{n}", String(w().affectedCount))}`}
@@ -1612,7 +1612,7 @@ export default function ProfileEditor(props: {
                       <Show when={scriptTest()}>
                         {(res) => (
                           <div class="pico-stack pt-1">
-                            <div class="flex items-center justify-between text-xs px-0.5">
+                            <div class="flex items-center justify-between text-control px-0.5">
                               <strong class="font-semibold">
                                 {t("profiles.testResult")} ·{" "}
                                 {(() => {

@@ -380,7 +380,7 @@ export function TimeRangePicker(props: TimeRangePickerProps) {
         ref={triggerRef}
         type="button"
         onClick={() => props.onOpenChange(!props.open)}
-        class="inline-flex items-center gap-1.5 px-2.5 py-[4px] rounded-[8px] text-[11.5px] font-medium cursor-pointer transition-colors border whitespace-nowrap"
+        class="inline-flex items-center gap-1.5 px-2.5 py-[4px] rounded-[8px] text-control font-medium cursor-pointer transition-colors border whitespace-nowrap"
         style={{
           background:
             isTriggerActive() || props.open
@@ -423,7 +423,7 @@ export function TimeRangePicker(props: TimeRangePickerProps) {
               "max-height": "calc(100vh - 72px)",
               "z-index": 40,
             }}
-            class="macos-context-menu !p-3.5 space-y-3 text-xs overflow-y-auto"
+            class="macos-context-menu !p-3.5 space-y-3 text-control overflow-y-auto"
             onClick={(e) => e.stopPropagation()}
             onKeyDown={handlePopoverKeyDown}
           >
@@ -431,7 +431,7 @@ export function TimeRangePicker(props: TimeRangePickerProps) {
           <Show when={props.compact}>
             <div class="space-y-1.5">
               <div
-                class="text-[10.5px] font-medium"
+                class="text-micro font-medium"
                 style={{ color: "var(--label-tertiary)" }}
               >
                 {t("time.rolling")}
@@ -444,7 +444,7 @@ export function TimeRangePicker(props: TimeRangePickerProps) {
                       <button
                         type="button"
                         onClick={() => select({ kind: "rolling", preset: item.id })}
-                        class="py-1 rounded-md text-[11px] font-medium cursor-pointer transition-colors text-center"
+                        class="py-1 rounded-md text-control font-medium cursor-pointer transition-colors text-center"
                         style={{
                           background: active() ? "var(--accent)" : "var(--surface-control)",
                           color: active() ? "#ffffff" : "var(--label-primary)",
@@ -463,7 +463,7 @@ export function TimeRangePicker(props: TimeRangePickerProps) {
           {/* Natural Calendar Quick Shortcuts (1-click apply) */}
           <div class="space-y-1.5">
             <div
-              class="text-[10.5px] font-medium"
+              class="text-micro font-medium"
               style={{ color: "var(--label-tertiary)" }}
             >
               {t("time.calendarQuick")}
@@ -476,7 +476,7 @@ export function TimeRangePicker(props: TimeRangePickerProps) {
                     <button
                       type="button"
                       onClick={() => select({ kind: "calendar", preset: item.id })}
-                      class="py-1.5 px-2 rounded-lg text-[11.5px] font-medium cursor-pointer transition-colors text-center"
+                      class="py-1.5 px-2 rounded-lg text-control font-medium cursor-pointer transition-colors text-center"
                       style={{
                         background: active() ? "var(--accent)" : "var(--surface-control)",
                         color: active() ? "#ffffff" : "var(--label-primary)",
@@ -496,7 +496,7 @@ export function TimeRangePicker(props: TimeRangePickerProps) {
           <div class="space-y-2">
             <div class="flex items-center justify-between gap-2">
               <span
-                class="text-[10.5px] font-medium"
+                class="text-micro font-medium"
                 style={{ color: "var(--label-tertiary)" }}
               >
                 {t("time.customRange")}
@@ -504,7 +504,7 @@ export function TimeRangePicker(props: TimeRangePickerProps) {
               <button
                 type="button"
                 onClick={handleToggleIncludeTime}
-                class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10.5px] font-medium cursor-pointer transition-colors"
+                class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-control font-medium cursor-pointer transition-colors"
                 style={{
                   background: includeTime()
                     ? "var(--accent-soft)"
@@ -524,7 +524,7 @@ export function TimeRangePicker(props: TimeRangePickerProps) {
                 }`}
               >
                 <label
-                  class="text-[11px] font-medium"
+                  class="text-control font-medium"
                   style={{ color: "var(--label-secondary)" }}
                 >
                   {t("time.start")}
@@ -536,7 +536,7 @@ export function TimeRangePicker(props: TimeRangePickerProps) {
                   onInput={(e) =>
                     handleEditDateOrTime(setStartDate, e.currentTarget.value, true)
                   }
-                  class="macos-input px-2 py-1 text-[11.5px] tabular-nums min-w-0"
+                  class="macos-input px-2 py-1 text-control tabular-nums min-w-0"
                 />
                 <Show when={includeTime()}>
                   <input
@@ -545,7 +545,7 @@ export function TimeRangePicker(props: TimeRangePickerProps) {
                     onInput={(e) =>
                       handleEditDateOrTime(setStartTime, e.currentTarget.value, true)
                     }
-                    class="macos-input px-2 py-1 text-[11.5px] tabular-nums"
+                    class="macos-input px-2 py-1 text-control tabular-nums"
                   />
                 </Show>
               </div>
@@ -556,7 +556,7 @@ export function TimeRangePicker(props: TimeRangePickerProps) {
                 }`}
               >
                 <label
-                  class="text-[11px] font-medium"
+                  class="text-control font-medium"
                   style={{ color: "var(--label-secondary)" }}
                 >
                   {t("time.end")}
@@ -568,7 +568,7 @@ export function TimeRangePicker(props: TimeRangePickerProps) {
                   onInput={(e) =>
                     handleEditDateOrTime(setEndDate, e.currentTarget.value, false)
                   }
-                  class="macos-input px-2 py-1 text-[11.5px] tabular-nums min-w-0"
+                  class="macos-input px-2 py-1 text-control tabular-nums min-w-0"
                 />
                 <Show when={includeTime()}>
                   <input
@@ -577,7 +577,7 @@ export function TimeRangePicker(props: TimeRangePickerProps) {
                     onInput={(e) =>
                       handleEditDateOrTime(setEndTime, e.currentTarget.value, false)
                     }
-                    class="macos-input px-2 py-1 text-[11.5px] tabular-nums"
+                    class="macos-input px-2 py-1 text-control tabular-nums"
                   />
                 </Show>
               </div>
@@ -587,7 +587,7 @@ export function TimeRangePicker(props: TimeRangePickerProps) {
             <Show when={tierHintMeta()}>
               {(hint) => (
                 <div
-                  class="px-2.5 py-1.5 rounded-lg text-[10.5px] flex items-center gap-1.5 leading-snug"
+                  class="px-2.5 py-1.5 rounded-lg text-micro flex items-center gap-1.5 leading-snug"
                   style={{
                     background: hint().bg,
                     color: hint().color,
@@ -612,7 +612,7 @@ export function TimeRangePicker(props: TimeRangePickerProps) {
           >
             <div class="space-y-1.5">
               <Show when={(validation()?.startOffsetCandidates.length ?? 0) > 0}>
-                <div class="flex items-center justify-between gap-2 text-[11px]">
+                <div class="flex items-center justify-between gap-2 text-control">
                   <span style={{ color: "var(--label-secondary)" }}>
                     {t("time.pickStartOffset")}
                   </span>
@@ -622,7 +622,7 @@ export function TimeRangePicker(props: TimeRangePickerProps) {
                         <button
                           type="button"
                           onClick={() => setStartOffsetSec(cand.offsetSec)}
-                          class="px-2 py-0.5 rounded-md text-[10.5px] font-medium tabular-nums cursor-pointer"
+                          class="px-2 py-0.5 rounded-md text-control font-medium tabular-nums cursor-pointer"
                           style={{
                             background:
                               startOffsetSec() === cand.offsetSec
@@ -642,7 +642,7 @@ export function TimeRangePicker(props: TimeRangePickerProps) {
                 </div>
               </Show>
               <Show when={(validation()?.endOffsetCandidates.length ?? 0) > 0}>
-                <div class="flex items-center justify-between gap-2 text-[11px]">
+                <div class="flex items-center justify-between gap-2 text-control">
                   <span style={{ color: "var(--label-secondary)" }}>
                     {t("time.pickEndOffset")}
                   </span>
@@ -652,7 +652,7 @@ export function TimeRangePicker(props: TimeRangePickerProps) {
                         <button
                           type="button"
                           onClick={() => setEndOffsetSec(cand.offsetSec)}
-                          class="px-2 py-0.5 rounded-md text-[10.5px] font-medium tabular-nums cursor-pointer"
+                          class="px-2 py-0.5 rounded-md text-control font-medium tabular-nums cursor-pointer"
                           style={{
                             background:
                               endOffsetSec() === cand.offsetSec
@@ -678,7 +678,7 @@ export function TimeRangePicker(props: TimeRangePickerProps) {
           <Show when={errorMessage()}>
             {(msg) => (
               <div
-                class="px-2.5 py-1.5 rounded-lg text-[11px] flex flex-wrap items-center justify-between gap-2"
+                class="px-2.5 py-1.5 rounded-lg text-control flex flex-wrap items-center justify-between gap-2"
                 style={{
                   background: "var(--status-danger-soft)",
                   color: "var(--status-danger)",
@@ -723,7 +723,7 @@ export function TimeRangePicker(props: TimeRangePickerProps) {
             style={{ "border-color": "var(--separator)" }}
           >
             <span
-              class="text-[10px] leading-tight"
+              class="text-micro leading-tight"
               style={{ color: "var(--label-tertiary)" }}
             >
               {includeTime() ? t("time.localTimeHint") : t("time.localDateHint")}
@@ -732,7 +732,7 @@ export function TimeRangePicker(props: TimeRangePickerProps) {
               <button
                 type="button"
                 onClick={() => props.onOpenChange(false)}
-                class="px-2.5 py-1 rounded-lg text-[11.5px] font-medium cursor-pointer transition-colors"
+                class="px-2.5 py-1 rounded-lg text-control font-medium cursor-pointer transition-colors"
                 style={{
                   background: "var(--surface-control)",
                   color: "var(--label-secondary)",
@@ -744,7 +744,7 @@ export function TimeRangePicker(props: TimeRangePickerProps) {
                 type="button"
                 disabled={applying() || !startDate() || !endDate()}
                 onClick={() => void handleApply()}
-                class="px-3 py-1 rounded-lg text-[11.5px] font-medium cursor-pointer transition-opacity disabled:opacity-50"
+                class="px-3 py-1 rounded-lg text-control font-medium cursor-pointer transition-opacity disabled:opacity-50"
                 style={{
                   background: "var(--accent)",
                   color: "#ffffff",

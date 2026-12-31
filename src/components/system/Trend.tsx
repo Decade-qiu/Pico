@@ -8,6 +8,7 @@ import {
   symlogSplits,
   toSymlog,
 } from "../../utils/chartScale";
+import { readAxisFont } from "../../utils/chartTheme";
 import { formatRate } from "../../utils/format";
 import type { Point } from "../../utils/systemMonitor";
 
@@ -72,7 +73,7 @@ export function Trend(props: { data: Point[]; seconds: number; kind: "cpu" | "me
             size: network ? 63 : 39,
             ticks: { show: false },
             gap: 6,
-            font: "10px -apple-system, sans-serif",
+            font: readAxisFont(css),
             stroke: color("label-tertiary"),
             grid: { stroke: color("separator"), width: 1 },
             splits: network ? symlogSplits : () => [0, 50, 100],

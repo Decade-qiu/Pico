@@ -81,14 +81,14 @@ export function BucketInspectionBar(props: BucketInspectionBarProps) {
 
   return (
     <div
-      class="mt-3 pt-3 border-t text-xs space-y-2.5"
+      class="mt-3 pt-3 border-t text-control space-y-2.5"
       style={{ "border-color": "var(--separator)" }}
     >
       {/* Header Row: Time Range, Coverage State, Totals, Analyze + Close */}
       <div class="flex flex-wrap items-center justify-between gap-2">
         <div class="flex flex-wrap items-center gap-2 tabular-nums">
           <span
-            class="px-1.5 py-0.5 rounded text-[10.5px] font-semibold"
+            class="px-1.5 py-0.5 rounded text-micro font-semibold"
             style={{
               background: "var(--accent-soft)",
               color: "var(--accent)",
@@ -101,7 +101,7 @@ export function BucketInspectionBar(props: BucketInspectionBarProps) {
           </span>
           <Show when={showCoverageBadge()}>
             <span
-              class="px-1.5 py-0.5 rounded text-[10px] font-medium"
+              class="px-1.5 py-0.5 rounded text-micro font-medium"
               style={{
                 background: "var(--status-warn-soft)",
                 color: "var(--status-warn)",
@@ -141,7 +141,7 @@ export function BucketInspectionBar(props: BucketInspectionBarProps) {
             <button
               type="button"
               onClick={handleAnalyze}
-              class="px-2.5 py-1 rounded-md text-[11px] font-medium cursor-pointer transition-colors"
+              class="px-2.5 py-1 rounded-md text-control font-medium cursor-pointer transition-colors"
               style={{
                 background: "var(--accent)",
                 color: "#ffffff",
@@ -163,7 +163,7 @@ export function BucketInspectionBar(props: BucketInspectionBarProps) {
 
       {/* Gap-Only Message (Zero IPC Fired) */}
       <Show when={isGapOnly()}>
-        <div class="text-[11.5px]" style={{ color: "var(--label-secondary)" }}>
+        <div class="text-control" style={{ color: "var(--label-secondary)" }}>
           {covReasonText(effectiveReason())}
         </div>
       </Show>
@@ -171,14 +171,14 @@ export function BucketInspectionBar(props: BucketInspectionBarProps) {
       {/* Valid Bucket Details: Top Apps & Top Domains */}
       <Show when={!isGapOnly()}>
         <Show when={props.error}>
-          <div class="text-[11px]" style={{ color: "var(--status-danger)" }}>
+          <div class="text-control" style={{ color: "var(--status-danger)" }}>
             {props.error}
           </div>
         </Show>
         <Show
           when={!props.loading || props.detail}
           fallback={
-            <div class="text-[11px]" style={{ color: "var(--label-tertiary)" }}>
+            <div class="text-control" style={{ color: "var(--label-tertiary)" }}>
               {t("bucket.loading")}
             </div>
           }
@@ -189,7 +189,7 @@ export function BucketInspectionBar(props: BucketInspectionBarProps) {
                 {/* Top Apps */}
                 <div class="space-y-1">
                   <div
-                    class="text-[10.5px] font-medium"
+                    class="text-micro font-medium"
                     style={{ color: "var(--label-tertiary)" }}
                   >
                     {t("bucket.topApps")}
@@ -197,7 +197,7 @@ export function BucketInspectionBar(props: BucketInspectionBarProps) {
                   <Show
                     when={d().topApps.length > 0}
                     fallback={
-                      <div class="text-[11px]" style={{ color: "var(--label-tertiary)" }}>
+                      <div class="text-control" style={{ color: "var(--label-tertiary)" }}>
                         —
                       </div>
                     }
@@ -217,7 +217,7 @@ export function BucketInspectionBar(props: BucketInspectionBarProps) {
                                 label: app.name,
                               })
                             }
-                            class="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md text-[11px] cursor-pointer transition-colors hover:opacity-85"
+                            class="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md text-control cursor-pointer transition-colors hover:opacity-85"
                             style={{
                               background: "var(--surface-control)",
                               color: "var(--label-primary)",
@@ -233,7 +233,7 @@ export function BucketInspectionBar(props: BucketInspectionBarProps) {
                               {maskAppName(app.name, app.key)}
                             </span>
                             <span
-                              class="tabular-nums text-[10.5px]"
+                              class="tabular-nums text-micro"
                               style={{ color: "var(--label-secondary)" }}
                             >
                               {formatBytes(app.totalBytes)}
@@ -248,7 +248,7 @@ export function BucketInspectionBar(props: BucketInspectionBarProps) {
                 {/* Top Domains */}
                 <div class="space-y-1">
                   <div
-                    class="text-[10.5px] font-medium"
+                    class="text-micro font-medium"
                     style={{ color: "var(--label-tertiary)" }}
                   >
                     {t("bucket.topDomains")}
@@ -256,7 +256,7 @@ export function BucketInspectionBar(props: BucketInspectionBarProps) {
                   <Show
                     when={d().topDomains.length > 0}
                     fallback={
-                      <div class="text-[11px]" style={{ color: "var(--label-tertiary)" }}>
+                      <div class="text-control" style={{ color: "var(--label-tertiary)" }}>
                         —
                       </div>
                     }
@@ -275,7 +275,7 @@ export function BucketInspectionBar(props: BucketInspectionBarProps) {
                                 label: dom.name,
                               })
                             }
-                            class="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md text-[11px] cursor-pointer transition-colors hover:opacity-85"
+                            class="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md text-control cursor-pointer transition-colors hover:opacity-85"
                             style={{
                               background: "var(--surface-control)",
                               color: "var(--label-primary)",
@@ -285,7 +285,7 @@ export function BucketInspectionBar(props: BucketInspectionBarProps) {
                               {maskDomain(dom.name)}
                             </span>
                             <span
-                              class="tabular-nums text-[10.5px]"
+                              class="tabular-nums text-micro"
                               style={{ color: "var(--label-secondary)" }}
                             >
                               {formatBytes(dom.totalBytes)}

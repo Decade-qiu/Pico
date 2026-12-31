@@ -39,7 +39,7 @@ import {
 } from "../../utils/format";
 import { CompareIcon } from "../common/Icons";
 
-const Y_AXIS_WIDTH = 54;
+const Y_AXIS_WIDTH = 64;
 const PLOT_LEFT_PADDING = 4;
 const PLOT_RIGHT_PADDING = 8;
 
@@ -373,7 +373,7 @@ export function TimeSeriesChart(props: TimeSeriesChartProps) {
           ticks: { show: true, stroke: faintGrid, width: 1, size: 4 },
           gap: 6,
           size: 26,
-          font: "10.5px -apple-system, BlinkMacSystemFont, sans-serif",
+          font: theme.axisFont,
           values: (u, vals) => {
             const xMin = u.scales.x.min ?? 0;
             const xMax = u.scales.x.max ?? 0;
@@ -389,7 +389,7 @@ export function TimeSeriesChart(props: TimeSeriesChartProps) {
           grid: { show: true, stroke: faintGrid, width: 1 },
           gap: 5,
           size: Y_AXIS_WIDTH,
-          font: "10.5px -apple-system, BlinkMacSystemFont, sans-serif",
+          font: theme.axisFont,
           splits: mode === "log" ? symlogSplits : binaryLinearSplits,
           values:
             mode === "log"
@@ -405,7 +405,7 @@ export function TimeSeriesChart(props: TimeSeriesChartProps) {
           grid: { show: false },
           gap: 5,
           size: Y_AXIS_WIDTH,
-          font: "10.5px -apple-system, BlinkMacSystemFont, sans-serif",
+          font: theme.axisFont,
           splits: mode === "log" ? symlogSplits : binaryLinearSplits,
           values:
             mode === "log"
@@ -556,7 +556,7 @@ export function TimeSeriesChart(props: TimeSeriesChartProps) {
   return (
     <div class="relative w-full">
       {/* Chart Meta Strip */}
-      <div class="flex flex-wrap items-center justify-between gap-2 mb-2 px-0.5 text-[11px]">
+      <div class="flex flex-wrap items-center justify-between gap-2 mb-2 px-0.5 text-control">
         <div
           class="flex flex-wrap items-center gap-2.5"
           style={{ color: "var(--label-secondary)" }}
@@ -585,7 +585,7 @@ export function TimeSeriesChart(props: TimeSeriesChartProps) {
             </span>
           </Show>
           <span
-            class="px-1.5 py-0.2 rounded text-[10.5px]"
+            class="px-1.5 py-0.2 rounded text-micro"
             style={{
               background: "var(--surface-control)",
               color: "var(--label-secondary)",
@@ -594,7 +594,7 @@ export function TimeSeriesChart(props: TimeSeriesChartProps) {
             {granularityLabel()}
           </span>
           <span
-            class="hidden lg:inline text-[10.5px]"
+            class="hidden lg:inline text-micro"
             style={{ color: "var(--label-tertiary)" }}
           >
             {chartHint()}
@@ -607,7 +607,7 @@ export function TimeSeriesChart(props: TimeSeriesChartProps) {
             <button
               type="button"
               onClick={props.onToggleCompareOverlay}
-              class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10.5px] font-medium cursor-pointer transition-colors"
+              class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-control font-medium cursor-pointer transition-colors"
               style={{
                 background: props.showCompareOverlay
                   ? "var(--accent-soft)"
@@ -626,7 +626,7 @@ export function TimeSeriesChart(props: TimeSeriesChartProps) {
             <button
               type="button"
               onClick={props.onFocusActive}
-              class="px-2 py-0.5 rounded-md text-[10.5px] font-medium cursor-pointer transition-colors"
+              class="px-2 py-0.5 rounded-md text-control font-medium cursor-pointer transition-colors"
               style={{
                 background: "var(--accent-soft)",
                 color: "var(--accent)",
@@ -640,7 +640,7 @@ export function TimeSeriesChart(props: TimeSeriesChartProps) {
             <button
               type="button"
               onClick={props.onResetZoom}
-              class="px-2 py-0.5 rounded-md text-[10.5px] font-medium cursor-pointer transition-colors"
+              class="px-2 py-0.5 rounded-md text-control font-medium cursor-pointer transition-colors"
               style={{
                 background: "var(--accent-soft)",
                 color: "var(--accent)",
@@ -656,7 +656,7 @@ export function TimeSeriesChart(props: TimeSeriesChartProps) {
               type="button"
               data-active={props.scaleMode === "log"}
               onClick={() => props.onScaleModeChange("log")}
-              class="macos-segmented-btn !py-0.5 !px-2 !text-[10.5px]"
+              class="macos-segmented-btn !py-0.5 !px-2"
             >
               {t("overview.scale.log")}
             </button>
@@ -664,7 +664,7 @@ export function TimeSeriesChart(props: TimeSeriesChartProps) {
               type="button"
               data-active={props.scaleMode === "linear"}
               onClick={() => props.onScaleModeChange("linear")}
-              class="macos-segmented-btn !py-0.5 !px-2 !text-[10.5px]"
+              class="macos-segmented-btn !py-0.5 !px-2"
             >
               {t("overview.scale.linear")}
             </button>
@@ -676,7 +676,7 @@ export function TimeSeriesChart(props: TimeSeriesChartProps) {
       <Show when={hoverInfo()}>
         {(info) => (
           <div
-            class="pointer-events-none absolute right-[60px] top-[34px] z-20 rounded-lg px-2.5 py-1.5 text-[10.5px] tabular-nums space-y-0.5 border"
+            class="pointer-events-none absolute right-[60px] top-[34px] z-20 rounded-lg px-2.5 py-1.5 text-micro tabular-nums space-y-0.5 border"
             style={{
               background: "var(--surface-popover)",
               "border-color": "var(--separator)",
@@ -710,7 +710,7 @@ export function TimeSeriesChart(props: TimeSeriesChartProps) {
                 }
               >
                 <span
-                  class="px-1 rounded text-[9.5px]"
+                  class="px-1 rounded text-micro"
                   style={{
                     background: "var(--status-warn-soft)",
                     color: "var(--status-warn)",
@@ -835,14 +835,14 @@ export function TimeSeriesChart(props: TimeSeriesChartProps) {
       {/* Coverage notice and gap details */}
       <Show when={gapNoticeText()}>
         {(msg) => (
-          <div class="mt-2 flex flex-wrap items-center justify-between gap-2 px-1 text-[11px]">
+          <div class="mt-2 flex flex-wrap items-center justify-between gap-2 px-1 text-control">
             <span style={{ color: "var(--label-secondary)" }}>{msg()}</span>
             <Show when={props.onViewGaps}>
               <button
                 type="button"
                 aria-expanded={Boolean(props.coverageOpen)}
                 onClick={() => props.onViewGaps?.()}
-                class="text-[11px] font-medium cursor-pointer hover:underline shrink-0"
+                class="text-control font-medium cursor-pointer hover:underline shrink-0"
                 style={{ color: "var(--accent)" }}
               >
                 {props.coverageOpen ? t("cov.hideGaps") : t("cov.viewGaps")}

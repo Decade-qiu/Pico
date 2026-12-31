@@ -6,6 +6,7 @@ import {
   historyCoverageRuns,
   mergeUncollectedSegments,
 } from "../src/utils/coverage.ts";
+import { readAxisFont, readChartTheme } from "../src/utils/chartTheme.ts";
 import { formatTrafficShare } from "../src/utils/format.ts";
 import { csvCell } from "../src/utils/csv.ts";
 import { appendPoint, cpuTime, createExclusiveTimeout, interfaceRates, memoryPercent, networkSeries, nextSort, processRows, reorder, sortInterfaces } from "../src/utils/systemMonitor.ts";
@@ -36,6 +37,13 @@ import {
   normalizeRoutingMode,
   pageLimitForIndex,
 } from "../src/utils/proxies.ts";
+
+test("canvas axes use the resolved typography tokens and preserve quoted font names", () => {
+  const values = { "--text-micro": " 12px ", "--font-sans": ' "Test Sans", system-ui ' };
+  const css = { getPropertyValue: (key) => values[key] ?? "" };
+  assert.equal(readAxisFont(css), '12px "Test Sans", system-ui');
+  assert.equal(readChartTheme(null).axisFont, "11px sans-serif");
+});
 
 test("routing mode helpers normalize case/whitespace and format display labels", () => {
   assert.equal(normalizeRoutingMode("Rule"), "rule");

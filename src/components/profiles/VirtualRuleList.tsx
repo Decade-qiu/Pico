@@ -50,7 +50,7 @@ export function VirtualRuleList(props: {
           <SearchIcon class="size-3.5 shrink-0 text-[var(--label-secondary)]" />
           <input
             type="text"
-            class="flex-1 min-w-0 bg-transparent outline-none text-xs"
+            class="flex-1 min-w-0 bg-transparent outline-none text-control"
             aria-label={t("profiles.searchRules")}
             placeholder={t("profiles.searchRules")}
             value={query()}
@@ -67,7 +67,7 @@ export function VirtualRuleList(props: {
             </button>
           </Show>
         </div>
-        <span class="text-xs tabular-nums text-[var(--label-secondary)] shrink-0">
+        <span class="text-control tabular-nums text-[var(--label-secondary)] shrink-0">
           {rows().length} / {props.rules.length}
         </span>
       </div>
@@ -75,7 +75,7 @@ export function VirtualRuleList(props: {
       <Show
         when={rows().length > 0}
         fallback={
-          <div class="py-4 text-center text-xs text-[var(--label-secondary)]">
+          <div class="py-4 text-center text-control text-[var(--label-secondary)]">
             {t("profiles.noMatchingRules")}
           </div>
         }
@@ -83,7 +83,7 @@ export function VirtualRuleList(props: {
         <div
           ref={scrollRef}
           class={
-            "no-scrollbar overflow-auto font-mono text-[12px] " +
+            "no-scrollbar overflow-auto font-mono text-control " +
             (props.embedded
               ? "border-t border-[var(--separator-subtle)]"
               : "rounded-lg border border-[var(--separator)] bg-[var(--surface-card)]")
@@ -122,12 +122,12 @@ export function VirtualRuleList(props: {
                                 : undefined,
                         }}
                       >
-                        <span class="w-11 text-right shrink-0 tabular-nums text-[11px] text-[var(--label-tertiary)] select-none">
+                        <span class="w-11 text-right shrink-0 tabular-nums text-micro text-[var(--label-tertiary)] select-none">
                           {r().line}
                         </span>
                         <Show when={placement()}>
                           {(p) => (
-                            <span class="shrink-0 px-1.5 py-0.5 rounded text-[10px] font-sans font-medium bg-[var(--accent)] text-[var(--accent-fg)]">
+                            <span class="shrink-0 px-1.5 py-0.5 rounded text-micro font-sans font-medium bg-[var(--accent)] text-[var(--accent-fg)]">
                               {p().scope === "global"
                                 ? t("profiles.scopeGlobal")
                                 : t("profiles.scopeLocal")}
@@ -137,7 +137,7 @@ export function VirtualRuleList(props: {
                         <Show when={diag()}>
                           {(d) => (
                             <span
-                              class="shrink-0 px-1.5 py-0.5 rounded text-[10px] font-sans font-medium"
+                              class="shrink-0 px-1.5 py-0.5 rounded text-micro font-sans font-medium"
                               style={{
                                 color:
                                   d().severity === "error"

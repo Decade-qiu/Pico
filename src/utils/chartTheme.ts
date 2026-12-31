@@ -1,4 +1,5 @@
 export interface ChartTheme {
+  axisFont: string;
   downStroke: string;
   upStroke: string;
   downCmp: string;
@@ -17,9 +18,11 @@ export interface ChartTheme {
   lockBand: string;
 }
 
-function token(css: CSSStyleDeclaration, name: string, fallback: string): string {
-  const value = css.getPropertyValue(name).trim();
-  return value || fallback;
+// Canvas expects a resolved CSS font shorthand, including quoted family names.
+export function readAxisFont(css: CSSStyleDeclaration | null): string {
+  const size = css?.getPropertyValue("--text-micro").trim() || "11px";
+  const family = css?.getPropertyValue("--font-sans").trim() || "sans-serif";
+  return `${size} ${family}`;
 }
 
 export function readChartTheme(
@@ -27,9 +30,10 @@ export function readChartTheme(
 ): ChartTheme {
   const css = root ? getComputedStyle(root) : null;
   const read = (name: string, fallback: string) =>
-    css ? token(css, name, fallback) : fallback;
+    css?.getPropertyValue(name).trim() || fallback;
 
   return {
+    axisFont: readAxisFont(css),
     downStroke: read("--metric-down", "#218ce0"),
     upStroke: read("--metric-up", "#df3f67"),
     downCmp: read("--metric-down-cmp", "rgba(33, 140, 224, 0.52)"),

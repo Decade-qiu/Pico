@@ -252,7 +252,7 @@ export function ExportPreviewModal(props: ExportPreviewModalProps) {
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        class="w-full max-w-[640px] max-h-[82vh] rounded-2xl border flex flex-col overflow-hidden text-xs"
+        class="w-full max-w-[640px] max-h-[82vh] rounded-2xl border flex flex-col overflow-hidden text-control"
         style={{
           background: "var(--surface-popover)",
           "border-color": "var(--separator)",
@@ -268,7 +268,7 @@ export function ExportPreviewModal(props: ExportPreviewModalProps) {
         >
           <div class="flex items-center gap-2">
             <ExportIcon class="w-4 h-4 opacity-80" />
-            <h3 class="text-[13.5px] font-semibold">{t("export.title")}</h3>
+            <h3 class="text-title font-semibold">{t("export.title")}</h3>
           </div>
           <div class="flex items-center gap-2">
             <div class="macos-segmented">
@@ -284,7 +284,7 @@ export function ExportPreviewModal(props: ExportPreviewModalProps) {
                     type="button"
                     data-active={format() === opt.id}
                     onClick={() => setFormat(opt.id)}
-                    class="macos-segmented-btn !py-0.5 !px-2 !text-[11px]"
+                    class="macos-segmented-btn !py-0.5 !px-2"
                   >
                     {opt.label}
                   </button>
@@ -314,7 +314,7 @@ export function ExportPreviewModal(props: ExportPreviewModalProps) {
               class="w-3.5 h-3.5 shrink-0"
             />
             <span
-              class="text-[11.5px] font-medium truncate"
+              class="text-control font-medium truncate"
               style={{
                 color: anonymize() ? "var(--accent)" : "var(--label-secondary)",
               }}
@@ -336,7 +336,7 @@ export function ExportPreviewModal(props: ExportPreviewModalProps) {
         {/* Preview Body */}
         <div class="flex-1 overflow-y-auto p-4 min-h-[240px]">
           <pre
-            class="w-full rounded-xl p-3 font-mono text-[11px] leading-relaxed whitespace-pre-wrap break-all select-text tabular-nums"
+            class="w-full rounded-xl p-3 font-mono text-control leading-relaxed whitespace-pre-wrap break-all select-text tabular-nums"
             style={{
               background: "var(--surface-subtle)",
               color: "var(--label-primary)",
@@ -351,14 +351,14 @@ export function ExportPreviewModal(props: ExportPreviewModalProps) {
           class="px-4 py-3 border-t flex items-center justify-between gap-2 shrink-0"
           style={{ "border-color": "var(--separator)" }}
         >
-          <span class="text-[11px]" style={{ color: "var(--label-tertiary)" }}>
+          <span class="text-control" style={{ color: "var(--label-tertiary)" }}>
             {t("export.topLimitHint" as I18nKey)}
           </span>
           <div class="flex items-center gap-2">
             <button
               type="button"
               onClick={() => void handleCopy()}
-              class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium cursor-pointer"
+              class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-control font-medium cursor-pointer"
               style={{
                 background: "var(--surface-control)",
                 color: "var(--label-primary)",
@@ -372,7 +372,7 @@ export function ExportPreviewModal(props: ExportPreviewModalProps) {
             <button
               type="button"
               onClick={handleDownload}
-              class="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-medium text-white cursor-pointer"
+              class="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-control font-medium text-white cursor-pointer"
               style={{ background: "var(--accent)" }}
             >
               <ExportIcon class="w-3.5 h-3.5" />

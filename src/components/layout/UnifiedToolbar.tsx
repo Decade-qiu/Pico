@@ -27,7 +27,7 @@ export function UnifiedToolbar(props: UnifiedToolbarProps) {
       <div data-tauri-drag-region class="flex items-center gap-2.5 min-w-0">
         <h1
           data-tauri-drag-region
-          class="text-[14.5px] font-semibold tracking-tight truncate"
+          class="text-title font-semibold tracking-tight truncate"
           style={{ color: "var(--label-primary)" }}
         >
           {props.title}

@@ -40,17 +40,17 @@ export function AboutView() {
         class="mb-3 h-16 w-16 rounded-2xl shadow-sm"
         draggable={false}
       />
-      <h1 class="text-base font-semibold tracking-tight">{name}</h1>
+      <h1 class="text-title font-semibold tracking-tight">{name}</h1>
       {version && (
         <p
-          class="mt-1 text-xs tabular-nums"
+          class="mt-1 text-control tabular-nums"
           style={{ color: "var(--label-secondary)" }}
         >
           {isEn ? `Version ${version}` : `版本 ${version}`}
         </p>
       )}
       <p
-        class="mt-2.5 max-w-[240px] text-[11px] leading-relaxed"
+        class="mt-2.5 max-w-[240px] text-control leading-relaxed"
         style={{ color: "var(--label-tertiary)" }}
       >
         {description}

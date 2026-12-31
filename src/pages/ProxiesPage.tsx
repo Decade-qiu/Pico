@@ -220,7 +220,7 @@ export function ProxiesPage() {
           when={coreStatus()?.source !== "unconfigured"}
           fallback={
             <div class="flex flex-col items-center gap-3 py-12">
-              <h2 class="text-sm font-semibold">{t("proxies.unconfigured")}</h2>
+              <h2 class="text-section font-semibold">{t("proxies.unconfigured")}</h2>
               <button class="pico-btn" data-primary="true" onClick={() => setActivePage("profiles")}>
                 {t("proxies.go")}
               </button>

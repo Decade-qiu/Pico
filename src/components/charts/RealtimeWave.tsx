@@ -92,7 +92,7 @@ export function RealtimeWave(props: RealtimeWaveProps) {
           ticks: { show: true, stroke: faintGrid, width: 1, size: 4 },
           gap: 5,
           size: 24,
-          font: "10px -apple-system, BlinkMacSystemFont, sans-serif",
+          font: theme.axisFont,
           values: (_u, vals) =>
             vals.map((ts) => {
               if (!Number.isFinite(ts)) return "";
@@ -108,8 +108,8 @@ export function RealtimeWave(props: RealtimeWaveProps) {
           ticks: { show: true, stroke: leftAxisLine, width: 1, size: 4 },
           grid: { show: true, stroke: faintGrid, width: 1 },
           gap: 5,
-          size: 56,
-          font: "10px -apple-system, BlinkMacSystemFont, sans-serif",
+          size: 64,
+          font: theme.axisFont,
           splits: symlogSplits,
           values: (_u, vals) => vals.map((v) => formatSymlogTick(v, "/s")),
         },
@@ -121,8 +121,8 @@ export function RealtimeWave(props: RealtimeWaveProps) {
           ticks: { show: true, stroke: rightAxisLine, width: 1, size: 4 },
           grid: { show: false },
           gap: 5,
-          size: 56,
-          font: "10px -apple-system, BlinkMacSystemFont, sans-serif",
+          size: 64,
+          font: theme.axisFont,
           splits: symlogSplits,
           values: (_u, vals) => vals.map((v) => formatSymlogTick(v, "/s")),
         },

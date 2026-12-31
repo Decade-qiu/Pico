@@ -245,11 +245,11 @@ export function ProxyGroupSection(props: ProxyGroupSectionProps) {
                   expanded() ? "rotate-90" : ""
                 }`}
               />
-              <span class="text-[13.5px] font-semibold truncate">
+              <span class="text-section font-semibold truncate">
                 {maskProxyGroup(props.groupName)}
               </span>
               <span
-                class="px-1.5 py-0.5 rounded text-[10px] font-medium shrink-0"
+                class="px-1.5 py-0.5 rounded text-micro font-medium shrink-0"
                 style={{
                   background: isSelectable()
                     ? "var(--accent-soft)"
@@ -260,7 +260,7 @@ export function ProxyGroupSection(props: ProxyGroupSectionProps) {
                 {g().nodeType}
               </span>
               <span
-                class="text-[11px] tabular-nums shrink-0"
+                class="text-micro tabular-nums shrink-0"
                 style={{ color: "var(--label-tertiary)" }}
               >
                 {members().length === totalCount()
@@ -291,7 +291,7 @@ export function ProxyGroupSection(props: ProxyGroupSectionProps) {
                       e.stopPropagation();
                       props.onLocateActive(props.groupName, activeName());
                     }}
-                    class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11.5px] max-w-[180px] sm:max-w-[260px] cursor-pointer transition-colors hover:bg-[var(--surface-control-hover)]"
+                    class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-control max-w-[180px] sm:max-w-[260px] cursor-pointer transition-colors hover:bg-[var(--surface-control-hover)]"
                     style={{
                       background: "var(--surface-elevated)",
                     }}
@@ -305,7 +305,7 @@ export function ProxyGroupSection(props: ProxyGroupSectionProps) {
                     <Show when={nowDelay()}>
                       {(d) => (
                         <span
-                          class="text-[11px] font-medium tabular-nums shrink-0"
+                          class="text-micro font-medium tabular-nums shrink-0"
                           style={{ color: delayColor(d()) }}
                         >
                           {d()} ms
@@ -323,7 +323,7 @@ export function ProxyGroupSection(props: ProxyGroupSectionProps) {
                   e.stopPropagation();
                   void handleTestGroupDelay(props.groupName);
                 }}
-                class="pico-btn !h-7 !text-[11.5px]"
+                class="pico-btn !h-7"
               >
                 <Show when={isTestingGroup()} fallback={<BoltIcon class="w-3 h-3" />}>
                   <RefreshIcon class="w-3 h-3 animate-spin" />
@@ -345,7 +345,7 @@ export function ProxyGroupSection(props: ProxyGroupSectionProps) {
                 when={members().length > 0}
                 fallback={
                   <div
-                    class="py-5 text-center text-xs"
+                    class="py-5 text-center text-control"
                     style={{ color: "var(--label-tertiary)" }}
                   >
                     {t("proxies.emptyFiltered")}
@@ -437,7 +437,7 @@ export function ProxyGroupSection(props: ProxyGroupSectionProps) {
                           {/* Row 1: Node Name + Favorite Star + Active Check */}
                           <div class="flex items-start justify-between gap-1.5 min-w-0">
                             <span
-                              class="text-[12.5px] font-medium line-clamp-2 break-words leading-snug"
+                              class="text-body font-medium line-clamp-2 break-words leading-snug"
                               style={{
                                 color: isSelected()
                                   ? "var(--accent)"
@@ -482,7 +482,7 @@ export function ProxyGroupSection(props: ProxyGroupSectionProps) {
                           </div>
 
                           {/* Row 2: Protocol / Nested Leaf + Single-Node Delay Test Button */}
-                          <div class="flex items-center justify-between gap-2 text-[10.5px]">
+                          <div class="flex items-center justify-between gap-2 text-micro">
                             <div class="flex items-center gap-1 min-w-0">
                               <span
                                 class="shrink-0"
@@ -495,7 +495,7 @@ export function ProxyGroupSection(props: ProxyGroupSectionProps) {
                                 fallback={
                                   <Show when={!nested() && nodeInfo()?.udp}>
                                     <span
-                                      class="px-1 py-0.5 rounded text-[9.5px] font-medium shrink-0 leading-none"
+                                      class="px-1 py-0.5 rounded text-micro font-medium shrink-0 leading-none"
                                       style={{
                                         background: "var(--surface-control)",
                                         color: "var(--label-tertiary)",
@@ -522,7 +522,7 @@ export function ProxyGroupSection(props: ProxyGroupSectionProps) {
                               when={!isBuiltinNode(delayTestTarget())}
                               fallback={
                                 <span
-                                  class="text-[10.5px] tabular-nums"
+                                  class="text-micro tabular-nums"
                                   style={{ color: "var(--label-tertiary)" }}
                                 >
                                   --
@@ -537,7 +537,7 @@ export function ProxyGroupSection(props: ProxyGroupSectionProps) {
                                   e.stopPropagation();
                                   void handleTestSingleNode(delayTestTarget());
                                 }}
-                                class="min-w-[54px] text-right px-1.5 py-0.5 -mr-1.5 rounded-md font-medium tabular-nums cursor-pointer hover:bg-[var(--surface-control)] transition-colors inline-flex items-center justify-end shrink-0"
+                                class="min-w-[54px] text-right pl-1.5 py-0.5 rounded-md font-medium tabular-nums cursor-pointer hover:bg-[var(--surface-control)] transition-colors inline-flex items-center justify-end shrink-0"
                                 style={{ color: delayColor(delay()) }}
                               >
                                 <Show
@@ -563,7 +563,7 @@ export function ProxyGroupSection(props: ProxyGroupSectionProps) {
 
                 <Show when={remainingCount() > 0}>
                   <div
-                    class="mt-2.5 pt-2 border-t flex items-center justify-between gap-2 text-[11.5px] tabular-nums"
+                    class="mt-2.5 pt-2 border-t flex items-center justify-between gap-2 text-control tabular-nums"
                     style={{ "border-color": "var(--separator-subtle)" }}
                   >
                     <span style={{ color: "var(--label-tertiary)" }}>

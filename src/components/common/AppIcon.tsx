@@ -158,7 +158,7 @@ export function AppIcon(props: AppIconProps) {
           <Match when={kind() === "letter"}>
             <div
               style={{ width: `${px()}px`, height: `${px()}px` }}
-              class={`shrink-0 rounded-[6px] flex items-center justify-center text-[11px] font-semibold ${tintFor(
+              class={`shrink-0 rounded-[6px] flex items-center justify-center text-micro font-semibold ${tintFor(
                 displayName() ?? ""
               )}`}
             >

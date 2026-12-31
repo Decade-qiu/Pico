@@ -151,17 +151,17 @@ export function CoreSettings() {
     }
   }
   return (
-    <section class="space-y-5 text-xs">
+    <section class="space-y-5 text-control">
       <div class="space-y-2">
         <div class="px-1 flex items-center justify-between">
-          <h2 class="text-[13px] font-semibold">
+          <h2 class="text-section font-semibold">
             {t("core.title")}
             <Show when={coreStatus()?.version}>
-              {(v) => <span class="ml-1.5 font-normal text-xs" style={muted}>{v()}</span>}
+              {(v) => <span class="ml-1.5 font-normal text-control" style={muted}>{v()}</span>}
             </Show>
           </h2>
           <Show when={pending()}>
-            <span class="inline-flex items-center gap-1 text-[11px]" style={muted}>
+            <span class="inline-flex items-center gap-1 text-control" style={muted}>
               <RefreshIcon class="w-3 h-3 animate-spin" />
               {t("core.working")}
             </span>
@@ -176,7 +176,7 @@ export function CoreSettings() {
             {/* Core Status Row */}
             <div class="macos-settings-row flex-wrap gap-3">
               <div class="min-w-0 space-y-1">
-                <div class="text-[13px] font-medium flex items-center gap-2 flex-wrap tabular-nums">
+                <div class="text-body font-medium flex items-center gap-2 flex-wrap tabular-nums">
                   <span
                     class="w-2 h-2 rounded-full shrink-0"
                     style={{
@@ -195,18 +195,18 @@ export function CoreSettings() {
                           : t("core.inactive")}
                   </span>
                   <Show when={coreStatus()?.port && !privacyMode()}>
-                    <code class="text-xs select-text font-mono" style={{ color: "var(--accent)" }}>
+                    <code class="text-control select-text font-mono" style={{ color: "var(--accent)" }}>
                       127.0.0.1:{coreStatus()?.port}
                     </code>
                   </Show>
                 </div>
                 <Show when={coreStatus()?.port && !coreStatus()?.localVerified}>
-                  <div class="text-[11px]" style={{ color: "var(--status-warn)" }}>
+                  <div class="text-control" style={{ color: "var(--status-warn)" }}>
                     {t("core.limited")}
                   </div>
                 </Show>
                 <Show when={coreStatus()?.statisticsOffline}>
-                  <div class="text-[11px]" style={{ color: "var(--status-danger)" }}>
+                  <div class="text-control" style={{ color: "var(--status-danger)" }}>
                     {t("core.offline")}
                   </div>
                 </Show>
@@ -249,9 +249,9 @@ export function CoreSettings() {
             <Show when={coreStatus()?.active}>
               <div class="macos-settings-row flex-wrap gap-3">
                 <div class="min-w-0">
-                  <div class="text-[13px] font-medium">{t("core.portLabel")}</div>
+                  <div class="text-body font-medium">{t("core.portLabel")}</div>
                   <Show when={sysproxyStatus()?.hasPendingRecovery}>
-                    <div class="mt-0.5 text-[11px]" style={{ color: "var(--status-danger)" }}>
+                    <div class="mt-0.5 text-control" style={{ color: "var(--status-danger)" }}>
                       {t("sysproxy.err.pendingRecovery")}
                     </div>
                   </Show>
@@ -287,7 +287,7 @@ export function CoreSettings() {
               {/* Process Attribution */}
               <div class="macos-settings-row flex-wrap gap-3">
                 <div class="min-w-0">
-                  <div class="text-[13px] font-medium">{t("core.processPref")}</div>
+                  <div class="text-body font-medium">{t("core.processPref")}</div>
                   <Show
                     when={
                       (appSettings().coreFindProcessMode ?? "always") === "profile" &&
@@ -295,7 +295,7 @@ export function CoreSettings() {
                       coreStatus()!.active!.processMode !== "always"
                     }
                   >
-                    <div class="mt-0.5 text-[11px]" style={{ color: "var(--status-warn)" }}>
+                    <div class="mt-0.5 text-control" style={{ color: "var(--status-warn)" }}>
                       {coreStatus()!.active!.processMode} · {t("core.processWarn")}
                     </div>
                   </Show>
@@ -372,7 +372,7 @@ export function CoreSettings() {
                       </div>
                       <Show when={d().issue}>
                         {(reason) => (
-                          <div class="text-[11px]" style={{ color: "var(--status-danger)" }}>
+                          <div class="text-control" style={{ color: "var(--status-danger)" }}>
                             {describeCoreError(reason())}
                           </div>
                         )}
@@ -453,10 +453,10 @@ export function CoreSettings() {
             <Show when={managed()}>
               <div class="macos-settings-row flex-wrap gap-3">
                 <div class="min-w-0 space-y-0.5">
-                  <div class="text-[13px] font-medium">{t("core.geoTitle")}</div>
+                  <div class="text-body font-medium">{t("core.geoTitle")}</div>
                   <Show when={geo()}>
                     {(status) => (
-                      <div class="space-y-0.5 text-[11.5px] tabular-nums" style={muted}>
+                      <div class="space-y-0.5 text-control tabular-nums" style={muted}>
                         <div class="flex flex-wrap gap-x-2.5 gap-y-0.5">
                           <For each={status().files.filter((file) => file.present)}>
                             {(file) => <span>{file.name} · {formatBytes(file.bytes)}</span>}

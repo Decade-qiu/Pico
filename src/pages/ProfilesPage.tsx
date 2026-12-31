@@ -517,7 +517,7 @@ export function ProfilesPage() {
                     <RouteIcon class="size-4 shrink-0" />
                     <span class="truncate">{t("profiles.tab.rules")}</span>
                     <Show when={(gSum()?.picoRulesCount ?? 0) > 0}>
-                      <span class="text-xs tabular-nums text-[var(--label-secondary)]">
+                      <span class="text-control tabular-nums text-[var(--label-secondary)]">
                         {gSum()!.picoRulesCount}
                       </span>
                     </Show>
@@ -549,7 +549,7 @@ export function ProfilesPage() {
                     <CommandIcon class="size-4 shrink-0" />
                     <span class="truncate">{t("profiles.tab.script")}</span>
                     <Show when={gSum()?.scriptNeedsAuth}>
-                      <span class="text-xs font-medium" style={{ color: "var(--status-warn)" }}>
+                      <span class="text-control font-medium" style={{ color: "var(--status-warn)" }}>
                         {t("profiles.auth")}
                       </span>
                     </Show>

@@ -207,11 +207,11 @@ export function CopyRuleMenu(props: CopyRuleMenuProps) {
               width: "224px",
               "z-index": 80,
             }}
-            class="macos-context-menu text-xs p-1.5 space-y-1.5"
+            class="macos-context-menu text-control p-1.5 space-y-1.5"
           >
             <div class="flex items-center justify-between gap-2 px-1.5 pt-0.5">
               <span
-                class="text-[10.5px] font-medium"
+                class="text-micro font-medium"
                 style={{ color: "var(--label-tertiary)" }}
               >
                 {t("ruleCopy.targetTitle")}
@@ -221,7 +221,7 @@ export function CopyRuleMenu(props: CopyRuleMenuProps) {
                   type="button"
                   data-active={ruleFormat() === "yaml"}
                   onClick={() => setRuleFormat("yaml")}
-                  class="macos-segmented-btn !px-1.5 !py-0.5 !text-[9.5px]"
+                  class="macos-segmented-btn !px-1.5 !py-0.5"
                 >
                   YAML
                 </button>
@@ -229,7 +229,7 @@ export function CopyRuleMenu(props: CopyRuleMenuProps) {
                   type="button"
                   data-active={ruleFormat() === "plain"}
                   onClick={() => setRuleFormat("plain")}
-                  class="macos-segmented-btn !px-1.5 !py-0.5 !text-[9.5px]"
+                  class="macos-segmented-btn !px-1.5 !py-0.5"
                 >
                   Plain
                 </button>
@@ -237,7 +237,7 @@ export function CopyRuleMenu(props: CopyRuleMenuProps) {
             </div>
 
             <div
-              class="px-1.5 py-1 rounded text-[10px] font-mono truncate"
+              class="px-1.5 py-1 rounded text-micro font-mono truncate"
               style={{
                 background: "var(--surface-subtle)",
                 color: "var(--label-secondary)",
@@ -256,7 +256,7 @@ export function CopyRuleMenu(props: CopyRuleMenuProps) {
                     class="w-full flex items-center justify-between gap-2 px-2 py-1.5 rounded-md text-left cursor-pointer hover:bg-blue-500 hover:text-white transition-colors"
                   >
                     <span class="font-medium truncate">{target}</span>
-                    <span class="text-[10px] opacity-70 font-mono shrink-0">
+                    <span class="text-micro opacity-70 font-mono shrink-0">
                       {target === "DIRECT"
                         ? "DIRECT"
                         : target === "PROXY"

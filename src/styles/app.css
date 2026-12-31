@@ -1,6 +1,36 @@
 @import "tailwindcss";
 @import "uplot/dist/uPlot.min.css";
 
+@theme {
+  --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display",
+    "PingFang SC", "Hiragino Sans GB", system-ui, sans-serif;
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+
+  --text-kpi: 22px;
+  --text-title: 15px;
+  --text-section: 14px;
+  --text-body: 13.5px;
+  --text-control: 12.5px;
+  --text-micro: 11px;
+}
+
+@layer base {
+  /* Keep the root rem unchanged for spacing, icons and layout. */
+  body {
+    font-size: var(--text-body);
+    line-height: 1.4;
+  }
+  b, strong {
+    font-weight: var(--font-weight-semibold);
+  }
+  th {
+    font-weight: var(--font-weight-medium);
+  }
+  small {
+    font-size: var(--text-micro);
+  }
+}
+
 @custom-variant dark (&:where([data-appearance="dark"], [data-appearance="dark"] *));
 
 :root {
@@ -16,6 +46,11 @@
   );
 }
 
+/* Leave room for English navigation labels and the live connection count. */
+html:lang(en) {
+  --sidebar-width: 196px;
+}
+
 html[data-platform="macos"]:not([data-fullscreen="true"]) {
   --topbar-toggle-start: calc(var(--traffic-light-end) + var(--topbar-toggle-gap));
 }
@@ -23,8 +58,7 @@ html[data-platform="macos"]:not([data-fullscreen="true"]) {
 :root,
 html[data-appearance="light"] {
   color-scheme: light;
-  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display",
-    "PingFang SC", "Hiragino Sans GB", sans-serif;
+  font-family: var(--font-sans);
 
   /* macOS Sequoia / Tahoe Native System Settings Light Palette */
   --surface-canvas: #ffffff;
@@ -920,9 +954,9 @@ html[data-vibrancy="on"] .app-topbar[data-collapsed="true"] .app-topbar-left {
   border: 0;
   padding: 3px 9px;
   border-radius: 6px;
-  font-size: 11.5px;
+  font-size: var(--text-control);
   line-height: 16px;
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
   color: var(--label-secondary);
   transition: background-color 140ms ease, color 140ms ease, box-shadow 140ms ease;
   cursor: pointer;
@@ -1128,6 +1162,19 @@ html[data-appearance="dark"] .macos-segmented-btn[data-active="true"] {
   }
 }
 
+/* Headers and rows share tracks so live rates never overlap totals. */
+.connection-grid {
+  display: grid;
+  grid-template-columns:
+    minmax(0, 1.4fr) minmax(0, 1.9fr) minmax(0, 0.9fr)
+    minmax(100px, 1fr) minmax(132px, 1.1fr);
+}
+
+.rule-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 5fr) minmax(0, 3fr) minmax(98px, 2fr) minmax(132px, 2fr);
+}
+
 /* Routing audit */
 .audit-page button:disabled {
   opacity: 0.4;
@@ -1138,8 +1185,8 @@ html[data-appearance="dark"] .macos-segmented-btn[data-active="true"] {
   padding: 13px 1px 11px;
   border-bottom: 2px solid transparent;
   color: var(--label-secondary);
-  font-size: 12.5px;
-  font-weight: 500;
+  font-size: var(--text-control);
+  font-weight: var(--font-weight-medium);
   cursor: pointer;
 }
 
@@ -1151,7 +1198,7 @@ html[data-appearance="dark"] .macos-segmented-btn[data-active="true"] {
 }
 
 .audit-search {
-  width: 220px;
+  width: 244px;
 }
 
 .audit-tooltip {
@@ -1166,7 +1213,7 @@ html[data-appearance="dark"] .macos-segmented-btn[data-active="true"] {
   box-shadow: var(--shadow-popover);
   pointer-events: none;
   overflow-wrap: anywhere;
-  font-size: 11.5px;
+  font-size: var(--text-control);
   line-height: 1.45;
 }
 .audit-summary {
@@ -1201,8 +1248,8 @@ html[data-appearance="dark"] .macos-segmented-btn[data-active="true"] {
 
 .audit-head {
   min-height: 33px;
-  font-size: 11px;
-  font-weight: 500;
+  font-size: var(--text-control);
+  font-weight: var(--font-weight-medium);
   color: var(--label-secondary);
   background: var(--surface-card);
   position: sticky;
@@ -1218,7 +1265,7 @@ html[data-appearance="dark"] .macos-segmented-btn[data-active="true"] {
 .audit-detail-state {
   border-top: 1px solid var(--separator-subtle);
   padding: 10px 12px 10px 32px;
-  font-size: 11px;
+  font-size: var(--text-control);
   color: var(--label-secondary);
 }
 .audit-detail-pager {
@@ -1228,13 +1275,13 @@ html[data-appearance="dark"] .macos-segmented-btn[data-active="true"] {
   gap: 8px;
   border-top: 1px solid var(--separator-subtle);
   padding: 6px 0;
-  font-size: 11px;
+  font-size: var(--text-control);
   color: var(--label-secondary);
 }
 .audit-detail-pager-compact {
   border-top: none;
   padding: 2px 0 0;
-  font-size: 10.5px;
+  font-size: var(--text-micro);
 }
 
 .audit-target {
@@ -1254,7 +1301,7 @@ html[data-appearance="dark"] .macos-segmented-btn[data-active="true"] {
   gap: 14px;
   min-height: 36px;
   padding-right: 12px;
-  font-size: 11.5px;
+  font-size: var(--text-control);
 }
 button.audit-member { padding-left: 32px; cursor: pointer; }
 .audit-actions {
@@ -1264,7 +1311,6 @@ button.audit-member { padding-left: 32px; cursor: pointer; }
   gap: 8px;
   min-width: 76px;
 }
-.audit-page strong { font-weight: 600; }
 
 /* App and domain detail drawer */
 .profile-overlay { background: rgb(0 0 0 / 18%); }
@@ -1284,8 +1330,8 @@ button.audit-member { padding-left: 32px; cursor: pointer; }
   gap: 5px;
   border-radius: 7px;
   padding: 6px 9px;
-  font-weight: 500;
-  font-size: 11.5px;
+  font-weight: var(--font-weight-medium);
+  font-size: var(--text-control);
   color: var(--label-secondary);
   background: var(--surface-control);
   cursor: pointer;
@@ -1293,7 +1339,7 @@ button.audit-member { padding-left: 32px; cursor: pointer; }
 .profile-action:first-child { color: var(--accent); background: var(--accent-soft); }
 .profile-action:hover { background: var(--surface-control-hover); }
 .profile-action:disabled { opacity: 0.5; cursor: default; }
-.profile-body strong { color: var(--label-primary); font-weight: 600; }
+.profile-body strong { color: var(--label-primary); }
 .profile-group { background: var(--surface-card); border-radius: 11px; }
 .profile-row { padding: 10px 13px; }
 .profile-row + .profile-row { border-top: 1px solid var(--separator); }
@@ -1337,6 +1383,6 @@ html[data-parked] body::before,
   height: 100vh;
   background: var(--surface-canvas);
   color: var(--label-tertiary);
-  font-size: 15px;
-  font-weight: 600;
+  font-size: var(--text-title);
+  font-weight: var(--font-weight-semibold);
 }

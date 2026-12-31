@@ -240,7 +240,7 @@ export function VibrancySidebar() {
         data-active={isActive()}
         title={collapsed() ? t(item.labelKey) : undefined}
         onClick={() => setActivePage(item.id)}
-        class={`macos-nav-btn flex items-center text-[13px] font-medium transition-colors cursor-pointer ${
+        class={`macos-nav-btn flex items-center text-body font-medium transition-colors cursor-pointer ${
           collapsed()
             ? "w-[42px] h-[42px] shrink-0 mx-auto justify-center rounded-[10px] relative"
             : "w-full justify-between px-2.5 py-1.5 rounded-lg"
@@ -257,7 +257,7 @@ export function VibrancySidebar() {
 
         <Show when={!collapsed() && item.badge}>
           <span
-            class="text-[11px] min-w-[22px] text-center px-1.5 py-0.2 rounded-full tabular-nums shrink-0"
+            class="text-micro min-w-[22px] text-center px-1.5 py-0.2 rounded-full tabular-nums shrink-0"
             style={{
               background: isActive() ? "rgba(255,255,255,0.22)" : "var(--surface-control)",
               color: isActive() ? "var(--accent-fg)" : "var(--label-secondary)",
@@ -269,7 +269,7 @@ export function VibrancySidebar() {
 
         <Show when={collapsed() && item.badge && count() > 0}>
           <span
-            class="absolute top-0.5 right-0.5 min-w-[16px] h-[16px] px-1 rounded-full text-[9.5px] leading-[16px] text-center tabular-nums font-semibold"
+            class="absolute top-0.5 right-0.5 min-w-[16px] h-[16px] px-1 rounded-full text-micro leading-[16px] text-center tabular-nums font-semibold"
             style={{
               background: isActive() ? "#ffffff" : "var(--accent)",
               color: isActive() ? "var(--accent)" : "var(--accent-fg)",
@@ -325,9 +325,9 @@ export function VibrancySidebar() {
         </div>
         <Show when={!collapsed()}>
           <div class="min-w-0 pointer-events-none">
-            <div class="text-[13.5px] font-semibold tracking-tight leading-none">Pico</div>
+            <div class="text-section font-semibold tracking-tight leading-none">Pico</div>
             <div
-              class="text-[10.5px] mt-1 flex items-center gap-1.5 leading-none"
+              class="text-micro mt-1 flex items-center gap-1.5 leading-none"
               style={{ color: "var(--label-secondary)" }}
             >
               <span
@@ -423,7 +423,7 @@ export function VibrancySidebar() {
                   disabled={isDisabled()}
                   title={tooltip()}
                   onClick={() => void toggleSystemProxyFromBar()}
-                  class={`flex items-center text-[12px] font-medium transition-colors cursor-pointer hover:bg-black/[0.04] dark:hover:bg-white/[0.05] disabled:opacity-45 disabled:cursor-not-allowed ${
+                  class={`flex items-center text-body font-medium transition-colors cursor-pointer hover:bg-black/[0.04] dark:hover:bg-white/[0.05] disabled:opacity-45 disabled:cursor-not-allowed ${
                     collapsed()
                       ? "w-[42px] h-[36px] shrink-0 mx-auto justify-center rounded-[10px] relative"
                       : "w-full justify-between px-2.5 py-1.5 rounded-lg"
@@ -441,7 +441,7 @@ export function VibrancySidebar() {
                   </div>
                   <Show when={!collapsed() && pillText()}>
                     <span
-                      class="px-1.5 py-0.2 rounded text-[10px] font-semibold shrink-0"
+                      class="px-1.5 py-0.2 rounded text-micro font-semibold shrink-0"
                       style={{
                         background:
                           isConflict() || isRepair()
@@ -550,7 +550,7 @@ export function VibrancySidebar() {
                   disabled={!canSwitchMode()}
                   title={quickToggleTooltip()}
                   onClick={handleQuickToggleMode}
-                  class="flex-1 min-w-0 flex items-center gap-2 pl-2.5 pr-1 py-1.5 rounded-l-lg text-[12px] font-medium text-left transition-colors cursor-pointer hover:bg-black/[0.04] dark:hover:bg-white/[0.05] disabled:cursor-not-allowed"
+                  class="flex-1 min-w-0 flex items-center gap-2 pl-2.5 pr-1 py-1.5 rounded-l-lg text-body font-medium text-left transition-colors cursor-pointer hover:bg-black/[0.04] dark:hover:bg-white/[0.05] disabled:cursor-not-allowed"
                 >
                   <RoutingModeIcon mode={routingMode()} class="w-4 h-4 shrink-0" />
                   <span class="truncate">{t(activeModeOption().fullKey)}</span>
@@ -576,7 +576,7 @@ export function VibrancySidebar() {
               <Show when={routingModeError()}>
                 {(err) => (
                   <div
-                    class="px-2.5 py-1 rounded-md text-[10.5px] leading-tight truncate"
+                    class="px-2.5 py-1 rounded-md text-micro leading-tight truncate"
                     title={privacyMode() ? t("privacy.error") : err()}
                     style={{
                       background: "var(--status-danger-soft)",
@@ -595,7 +595,7 @@ export function VibrancySidebar() {
             type="button"
             onClick={togglePrivacyMode}
             title={`${t("privacy.toggleTooltip")} (⇧⌘P)`}
-            class={`flex items-center text-[12px] font-medium transition-colors cursor-pointer ${
+            class={`flex items-center text-body font-medium transition-colors cursor-pointer ${
               collapsed()
                 ? "w-[42px] h-[36px] shrink-0 mx-auto justify-center rounded-[10px]"
                 : "w-full justify-between px-2.5 py-1.5 rounded-lg"
@@ -613,7 +613,7 @@ export function VibrancySidebar() {
             </div>
             <Show when={!collapsed()}>
               <span
-                class="px-1.5 py-0.2 rounded text-[10px] font-semibold"
+                class="px-1.5 py-0.2 rounded text-micro font-semibold"
                 style={{
                   background: privacyMode() ? "var(--accent)" : "var(--surface-control)",
                   color: privacyMode() ? "var(--accent-fg)" : "var(--label-tertiary)",
@@ -657,7 +657,7 @@ export function VibrancySidebar() {
                   style={{ background: "var(--metric-down)" }}
                 />
                 <span
-                  class="text-[10px] font-semibold tracking-tight truncate"
+                  class="text-micro font-semibold tracking-tight truncate"
                   style={{ color: "var(--metric-down)" }}
                 >
                   {formatCompactBytes(latestTick().downRate)}
@@ -669,7 +669,7 @@ export function VibrancySidebar() {
                   style={{ background: "var(--metric-up)" }}
                 />
                 <span
-                  class="text-[10px] font-medium tracking-tight truncate opacity-90"
+                  class="text-micro font-medium tracking-tight truncate opacity-90"
                   style={{ color: "var(--metric-up)" }}
                 >
                   {formatCompactBytes(latestTick().upRate)}
@@ -686,10 +686,10 @@ export function VibrancySidebar() {
             }}
             class="w-full text-left p-2.5 rounded-xl space-y-1.5 cursor-pointer hover:bg-black/[0.045] dark:hover:bg-white/[0.055] transition-colors"
           >
-            <div class="space-y-1 tabular-nums text-[11px]">
+            <div class="space-y-1 tabular-nums text-micro">
               <div class="flex items-center justify-between gap-1">
                 <span
-                  class="flex items-center gap-1.5 text-[10.5px]"
+                  class="flex items-center gap-1.5 text-micro"
                   style={{ color: "var(--label-secondary)" }}
                 >
                   <span
@@ -707,7 +707,7 @@ export function VibrancySidebar() {
               </div>
               <div class="flex items-center justify-between gap-1">
                 <span
-                  class="flex items-center gap-1.5 text-[10.5px]"
+                  class="flex items-center gap-1.5 text-micro"
                   style={{ color: "var(--label-secondary)" }}
                 >
                   <span
@@ -726,7 +726,7 @@ export function VibrancySidebar() {
             </div>
 
             <div
-              class="flex items-center justify-between pt-1.5 border-t text-[10.5px] tabular-nums"
+              class="flex items-center justify-between pt-1.5 border-t text-micro tabular-nums"
               style={{
                 "border-color": "var(--separator)",
                 color: "var(--label-secondary)",
@@ -759,7 +759,7 @@ export function VibrancySidebar() {
             }}
           >
             <div
-              class="px-2 py-1 text-[10.5px] font-medium"
+              class="px-2 py-1 text-micro font-medium"
               style={{ color: "var(--label-tertiary)" }}
             >
               {t("mode.label")}
@@ -787,7 +787,7 @@ export function VibrancySidebar() {
                       </span>
                       <div class="min-w-0">
                         <div
-                          class="text-[12px] font-medium leading-snug"
+                          class="text-body font-medium leading-snug"
                           style={{
                             color: isActive() ? opt.accentColor : "var(--label-primary)",
                           }}
@@ -795,7 +795,7 @@ export function VibrancySidebar() {
                           {t(opt.fullKey)}
                         </div>
                         <div
-                          class="text-[10.5px] leading-snug"
+                          class="text-micro leading-snug"
                           style={{ color: "var(--label-tertiary)" }}
                         >
                           {t(opt.descKey)}

@@ -202,11 +202,10 @@ export function CodeEditor(props: {
               minHeight: "180px",
               background: "var(--surface-card)",
               color: "var(--label-primary)",
-              fontSize: "12.5px",
-              fontFamily:
-                'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace',
+              fontSize: "var(--text-control)",
             },
             ".cm-scroller": {
+              fontFamily: "var(--font-mono)",
               overflow: "auto",
             },
             ".cm-gutters": {
@@ -232,7 +231,7 @@ export function CodeEditor(props: {
               borderRadius: "4px",
               padding: "0 6px",
               margin: "0 4px",
-              fontSize: "11px",
+              fontSize: "var(--text-micro)",
             },
             ".cm-activeLineGutter": {
               background: "var(--surface-hover)",

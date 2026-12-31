@@ -207,8 +207,8 @@ function Target(props: {
         <ChevronRightIcon class={`size-3.5 shrink-0 text-[var(--label-tertiary)] transition-transform ${props.expanded ? "rotate-90" : ""}`} />
       </Show>
       <span class="min-w-0">
-        <AuditLabel class="block font-mono font-semibold text-[12.5px]" text={props.label} />
-        <span class="mt-1 flex items-center gap-1.5 text-[11px] text-[var(--label-secondary)]">
+        <AuditLabel class="block font-mono font-semibold text-control" text={props.label} />
+        <span class="mt-1 flex items-center gap-1.5 text-control text-[var(--label-secondary)]">
           {props.children}
         </span>
       </span>
@@ -225,7 +225,7 @@ function Exit(props: { item: IpGroupAuditItemDto | MatchFallbackAuditItemDto }) 
 
 function DetailButton(props: { onClick: () => void }) {
   return (
-    <button type="button" class="text-[11px] font-medium text-[var(--accent)] cursor-pointer hover:underline"
+    <button type="button" class="text-control font-medium text-[var(--accent)] cursor-pointer hover:underline"
       title={t("audit.viewDetail")} onClick={props.onClick}>
       {t("audit.viewDetail")}
     </button>
@@ -256,7 +256,7 @@ function UnknownSummary(props: {
         onClick={() => setOpen((v) => !v)}>
         <ChevronRightIcon class={`size-3.5 shrink-0 text-[var(--label-secondary)] transition-transform ${open() ? "rotate-90" : ""}`} />
         <span class="font-medium">{props.title}</span>
-        <span class="ml-auto flex items-center gap-3 text-[11px] text-[var(--label-secondary)]">
+        <span class="ml-auto flex items-center gap-3 text-control text-[var(--label-secondary)]">
           {props.children}
           <span>{t("audit.targetCount").replace("{n}", String(props.targetCount))}</span>
         </span>
@@ -406,7 +406,7 @@ function SplitSideColumn(props: {
         <span class="size-2 rounded-full shrink-0" style={{ background: props.color }} />
         <span>{props.title}</span>
         <Show when={(pathsPager.data()?.totalCount ?? 0) > SPLIT_DETAIL_PAGE_SIZE}>
-          <span class="font-normal text-[10.5px] text-[var(--label-tertiary)]">
+          <span class="font-normal text-micro text-[var(--label-tertiary)]">
             {t("audit.pathsCount").replace("{n}", String(pathsPager.data()!.totalCount))}
           </span>
         </Show>
@@ -414,21 +414,21 @@ function SplitSideColumn(props: {
       </div>
       <div class="space-y-2" aria-busy={pathsPager.loading()}>
         <Show when={pathsPager.error()}>
-          <div class="text-[11px] text-[var(--status-danger)]">
+          <div class="text-control text-[var(--status-danger)]">
             {t("audit.detailFailed")}
             <button type="button" class="ml-2 text-[var(--accent)] cursor-pointer hover:underline"
               onClick={pathsPager.retry}>{t("overview.retry")}</button>
           </div>
         </Show>
         <Show when={pathsPager.loading() && !pathsPager.data()}>
-          <div class="text-[11px] text-[var(--label-secondary)]">{t("audit.detailLoading")}</div>
+          <div class="text-control text-[var(--label-secondary)]">{t("audit.detailLoading")}</div>
         </Show>
         <Show when={pathsPager.data()}>
           {(res) => (
             <>
               <For each={res().paths}>
                 {(path) => (
-                  <div class="text-[11px]">
+                  <div class="text-control">
                     <div class="flex gap-2 items-center">
                       <span class="truncate font-mono" title={maskRule(path.ruleFull)}>{maskRule(path.ruleFull)}</span>
                       <span class="ml-auto shrink-0">{formatCompactBytes(path.totalBytes)}</span>
@@ -452,7 +452,7 @@ function SplitSideColumn(props: {
       <Show when={domainsPager.error() || (domainsPager.data()?.totalCount ?? 0) > 0}>
         <div class="pt-1.5 border-t border-[var(--separator-subtle)] space-y-1" aria-busy={domainsPager.loading()}>
           <Show when={domainsPager.error()}>
-            <div class="text-[11px] text-[var(--status-danger)]">
+            <div class="text-control text-[var(--status-danger)]">
               {t("audit.subdomains")}: {t("audit.detailFailed")}
               <button type="button" class="ml-2 text-[var(--accent)] cursor-pointer hover:underline"
                 onClick={domainsPager.retry}>{t("overview.retry")}</button>
@@ -461,7 +461,7 @@ function SplitSideColumn(props: {
           <Show when={domainsPager.data()}>
             {(res) => (
               <Show when={res().totalCount > 0}>
-                <div class="flex items-center justify-between gap-2 text-[10.5px] text-[var(--label-secondary)]">
+                <div class="flex items-center justify-between gap-2 text-micro text-[var(--label-secondary)]">
                   <span>
                     {t("audit.subdomains")}
                     <Show when={res().totalCount > 1}>
@@ -472,7 +472,7 @@ function SplitSideColumn(props: {
                 <div class="space-y-0.5">
                   <For each={res().targets}>
                     {(sub) => (
-                      <div class="flex items-center gap-2 text-[11px] text-[var(--label-secondary)]">
+                      <div class="flex items-center gap-2 text-control text-[var(--label-secondary)]">
                         <AuditLabel class="font-mono" text={maskDomain(sub.domain)} />
                         <span class="ml-auto shrink-0 text-[var(--label-tertiary)]">{formatCompactBytes(sub.totalBytes)}</span>
                       </div>
@@ -606,7 +606,7 @@ function RoutingTable(props: {
                   {item.concurrentSplit ? t("audit.concurrentBadge") : t("audit.temporalBadge")}
                 </Target>
                 <SourceApp item={item} />
-                <div class="text-[11px] max-w-44"
+                <div class="text-control max-w-44"
                   title={`${t("audit.proxySide")} ${formatBytes(item.proxyBytes)} · ${t("audit.directSide")} ${formatBytes(item.directBytes)}`}>
                   <div class="flex justify-between gap-2 font-medium">
                     <span class="text-[var(--list-down)]">{proxyShare}</span>
@@ -664,7 +664,7 @@ export function RoutingAuditPanel(props: {
   const detailCache = new Map<string, AuditDetailResponse>();
 
   return (
-    <div class="space-y-3 text-xs tabular-nums">
+    <div class="space-y-3 text-control tabular-nums">
       <Show when={props.data.ipUnknown?.unknownApp}>
         {(app) => (
           <UnknownSummary

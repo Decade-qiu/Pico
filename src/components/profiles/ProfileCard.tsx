@@ -103,7 +103,7 @@ export function ProfileCard(props: {
         onClick={() => props.act(bodyAction())}
       >
         <span
-          class="flex items-center gap-1.5 font-semibold text-[14px] min-w-0"
+          class="flex items-center gap-1.5 font-semibold text-section min-w-0"
           style={{ color: active() ? "var(--accent)" : undefined }}
         >
           <Show when={active()}>
@@ -144,7 +144,7 @@ export function ProfileCard(props: {
         <Show when={statusInfo()}>
           {(st) => (
             <button
-              class="sub-status truncate text-xs font-medium cursor-pointer"
+              class="sub-status truncate text-control font-medium cursor-pointer"
               title={
                 st().action === "activate"
                   ? t("profiles.authHint")

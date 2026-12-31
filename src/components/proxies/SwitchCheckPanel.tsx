@@ -123,7 +123,7 @@ export function SwitchCheckPanel() {
         onClick={() => {
           if (selectable) toggleOne(conn.id);
         }}
-        class={`px-3 py-2 flex items-center gap-2.5 text-xs border-b last:border-b-0 transition-colors ${
+        class={`px-3 py-2 flex items-center gap-2.5 text-control border-b last:border-b-0 transition-colors ${
           selectable ? "cursor-pointer hover:bg-black/[0.024] dark:hover:bg-white/[0.032]" : ""
         }`}
         style={{
@@ -148,20 +148,20 @@ export function SwitchCheckPanel() {
             <div class="font-medium truncate" title={appDisplay()}>
               {appDisplay()}
             </div>
-            <div class="text-[10px]" style={{ color: "var(--label-tertiary)" }}>
+            <div class="text-micro" style={{ color: "var(--label-tertiary)" }}>
               {conn.protocol}
             </div>
           </div>
 
           <div class="col-span-5 min-w-0">
-            <div class="font-mono text-[11px] truncate" title={targetDisplay()}>
+            <div class="font-mono text-control truncate" title={targetDisplay()}>
               {targetDisplay()}
             </div>
           </div>
 
           <div class="col-span-2 min-w-0">
             <span
-              class="inline-block max-w-full truncate px-1.5 py-0.5 rounded text-[10.5px] font-medium"
+              class="inline-block max-w-full truncate px-1.5 py-0.5 rounded text-micro font-medium"
               style={{
                 background: conn.isProxy ? "var(--accent-soft)" : "var(--surface-control)",
                 color: conn.isProxy ? "var(--accent)" : "var(--label-secondary)",
@@ -173,10 +173,10 @@ export function SwitchCheckPanel() {
           </div>
 
           <div class="col-span-2 text-right tabular-nums">
-            <div class="font-semibold text-[11px]">
+            <div class="font-semibold text-control">
               {formatBytes(conn.downBytes + conn.upBytes)}
             </div>
-            <div class="text-[9.5px] flex items-center justify-end gap-1">
+            <div class="text-micro flex items-center justify-end gap-1">
               <span style={{ color: "var(--list-down)" }}>
                 ↓{formatCompactBytes(conn.downBytes)}
               </span>
@@ -200,12 +200,12 @@ export function SwitchCheckPanel() {
             </div>
           </Show>
         }>
-        <section class="macos-card overflow-hidden text-xs">
+        <section class="macos-card overflow-hidden text-control">
           {/* Compact Top Banner */}
           <div class="px-4 py-2.5 flex flex-wrap items-center justify-between gap-2.5">
             <div class="flex flex-wrap items-center gap-2 min-w-0">
               <span
-                class="px-1.5 py-0.5 rounded text-[10px] font-semibold shrink-0"
+                class="px-1.5 py-0.5 rounded text-micro font-semibold shrink-0"
                 style={{
                   background: isInvalidated()
                     ? "var(--status-warn-soft)"
@@ -227,7 +227,7 @@ export function SwitchCheckPanel() {
               </span>
 
               <span
-                class="inline-flex items-center gap-1 text-[11px] min-w-0"
+                class="inline-flex items-center gap-1 text-control min-w-0"
                 style={{ color: "var(--label-secondary)" }}
               >
                 <Show when={sum().fromNode}>
@@ -250,7 +250,7 @@ export function SwitchCheckPanel() {
                 when={!isInvalidated()}
                 fallback={
                   <span
-                    class="inline-flex items-center gap-1 text-[11px] font-medium"
+                    class="inline-flex items-center gap-1 text-control font-medium"
                     style={{ color: "var(--status-warn)" }}
                   >
                     <WarningIcon class="w-3 h-3 shrink-0" />
@@ -263,7 +263,7 @@ export function SwitchCheckPanel() {
                 }
               >
                 <span
-                  class="text-[11px] tabular-nums"
+                  class="text-control tabular-nums"
                   style={{ color: "var(--label-secondary)" }}
                 >
                   · {t("proxies.switchCheck.staleCount").replace("{n}", String(staleCount()))}
@@ -293,7 +293,7 @@ export function SwitchCheckPanel() {
                     setSwitchCheckOpen(next);
                     if (next) void handleInspectSwitchConnections();
                   }}
-                  class="pico-btn !h-7 !text-[11px]"
+                  class="pico-btn !h-7"
                   data-active={switchCheckOpen()}
                 >
                   <span>
@@ -337,7 +337,7 @@ export function SwitchCheckPanel() {
                       type="button"
                       data-active={activeTab() === "stale"}
                       onClick={() => setActiveTab("stale")}
-                      class="macos-segmented-btn !py-0.5 !px-2.5 !text-[11px] tabular-nums"
+                      class="macos-segmented-btn !py-0.5 !px-2.5 tabular-nums"
                     >
                       {t("proxies.switchCheck.tabStale")} ({staleCount()})
                     </button>
@@ -345,18 +345,18 @@ export function SwitchCheckPanel() {
                       type="button"
                       data-active={activeTab() === "new"}
                       onClick={() => setActiveTab("new")}
-                      class="macos-segmented-btn !py-0.5 !px-2.5 !text-[11px] tabular-nums"
+                      class="macos-segmented-btn !py-0.5 !px-2.5 tabular-nums"
                     >
                       {t("proxies.switchCheck.tabNew")} ({newCount()})
                     </button>
                   </div>
-                  <span class="text-[10.5px]" style={{ color: "var(--label-tertiary)" }}>
+                  <span class="text-micro" style={{ color: "var(--label-tertiary)" }}>
                     {t("proxies.switchCheck.defaultKeepHint")}
                   </span>
                 </div>
 
                 <span
-                  class="text-[10.5px] tabular-nums"
+                  class="text-micro tabular-nums"
                   style={{ color: "var(--label-tertiary)" }}
                 >
                   {remainingMinText()}
@@ -366,7 +366,7 @@ export function SwitchCheckPanel() {
               {/* 2,000-entry Truncation Warning */}
               <Show when={isTruncated()}>
                 <div
-                  class="px-3 py-1.5 rounded-lg text-[11px] flex items-center gap-1.5"
+                  class="px-3 py-1.5 rounded-lg text-control flex items-center gap-1.5"
                   style={{
                     background: "var(--status-warn-soft)",
                     color: "var(--status-warn)",
@@ -380,7 +380,7 @@ export function SwitchCheckPanel() {
               {/* Stale Tab Actions Bar + Mandatory Two-Step Confirmation */}
               <Show when={activeTab() === "stale" && staleList().length > 0}>
                 <div class="flex flex-wrap items-center justify-between gap-2">
-                  <label class="inline-flex items-center gap-1.5 text-[11px] cursor-pointer select-none">
+                  <label class="inline-flex items-center gap-1.5 text-control cursor-pointer select-none">
                     <input
                       type="checkbox"
                       checked={allStaleSelected()}
@@ -398,7 +398,7 @@ export function SwitchCheckPanel() {
                     fallback={
                       <div class="flex items-center gap-2">
                         <span
-                          class="text-[11px] font-medium"
+                          class="text-control font-medium"
                           style={{ color: "var(--status-danger)" }}
                         >
                           {t("proxies.switchCheck.confirmPrompt").replace(
@@ -410,7 +410,7 @@ export function SwitchCheckPanel() {
                           type="button"
                           disabled={closing()}
                           onClick={() => setConfirmingClose(false)}
-                          class="px-2 py-1 rounded-md text-[11px] font-medium cursor-pointer"
+                          class="px-2 py-1 rounded-md text-control font-medium cursor-pointer"
                           style={{
                             background: "var(--surface-control)",
                             color: "var(--label-secondary)",
@@ -422,7 +422,7 @@ export function SwitchCheckPanel() {
                           type="button"
                           disabled={closing()}
                           onClick={() => void handleConfirmClose()}
-                          class="px-2.5 py-1 rounded-md text-[11px] font-medium text-white cursor-pointer disabled:opacity-50"
+                          class="px-2.5 py-1 rounded-md text-control font-medium text-white cursor-pointer disabled:opacity-50"
                           style={{ background: "var(--status-danger)" }}
                         >
                           {t("proxies.switchCheck.confirmAction")} ({selectedIds().length})
@@ -434,7 +434,7 @@ export function SwitchCheckPanel() {
                       type="button"
                       disabled={selectedIds().length === 0}
                       onClick={() => setConfirmingClose(true)}
-                      class="px-2.5 py-1 rounded-lg text-[11px] font-medium cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
+                      class="px-2.5 py-1 rounded-lg text-control font-medium cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
                       style={{
                         background: "var(--status-danger-soft)",
                         color: "var(--status-danger)",
@@ -461,7 +461,7 @@ export function SwitchCheckPanel() {
                       when={newList().length > 0}
                       fallback={
                         <div
-                          class="py-6 text-center text-[11.5px]"
+                          class="py-6 text-center text-control"
                           style={{ color: "var(--label-tertiary)" }}
                         >
                           {t("proxies.switchCheck.emptyNew")}
@@ -476,7 +476,7 @@ export function SwitchCheckPanel() {
                     when={staleList().length > 0}
                     fallback={
                       <div
-                        class="py-6 text-center text-[11.5px]"
+                        class="py-6 text-center text-control"
                         style={{ color: "var(--label-tertiary)" }}
                       >
                         {t("proxies.switchCheck.emptyStale")}

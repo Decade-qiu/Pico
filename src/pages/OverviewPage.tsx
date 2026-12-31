@@ -192,7 +192,7 @@ function createRankRows(source: () => DeltaRankItem[]) {
   const More = () => (
     <Show when={remaining() > 0}>
       <button type="button"
-        class="w-full py-2 text-xs font-medium cursor-pointer tabular-nums hover:bg-[var(--surface-subtle)]"
+        class="w-full py-2 text-control font-medium cursor-pointer tabular-nums hover:bg-[var(--surface-subtle)]"
         style={{ color: "var(--accent)" }}
         onClick={() => setLimit((n) => n + batchSize)}
       >
@@ -213,7 +213,7 @@ function RemainingTraffic(props: { page: DimensionListState }) {
   return (
     <Show when={!isLiveRingMode() && props.page.other}>
       {(other) => (
-        <div class="flex items-center gap-2 px-3.5 py-2.5 text-[11px] tabular-nums bg-[var(--surface-subtle)]">
+        <div class="flex items-center gap-2 px-3.5 py-2.5 text-control tabular-nums bg-[var(--surface-subtle)]">
           <span class="text-[var(--label-secondary)]">
             {t("rank.otherItems").replace("{n}", String(other().itemCount))}
           </span>
@@ -352,7 +352,7 @@ function DeltaPill(props: {
     <Show when={text()}>
       {(label) => (
         <span
-          class="tabular-nums text-[10.5px] font-medium whitespace-nowrap"
+          class="tabular-nums text-micro font-medium whitespace-nowrap"
           style={{ color: color() }}
           title={
             props.status === "limited"
@@ -371,11 +371,11 @@ function DeltaPill(props: {
 
 function KpiDeltaLine(props: { children: JSX.Element; throughNote?: string | null }) {
   return (
-    <div class="mt-1 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[10.5px] tabular-nums">
+    <div class="mt-1 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-micro tabular-nums">
       {props.children}
       <Show when={props.throughNote}>
         {(note) => (
-          <span class="text-[9.5px] truncate lg:max-xl:basis-full" style={{ color: "var(--label-tertiary)" }}>
+          <span class="text-micro truncate lg:max-xl:basis-full" style={{ color: "var(--label-tertiary)" }}>
             {note()}
           </span>
         )}
@@ -422,7 +422,7 @@ function KpiDeltaRow(props: {
             <Show when={suffixText()}>
               {(suf) => (
                 <span
-                  class="px-1 rounded text-[9.5px] font-medium"
+                  class="px-1 rounded text-micro font-medium"
                   style={{
                     background: d().status === "new" ? "var(--accent-soft)" : "var(--surface-control)",
                     color: d().status === "new" ? "var(--accent)" : "var(--label-secondary)",
@@ -450,7 +450,7 @@ function ProxyShareDeltaRow(props: { delta?: ProxyShareDeltaDto; throughNote?: s
         <Show
           when={pp() != null}
           fallback={
-            <span class="text-[10px] font-medium" style={{ color: "var(--label-tertiary)" }}>
+            <span class="text-micro font-medium" style={{ color: "var(--label-tertiary)" }}>
               {props.delta?.status === "unchanged" ? t("delta.unchanged") : t("delta.uncomparable")}
             </span>
           }
@@ -482,7 +482,7 @@ function SortToggle(props: {
         data-active={props.sort === "total"}
         onClick={() => props.onChange("total")}
         title={t("rank.sortTotal")}
-        class="macos-segmented-btn !py-0.5 !px-1.5 !text-[10.5px]"
+        class="macos-segmented-btn !py-0.5 !px-1.5"
       >
         {t("rank.sortTotalShort")}
       </button>
@@ -491,7 +491,7 @@ function SortToggle(props: {
         data-active={props.sort === "down"}
         onClick={() => props.onChange("down")}
         title={t("rank.sortDown")}
-        class="macos-segmented-btn !py-0.5 !px-1.5 !text-[10.5px]"
+        class="macos-segmented-btn !py-0.5 !px-1.5"
       >
         ↓
       </button>
@@ -500,7 +500,7 @@ function SortToggle(props: {
         data-active={props.sort === "up"}
         onClick={() => props.onChange("up")}
         title={t("rank.sortUp")}
-        class="macos-segmented-btn !py-0.5 !px-1.5 !text-[10.5px]"
+        class="macos-segmented-btn !py-0.5 !px-1.5"
       >
         ↑
       </button>
@@ -514,7 +514,7 @@ function SortToggle(props: {
           title={
             props.sort === "delta_asc" ? t("rank.sortDeltaAsc") : t("rank.sortDeltaDesc")
           }
-          class="macos-segmented-btn !py-0.5 !px-1.5 !text-[10.5px]"
+          class="macos-segmented-btn !py-0.5 !px-1.5"
         >
           {t("rank.sortDelta")}
           <Show when={isDelta()}>
@@ -1399,7 +1399,7 @@ export function OverviewPage() {
             when={!isFixedMode()}
             fallback={
               <span
-                class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10.5px] font-medium"
+                class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-micro font-medium"
                 style={{
                   background: "var(--surface-control)",
                   color: "var(--label-secondary)",
@@ -1417,7 +1417,7 @@ export function OverviewPage() {
                   ? `${t("filter.liveTooltip")} (${refreshSeconds()}s)`
                   : t("filter.pausedTooltip")
               }
-              class="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[10.5px] font-medium cursor-pointer transition-colors"
+              class="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-micro font-medium cursor-pointer transition-colors"
               style={{
                 background: isLiveActive()
                   ? "var(--status-ok-soft)"
@@ -1471,7 +1471,7 @@ export function OverviewPage() {
                 type="button"
                 onClick={openCommandPalette}
                 title={t("overview.searchButtonTooltip")}
-                class="inline-flex items-center gap-2 px-2.5 py-[4px] rounded-[8px] border text-[11.5px] cursor-pointer transition-colors hover:opacity-90 whitespace-nowrap"
+                class="inline-flex items-center gap-2 px-2.5 py-[4px] rounded-[8px] border text-control cursor-pointer transition-colors hover:opacity-90 whitespace-nowrap"
                 style={{
                   background: "var(--surface-control)",
                   "border-color": "var(--separator)",
@@ -1483,7 +1483,7 @@ export function OverviewPage() {
                   <span>{t("overview.searchButton")}</span>
                 </span>
                 <kbd
-                  class="px-1 py-0.2 rounded text-[9.5px] font-mono shrink-0"
+                  class="px-1 py-0.2 rounded text-micro font-mono shrink-0"
                   style={{
                     background: "var(--surface-elevated)",
                     color: "var(--label-tertiary)",
@@ -1533,7 +1533,7 @@ export function OverviewPage() {
       {/* Merged Second-Line Context, Compare, Coverage & Filter Strip */}
       <Show when={showContextStrip()}>
         <div
-          class="shrink-0 flex flex-wrap items-center justify-between gap-x-2.5 gap-y-1.5 px-5 py-2 border-b text-[11px]"
+          class="shrink-0 flex flex-wrap items-center justify-between gap-x-2.5 gap-y-1.5 px-5 py-2 border-b text-control"
           style={{
             background: "var(--surface-subtle)",
             "border-color": "var(--separator)",
@@ -1575,7 +1575,7 @@ export function OverviewPage() {
             {/* Clipped-to-now hint */}
             <Show when={!isLiveRingMode() && historySnap()?.range.isClippedToNow}>
               <span
-                class="px-1.5 py-0.2 rounded text-[10px]"
+                class="px-1.5 py-0.2 rounded text-micro"
                 style={{
                   background: "var(--surface-control)",
                   color: "var(--label-secondary)",
@@ -1671,7 +1671,7 @@ export function OverviewPage() {
 
             {/* Compare Suspend Reason */}
             <Show when={compareData() && !compareData()!.meta.comparable && !compareData()!.error}>
-              <span class="text-[10.5px]" style={{ color: "var(--status-warn)" }}>
+              <span class="text-micro" style={{ color: "var(--status-warn)" }}>
                 {suspendReasonText(compareData()!.meta.suspendReason)}
               </span>
             </Show>
@@ -1772,7 +1772,7 @@ export function OverviewPage() {
                   >
                     <For each={overflowChips()}>
                       {(chip) => (
-                        <div class="flex items-center justify-between gap-2 px-1.5 py-0.5 text-[11px]">
+                        <div class="flex items-center justify-between gap-2 px-1.5 py-0.5 text-control">
                           <span class="truncate">{formatChipText(chip)}</span>
                           <button
                             type="button"
@@ -1793,7 +1793,7 @@ export function OverviewPage() {
               <button
                 type="button"
                 onClick={clearAllChips}
-                class="text-[11px] font-medium cursor-pointer hover:underline ml-0.5"
+                class="text-control font-medium cursor-pointer hover:underline ml-0.5"
                 style={{ color: "var(--label-secondary)" }}
               >
                 {t("filter.clearAll")}
@@ -1817,7 +1817,7 @@ export function OverviewPage() {
                   type="button"
                   aria-expanded={coverageOpen()}
                   onClick={toggleCoveragePanel}
-                  class="inline-flex items-center gap-1.5 px-2 py-0.5 -mr-1 rounded-md text-[11px] font-medium cursor-pointer shrink-0 tabular-nums transition-colors hover:bg-black/[0.045] dark:hover:bg-white/[0.06]"
+                  class="inline-flex items-center gap-1.5 px-2 py-0.5 -mr-1 rounded-md text-control font-medium cursor-pointer shrink-0 tabular-nums transition-colors hover:bg-black/[0.045] dark:hover:bg-white/[0.06]"
                   style={{
                     background: coverageOpen() ? "var(--surface-control)" : undefined,
                     color: coverageOpen() ? "var(--label-primary)" : "var(--label-secondary)",
@@ -1841,7 +1841,7 @@ export function OverviewPage() {
       </Show>
 
       {/* Main Scrollable Content */}
-      <div ref={mainScrollRef} class="flex-1 overflow-y-auto px-5 py-4">
+      <div ref={mainScrollRef} class="@container flex-1 overflow-y-auto px-5 py-4">
         {/* Inline Expandable Coverage Details Panel */}
         <div
           class="coverage-disclosure"
@@ -1866,7 +1866,7 @@ export function OverviewPage() {
         {/* Warning / Error Banners */}
         <Show when={latestTick().findProcessOff}>
           <div
-            class="px-3.5 py-2 rounded-lg text-xs border"
+            class="px-3.5 py-2 rounded-lg text-control border"
             style={{
               background: "var(--status-warn-soft)",
               "border-color": "rgba(199, 119, 0, 0.25)",
@@ -1879,7 +1879,7 @@ export function OverviewPage() {
 
         <Show when={!isLiveRingMode() && historySnap()?.staleFlushTimeout}>
           <div
-            class="flex items-center gap-2 px-3.5 py-2 rounded-lg text-xs border"
+            class="flex items-center gap-2 px-3.5 py-2 rounded-lg text-control border"
             style={{
               background: "var(--status-warn-soft)",
               "border-color": "rgba(199, 119, 0, 0.25)",
@@ -1893,7 +1893,7 @@ export function OverviewPage() {
 
         <Show when={compareData()?.error}>
           <div
-            class="flex items-center justify-between gap-3 px-3.5 py-2 rounded-lg text-xs border"
+            class="flex items-center justify-between gap-3 px-3.5 py-2 rounded-lg text-control border"
             style={{
               background: "var(--status-warn-soft)",
               "border-color": "rgba(199, 119, 0, 0.25)",
@@ -1917,7 +1917,7 @@ export function OverviewPage() {
         <Show when={queryError()}>
           {(err) => (
             <div
-              class="flex items-center justify-between gap-3 px-3.5 py-2 rounded-lg text-xs border"
+              class="flex items-center justify-between gap-3 px-3.5 py-2 rounded-lg text-control border"
               style={{
                 background: "var(--status-danger-soft)",
                 "border-color": "rgba(217, 48, 37, 0.25)",
@@ -1941,7 +1941,7 @@ export function OverviewPage() {
 
         {/* TOP 4 INTERACTIVE KPI CARDS */}
         <div
-          class={`grid grid-cols-2 lg:grid-cols-4 gap-3 tabular-nums transition-opacity duration-150 ${
+          class={`grid grid-cols-2 @min-[880px]:grid-cols-4 gap-3 tabular-nums transition-opacity duration-150 ${
             showUserLoading() ? "opacity-70" : "opacity-100"
           }`}
         >
@@ -1956,7 +1956,7 @@ export function OverviewPage() {
             }}
             class="macos-card flex flex-col text-left p-3.5 cursor-pointer transition-all hover:opacity-100"
           >
-            <div class="flex items-center justify-between gap-2 text-[11px] font-medium">
+            <div class="flex items-center justify-between gap-2 text-control font-medium">
               <span style={{ color: "var(--label-secondary)" }}>
                 {t("overview.scopeTotal.proxy")}
               </span>
@@ -1968,12 +1968,12 @@ export function OverviewPage() {
               </Show>
             </div>
             <div
-              class="text-xl font-bold mt-1 tracking-tight"
+              class="text-kpi font-semibold mt-1 tracking-tight"
               style={{ color: "var(--list-down)" }}
             >
               {formatBytes(proxyTotal())}
             </div>
-            <div class="text-[11px] mt-1 flex items-center gap-2 font-medium">
+            <div class="text-micro mt-1 flex items-center gap-2 font-medium">
               <span style={{ color: "var(--list-down)" }}>↓ {formatBytes(proxyDown())}</span>
               <span style={{ color: "var(--label-tertiary)" }}>·</span>
               <span style={{ color: "var(--list-up)" }}>↑ {formatBytes(proxyUp())}</span>
@@ -1995,7 +1995,7 @@ export function OverviewPage() {
             }}
             class="macos-card flex flex-col text-left p-3.5 cursor-pointer transition-all hover:opacity-100"
           >
-            <div class="flex items-center justify-between gap-2 text-[11px] font-medium">
+            <div class="flex items-center justify-between gap-2 text-control font-medium">
               <span style={{ color: "var(--label-secondary)" }}>
                 {t("overview.scopeTotal.direct")}
               </span>
@@ -2007,12 +2007,12 @@ export function OverviewPage() {
               </Show>
             </div>
             <div
-              class="text-xl font-bold mt-1 tracking-tight"
+              class="text-kpi font-semibold mt-1 tracking-tight"
               style={{ color: "var(--label-primary)" }}
             >
               {formatBytes(directTotal())}
             </div>
-            <div class="text-[11px] mt-1 flex items-center gap-2 font-medium">
+            <div class="text-micro mt-1 flex items-center gap-2 font-medium">
               <span style={{ color: "var(--list-down)" }}>↓ {formatBytes(directDown())}</span>
               <span style={{ color: "var(--label-tertiary)" }}>·</span>
               <span style={{ color: "var(--list-up)" }}>↑ {formatBytes(directUp())}</span>
@@ -2035,7 +2035,7 @@ export function OverviewPage() {
             }}
             class="macos-card flex flex-col text-left p-3.5 cursor-pointer transition-all"
           >
-            <div class="flex items-center justify-between gap-2 text-[11px] font-medium">
+            <div class="flex items-center justify-between gap-2 text-control font-medium">
               <span style={{ color: "var(--label-secondary)" }}>
                 {t("overview.kpi.proxyShare")}
               </span>
@@ -2044,12 +2044,12 @@ export function OverviewPage() {
               </span>
             </div>
             <div
-              class="text-xl font-bold mt-1 tracking-tight"
+              class="text-kpi font-semibold mt-1 tracking-tight"
               style={{ color: "var(--label-primary)" }}
             >
               {proxyPct().toFixed(1)}%
             </div>
-            <div class="mt-1 flex h-[1lh] items-center text-[11px]">
+            <div class="mt-1 flex h-[1lh] items-center text-micro">
               <div
                 class="w-full h-1.5 rounded-full overflow-hidden"
                 style={{ background: "var(--rank-track)" }}
@@ -2071,12 +2071,12 @@ export function OverviewPage() {
 
           {/* Card 4: Interval Connections (strictly matching active scope) */}
           <div class="macos-card p-3.5">
-            <div class="flex items-center justify-between gap-2 text-[11px] font-medium">
+            <div class="flex items-center justify-between gap-2 text-control font-medium">
               <span style={{ color: "var(--label-secondary)" }}>
                 {t("overview.kpi.totalConns")}
               </span>
               <span
-                class="px-1.5 py-0.2 rounded text-[10px]"
+                class="px-1.5 py-0.2 rounded text-micro"
                 style={{
                   background: "var(--accent-soft)",
                   color: "var(--accent)",
@@ -2086,17 +2086,17 @@ export function OverviewPage() {
               </span>
             </div>
             <div
-              class="text-xl font-bold mt-1 tracking-tight"
+              class="text-kpi font-semibold mt-1 tracking-tight"
               style={{ color: "var(--label-primary)" }}
             >
               {totalConns().toLocaleString()}
             </div>
-            <div class="text-[11px] mt-1 flex items-center gap-2 font-medium truncate">
+            <div class="text-micro mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 font-medium">
               <span style={{ color: "var(--list-down)" }}>↓ {formatBytes(activeDown())}</span>
               <span style={{ color: "var(--label-tertiary)" }}>·</span>
               <span style={{ color: "var(--list-up)" }}>↑ {formatBytes(activeUp())}</span>
               <Show when={trafficScope() === "all" && rejectTotal() > 0}>
-                <span class="text-[10px]" style={{ color: "var(--label-tertiary)" }}>
+                <span class="text-micro" style={{ color: "var(--label-tertiary)" }}>
                   ({t("overview.inclReject")} {formatCompactBytes(rejectTotal())})
                 </span>
               </Show>
@@ -2181,11 +2181,11 @@ export function OverviewPage() {
               style={{ "border-color": "var(--separator)" }}
             >
               <div class="flex items-center gap-2 min-w-0">
-                <h2 class="text-[13px] font-semibold tracking-tight truncate">
+                <h2 class="text-section font-semibold tracking-tight truncate">
                   {t("overview.dim.app")}
                 </h2>
                 <span
-                  class="text-[11px] tabular-nums"
+                  class="text-micro tabular-nums"
                   style={{ color: "var(--label-tertiary)" }}
                 >
                   {rankCount(liveSnap()?.topApps, appDim().totalCount)}
@@ -2205,7 +2205,7 @@ export function OverviewPage() {
                 when={visibleApps().length > 0}
                 fallback={
                   <div
-                    class="h-full flex items-center justify-center text-xs"
+                    class="h-full flex items-center justify-center text-control"
                     style={{ color: "var(--label-tertiary)" }}
                   >
                     {t("overview.empty")}
@@ -2278,7 +2278,7 @@ export function OverviewPage() {
                               />
 
                               <div class="min-w-0 flex-1 space-y-1">
-                                <div class="flex items-center justify-between gap-2 text-xs">
+                                <div class="flex items-center justify-between gap-2 text-control">
                                   <div class="flex items-center gap-1 min-w-0">
                                     <span
                                       title={displayName()}
@@ -2321,7 +2321,7 @@ export function OverviewPage() {
                                       when={compareActiveComparable()}
                                       fallback={
                                         <span
-                                          class="text-[11px] w-[38px] text-right"
+                                          class="text-micro min-w-[7ch] text-right"
                                           style={{ color: "var(--label-tertiary)" }}
                                         >
                                           {(item.share * 100).toFixed(1)}%
@@ -2340,7 +2340,7 @@ export function OverviewPage() {
                                   </div>
                                 </div>
 
-                                <div class="flex items-center justify-between gap-2 text-[10.5px]">
+                                <div class="flex items-center justify-between gap-2 text-micro">
                                   <Show
                                     when={item.childCount > 0 && !isDayTier()}
                                     fallback={
@@ -2364,7 +2364,7 @@ export function OverviewPage() {
                                         e.stopPropagation();
                                         setExpandedAppId(expanded() ? null : item.id);
                                       }}
-                                      class="inline-flex items-center gap-1 px-1.5 py-0.2 -ml-1 rounded text-[10.5px] font-medium cursor-pointer transition-colors"
+                                      class="inline-flex items-center gap-1 px-1.5 py-0.2 -ml-1 rounded text-micro font-medium cursor-pointer transition-colors"
                                       style={{
                                         background: expanded()
                                           ? "var(--accent-soft)"
@@ -2429,7 +2429,7 @@ export function OverviewPage() {
                                   when={!appProcesses.loading || appProcesses.latest}
                                   fallback={
                                     <div
-                                      class="text-[11px] py-0.5"
+                                      class="text-control py-0.5"
                                       style={{ color: "var(--label-tertiary)" }}
                                     >
                                       {t("overview.loadingChildren")}
@@ -2440,7 +2440,7 @@ export function OverviewPage() {
                                     when={sortedAppProcesses().length > 0}
                                     fallback={
                                       <div
-                                        class="text-[11px] py-0.5"
+                                        class="text-control py-0.5"
                                         style={{ color: "var(--label-tertiary)" }}
                                       >
                                         {t("overview.noProcesses")}
@@ -2489,7 +2489,7 @@ export function OverviewPage() {
                                                   ? "var(--status-danger-soft)"
                                                   : undefined,
                                             }}
-                                            class="relative rounded-md px-2 py-1 text-[11px] space-y-1 cursor-pointer hover:bg-black/[0.03] dark:hover:bg-white/[0.045] transition-colors"
+                                            class="relative rounded-md px-2 py-1 text-control space-y-1 cursor-pointer hover:bg-black/[0.03] dark:hover:bg-white/[0.045] transition-colors"
                                           >
                                             <Show when={procState() !== null}>
                                               <span
@@ -2516,13 +2516,13 @@ export function OverviewPage() {
                                               </span>
                                               <div class="flex items-center gap-2 shrink-0 tabular-nums">
                                                 <span
-                                                  class="text-[10px] font-medium"
+                                                  class="text-micro font-medium"
                                                   style={{ color: "var(--list-down)" }}
                                                 >
                                                   ↓{formatCompactBytes(proc.downBytes)}
                                                 </span>
                                                 <span
-                                                  class="text-[10px] font-medium"
+                                                  class="text-micro font-medium"
                                                   style={{ color: "var(--list-up)" }}
                                                 >
                                                   ↑{formatCompactBytes(proc.upBytes)}
@@ -2531,7 +2531,7 @@ export function OverviewPage() {
                                                   {formatBytes(proc.totalBytes)}
                                                 </span>
                                                 <span
-                                                  class="w-[36px] text-right text-[10.5px]"
+                                                  class="min-w-[7ch] text-right text-micro"
                                                   style={{ color: "var(--label-tertiary)" }}
                                                 >
                                                   {(proc.share * 100).toFixed(1)}%
@@ -2582,11 +2582,11 @@ export function OverviewPage() {
               style={{ "border-color": "var(--separator)" }}
             >
               <div class="flex items-center gap-2 min-w-0">
-                <h2 class="text-[13px] font-semibold tracking-tight truncate">
+                <h2 class="text-section font-semibold tracking-tight truncate">
                   {t("overview.dim.domain")}
                 </h2>
                 <span
-                  class="text-[11px] tabular-nums"
+                  class="text-micro tabular-nums"
                   style={{ color: "var(--label-tertiary)" }}
                 >
                   {rankCount(liveSnap()?.topDomains, domainDim().totalCount)}
@@ -2606,7 +2606,7 @@ export function OverviewPage() {
                 when={visibleDomains().length > 0}
                 fallback={
                   <div
-                    class="h-full flex items-center justify-center text-xs"
+                    class="h-full flex items-center justify-center text-control"
                     style={{ color: "var(--label-tertiary)" }}
                   >
                     {t("overview.empty")}
@@ -2669,11 +2669,11 @@ export function OverviewPage() {
                             </Show>
 
                             <div class="min-w-0 space-y-1">
-                              <div class="flex items-center justify-between gap-2 text-xs">
+                              <div class="flex items-center justify-between gap-2 text-control">
                                 <div class="flex items-center gap-1 min-w-0">
                                   <span
                                     title={domDisplay()}
-                                    class={`font-medium font-mono text-[11.5px] truncate ${
+                                    class={`font-medium font-mono text-control truncate ${
                                       state() === "exclude" ? "line-through opacity-65" : ""
                                     }`}
                                   >
@@ -2710,7 +2710,7 @@ export function OverviewPage() {
                                     when={compareActiveComparable()}
                                     fallback={
                                       <span
-                                        class="text-[11px] w-[38px] text-right"
+                                        class="text-micro min-w-[7ch] text-right"
                                         style={{ color: "var(--label-tertiary)" }}
                                       >
                                         {(item.share * 100).toFixed(1)}%
@@ -2729,7 +2729,7 @@ export function OverviewPage() {
                                 </div>
                               </div>
 
-                              <div class="flex items-center justify-between gap-2 text-[10.5px]">
+                              <div class="flex items-center justify-between gap-2 text-micro">
                                 <Show
                                   when={item.childCount > 0}
                                   fallback={
@@ -2748,7 +2748,7 @@ export function OverviewPage() {
                                       e.stopPropagation();
                                       setExpandedRootDomain(expanded() ? null : item.key);
                                     }}
-                                    class="inline-flex items-center gap-1 px-1.5 py-0.2 -ml-1 rounded text-[10.5px] font-medium cursor-pointer transition-colors"
+                                    class="inline-flex items-center gap-1 px-1.5 py-0.2 -ml-1 rounded text-micro font-medium cursor-pointer transition-colors"
                                     style={{
                                       background: expanded()
                                         ? "var(--accent-soft)"
@@ -2812,7 +2812,7 @@ export function OverviewPage() {
                                   when={!domainChildren.loading || domainChildren.latest}
                                   fallback={
                                     <div
-                                      class="text-[11px] py-0.5"
+                                      class="text-control py-0.5"
                                       style={{ color: "var(--label-tertiary)" }}
                                     >
                                       {t("overview.loadingChildren")}
@@ -2823,7 +2823,7 @@ export function OverviewPage() {
                                     when={sortedDomainChildren().length > 0}
                                     fallback={
                                       <div
-                                        class="text-[11px] py-0.5"
+                                        class="text-control py-0.5"
                                         style={{ color: "var(--label-tertiary)" }}
                                       >
                                         {t("overview.noSubdomains")}
@@ -2865,7 +2865,7 @@ export function OverviewPage() {
                                                   ? "var(--status-danger-soft)"
                                                   : undefined,
                                             }}
-                                            class="relative rounded-md px-2 py-1 text-[11px] space-y-1 cursor-pointer hover:bg-black/[0.03] dark:hover:bg-white/[0.045] transition-colors"
+                                            class="relative rounded-md px-2 py-1 text-control space-y-1 cursor-pointer hover:bg-black/[0.03] dark:hover:bg-white/[0.045] transition-colors"
                                           >
                                             <Show when={subState() !== null}>
                                               <span
@@ -2892,13 +2892,13 @@ export function OverviewPage() {
                                               </span>
                                               <div class="flex items-center gap-2 shrink-0 tabular-nums">
                                                 <span
-                                                  class="text-[10px] font-medium"
+                                                  class="text-micro font-medium"
                                                   style={{ color: "var(--list-down)" }}
                                                 >
                                                   ↓{formatCompactBytes(sub.downBytes)}
                                                 </span>
                                                 <span
-                                                  class="text-[10px] font-medium"
+                                                  class="text-micro font-medium"
                                                   style={{ color: "var(--list-up)" }}
                                                 >
                                                   ↑{formatCompactBytes(sub.upBytes)}
@@ -2907,7 +2907,7 @@ export function OverviewPage() {
                                                   {formatBytes(sub.totalBytes)}
                                                 </span>
                                                 <span
-                                                  class="w-[36px] text-right text-[10.5px]"
+                                                  class="min-w-[7ch] text-right text-micro"
                                                   style={{ color: "var(--label-tertiary)" }}
                                                 >
                                                   {(sub.share * 100).toFixed(1)}%
@@ -2963,11 +2963,11 @@ export function OverviewPage() {
             style={{ "border-color": "var(--separator)" }}
           >
             <div class="flex items-center gap-2">
-              <h2 class="text-[13px] font-semibold tracking-tight">
+              <h2 class="text-section font-semibold tracking-tight">
                 {t("overview.dim.rule")}
               </h2>
               <span
-                class="text-[11px] tabular-nums"
+                class="text-micro tabular-nums"
                 style={{ color: "var(--label-tertiary)" }}
               >
                 {rankCount(liveSnap()?.topRules, ruleDim().totalCount)}
@@ -2988,7 +2988,7 @@ export function OverviewPage() {
               when={visibleRules().length > 0}
               fallback={
                 <div
-                  class="flex-1 flex items-center justify-center text-xs"
+                  class="flex-1 flex items-center justify-center text-control"
                   style={{ color: "var(--label-tertiary)" }}
                 >
                   {t("overview.empty")}
@@ -2996,17 +2996,17 @@ export function OverviewPage() {
               }
             >
               <div
-                class="grid grid-cols-12 gap-3 px-4 py-1.5 text-[10.5px] font-medium border-b shrink-0"
+                class="rule-grid gap-3 px-4 py-1.5 text-control font-medium border-b shrink-0"
                 style={{
                   background: "var(--surface-subtle)",
                   "border-color": "var(--separator-subtle)",
                   color: "var(--label-tertiary)",
                 }}
               >
-                <div class="col-span-5">{t("overview.ruleCol.expr")}</div>
-                <div class="col-span-3">{t("overview.ruleCol.target")}</div>
-                <div class="col-span-2 text-right">{t("overview.ruleCol.split")}</div>
-                <div class="col-span-2 text-right">{t("overview.ruleCol.total")}</div>
+                <div>{t("overview.ruleCol.expr")}</div>
+                <div>{t("overview.ruleCol.target")}</div>
+                <div class="text-right">{t("overview.ruleCol.split")}</div>
+                <div class="text-right">{t("overview.ruleCol.total")}</div>
               </div>
 
               <div
@@ -3061,14 +3061,14 @@ export function OverviewPage() {
                           />
                         </Show>
 
-                        <div class="grid grid-cols-12 gap-3 items-center text-xs">
-                          <div class="col-span-5 flex items-center gap-1.5 min-w-0">
-                            <span class="font-medium font-mono text-[11.5px] truncate">
+                        <div class="rule-grid gap-3 items-center text-control">
+                          <div class="flex items-center gap-1.5 min-w-0">
+                            <span class="font-medium font-mono text-control truncate">
                               {ruleDisplay()}
                             </span>
                             <Show when={matchRule()}>
                               <span
-                                class="text-[10px] px-1.5 py-0.2 rounded shrink-0"
+                                class="text-micro px-1.5 py-0.2 rounded shrink-0"
                                 style={{
                                   background: "var(--status-warn-soft)",
                                   color: "var(--status-warn)",
@@ -3082,7 +3082,7 @@ export function OverviewPage() {
                                   e.stopPropagation();
                                   openAuditView("match_fallback");
                                 }}
-                                class="text-[10px] px-1.5 py-0.2 rounded shrink-0 cursor-pointer hover:underline"
+                                class="text-micro px-1.5 py-0.2 rounded shrink-0 cursor-pointer hover:underline"
                                 style={{
                                   background: "var(--accent-soft)",
                                   color: "var(--accent)",
@@ -3093,13 +3093,13 @@ export function OverviewPage() {
                             </Show>
                           </div>
 
-                          <div class="col-span-3 min-w-0">
+                          <div class="min-w-0">
                             <Show when={item.targetGroup}>
                               {(grp) => {
                                 const grpDisplay = () => maskTargetGroups(grp());
                                 return (
                                   <span
-                                    class="inline-flex items-center gap-1 max-w-full px-1.5 py-0.5 rounded text-[11px] font-medium truncate"
+                                    class="inline-flex items-center gap-1 max-w-full px-1.5 py-0.5 rounded text-micro font-medium truncate"
                                     style={{
                                       background:
                                         grp().toUpperCase() === "DIRECT"
@@ -3120,7 +3120,7 @@ export function OverviewPage() {
                             </Show>
                           </div>
 
-                          <div class="col-span-2 flex items-center justify-end gap-1.5 tabular-nums text-[10.5px] font-medium truncate">
+                          <div class="flex items-center justify-end gap-1.5 tabular-nums text-micro font-medium truncate">
                             <span style={{ color: "var(--list-down)" }}>
                               ↓{formatCompactBytes(item.downBytes)}
                             </span>
@@ -3129,7 +3129,7 @@ export function OverviewPage() {
                             </span>
                           </div>
 
-                          <div class="col-span-2 flex items-center justify-end gap-2 tabular-nums">
+                          <div class="flex items-center justify-end gap-2 tabular-nums">
                             <span class="font-semibold">
                               {formatBytes(
                                 ruleSort() === "down"
@@ -3143,7 +3143,7 @@ export function OverviewPage() {
                               when={compareActiveComparable()}
                               fallback={
                                 <span
-                                  class="text-[11px] w-[38px] text-right"
+                                  class="text-micro min-w-[7ch] text-right"
                                   style={{ color: "var(--label-tertiary)" }}
                                 >
                                   {(item.share * 100).toFixed(1)}%
@@ -3196,11 +3196,11 @@ export function OverviewPage() {
             style={{ "border-color": "var(--separator)" }}
           >
             <div class="flex items-center gap-2">
-              <h2 class="text-[13px] font-semibold tracking-tight">
+              <h2 class="text-section font-semibold tracking-tight">
                 {t("overview.dim.proxy")}
               </h2>
               <span
-                class="text-[11px] tabular-nums"
+                class="text-micro tabular-nums"
                 style={{ color: "var(--label-tertiary)" }}
               >
                 {rankCount(liveSnap()?.topProxies, proxyDim().totalCount)}
@@ -3218,7 +3218,7 @@ export function OverviewPage() {
                   type="button"
                   data-active={proxyMode() === "exit"}
                   onClick={() => setProxyMode("exit")}
-                  class="macos-segmented-btn !py-0.5 !px-2 !text-[11px]"
+                  class="macos-segmented-btn !py-0.5 !px-2"
                 >
                   {t("overview.mode.exitNode")}
                 </button>
@@ -3226,7 +3226,7 @@ export function OverviewPage() {
                   type="button"
                   data-active={proxyMode() === "group"}
                   onClick={() => setProxyMode("group")}
-                  class="macos-segmented-btn !py-0.5 !px-2 !text-[11px]"
+                  class="macos-segmented-btn !py-0.5 !px-2"
                 >
                   {t("overview.mode.entryGroup")}
                 </button>
@@ -3239,7 +3239,7 @@ export function OverviewPage() {
               when={visibleProxies().length > 0}
               fallback={
                 <div
-                  class="flex-1 flex items-center justify-center text-xs"
+                  class="flex-1 flex items-center justify-center text-control"
                   style={{ color: "var(--label-tertiary)" }}
                 >
                   {t("overview.empty")}
@@ -3334,7 +3334,7 @@ export function OverviewPage() {
                           }}
                           class="px-3 py-2 rounded-[10px] cursor-pointer transition-colors hover:opacity-95 space-y-1.5"
                         >
-                          <div class="flex items-center justify-between gap-2 text-xs">
+                          <div class="flex items-center justify-between gap-2 text-control">
                             <div class="flex items-center gap-1.5 min-w-0">
                               <span
                                 class="w-2 h-2 rounded-full shrink-0"
@@ -3350,7 +3350,7 @@ export function OverviewPage() {
                               </span>
                               <Show when={item.subLabel}>
                                 <span
-                                  class="text-[9.5px] px-1 py-0.2 rounded shrink-0"
+                                  class="text-micro px-1 py-0.2 rounded shrink-0"
                                   style={{
                                     background: "var(--surface-control)",
                                     color: "var(--label-secondary)",
@@ -3364,7 +3364,7 @@ export function OverviewPage() {
                               when={compareActiveComparable()}
                               fallback={
                                 <span
-                                  class="text-[11px] tabular-nums shrink-0"
+                                  class="text-micro tabular-nums shrink-0"
                                   style={{ color: "var(--label-tertiary)" }}
                                 >
                                   {(item.share * 100).toFixed(1)}%
@@ -3379,7 +3379,7 @@ export function OverviewPage() {
                               />
                             </Show>
                           </div>
-                          <div class="flex items-center justify-between gap-2 text-[10.5px] tabular-nums">
+                          <div class="flex items-center justify-between gap-2 text-micro tabular-nums">
                             <span class="font-semibold">
                               {formatBytes(
                                 proxySort() === "down"
@@ -3434,11 +3434,11 @@ export function OverviewPage() {
               top: `${menu().y}px`,
               "z-index": 50,
             }}
-            class="macos-context-menu text-xs"
+            class="macos-context-menu text-control"
             onClick={(e) => e.stopPropagation()}
           >
             <div
-              class="px-2.5 py-1 text-[10.5px] font-medium truncate border-b mb-1 max-w-[200px]"
+              class="px-2.5 py-1 text-micro font-medium truncate border-b mb-1 max-w-[200px]"
               style={{
                 color: "var(--label-tertiary)",
                 "border-color": "var(--separator)",
