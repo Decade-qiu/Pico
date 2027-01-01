@@ -3,7 +3,6 @@ import { createSignal } from "solid-js";
 export type Locale = "zh" | "en";
 
 const zh = {
-  "core.unverified": "无法安全验证候选配置的回环转发，已保留原配置。请确保规则中包含本机直连（如 IP-CIDR,127.0.0.0/8,DIRECT 或 GEOIP,LAN,DIRECT）。",
   "core.title": "内置 Mihomo",
   "diagnostics.title": "启动诊断",
   "diagnostics.empty": "暂无启动记录",
@@ -82,8 +81,6 @@ const zh = {
   "core.resume": "启用上次配置",
   "core.working": "处理中…",
   "core.import": "导入配置",
-  "core.verified": "回环转发已验证。未探测公网出口。",
-  "core.limited": "已验证端口归属和 SOCKS 握手。实际出口待验证。",
   "core.offline": "统计离线，代理控制仍可用。",
   "core.logs": "启动诊断（最近 12 条）",
   "core.repair": "无法读取当前设置。请保留原文件，从备份恢复 settings.json 后重启。",
@@ -933,7 +930,6 @@ const zh = {
   "sysproxy.notice.guard_paused_after_wake": "系统唤醒后检测到代理配置变化，守护已暂停。",
   "sysproxy.notice.guard_paused_network_change": "网络服务或系统代理发生变化，守护已暂停。",
   "sysproxy.notice.guard_paused_conflict": "检测到外部修改，守护已暂停。",
-  "sysproxy.notice.auto_enable_skipped_unverified": "当前配置仅通过受限本地验证，已跳过启动自动开启系统代理；请确认后手动开启。",
   "sysproxy.err.coreNotReady": "内置内核未就绪或尚未验证，无法接管系统代理。",
   "sysproxy.err.noService": "未找到可用的活动网络服务。",
   "sysproxy.err.permission": "写入系统代理权限不足，已保持原有设置不变。",
@@ -1179,7 +1175,6 @@ const zh = {
 export type I18nKey = keyof typeof zh;
 
 const en: Record<I18nKey, string> = {
-  "core.unverified": "Could not verify local forwarding safely. Kept the previous profile. Ensure rules route loopback traffic directly (e.g. IP-CIDR,127.0.0.0/8,DIRECT or GEOIP,LAN,DIRECT).",
   "core.title": "Built-in Mihomo",
   "diagnostics.title": "Startup diagnostics",
   "diagnostics.empty": "No startup records yet",
@@ -1258,8 +1253,6 @@ const en: Record<I18nKey, string> = {
   "core.resume": "Start saved profile",
   "core.working": "Working…",
   "core.import": "Import profile",
-  "core.verified": "Loopback forwarding verified. Public exits have not been probed.",
-  "core.limited": "Port ownership and SOCKS handshake verified. Exit unverified.",
   "core.offline": "Statistics offline. Proxy controls remain available.",
   "core.logs": "Startup diagnostics (last 12)",
   "core.repair": "Settings could not be read. Keep the original file, restore settings.json from a backup and restart.",
@@ -2097,7 +2090,6 @@ const en: Record<I18nKey, string> = {
   "sysproxy.notice.guard_paused_after_wake": "Proxy change detected after system wake; Guard paused.",
   "sysproxy.notice.guard_paused_network_change": "Network service or proxy changed; Guard paused.",
   "sysproxy.notice.guard_paused_conflict": "External modification detected; Guard paused.",
-  "sysproxy.notice.auto_enable_skipped_unverified": "Automatic system proxy takeover was skipped because forwarding verification was limited; enable manually after confirming.",
   "sysproxy.err.coreNotReady": "Built-in core is not running or not verified yet.",
   "sysproxy.err.noService": "No active network service was found.",
   "sysproxy.err.permission": "Permission denied while writing system proxy. Original settings remain unchanged.",

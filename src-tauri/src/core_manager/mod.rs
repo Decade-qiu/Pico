@@ -42,7 +42,6 @@ pub struct Status {
     pub owner_conflict: bool,
     pub owner_orphan: bool,
     pub busy: bool,
-    pub local_verified: bool,
     pub error: Option<String>,
     pub statistics_offline: bool,
     pub can_return: bool,
@@ -96,7 +95,6 @@ impl Core {
                 owner_conflict: false,
                 owner_orphan: false,
                 busy: false,
-                local_verified: false,
                 error,
                 statistics_offline: false,
                 can_return: cfg.source == Source::Managed && !cfg.controller_url.is_empty(),
@@ -313,7 +311,7 @@ impl AppState {
         let prev_instance = self.core.status.read().instance.clone();
         let res = match self.version_bytes(active) {
             Ok(_) => match self.run_checked(&mut running, active, yaml_bytes).await {
-                Ok(local) => Ok(local),
+                Ok(()) => Ok(()),
                 Err(_) => {
                     if let Some(child) = running.take() {
                         child.stop().await;
@@ -324,13 +322,12 @@ impl AppState {
             Err(err) => Err(err),
         };
         match res {
-            Ok(local) => {
+            Ok(()) => {
                 if let Some(child) = running.as_ref() {
                     if prev_instance.as_deref() != Some(child.id.as_str()) {
-                        self.publish_version(active, child, local, draft);
+                        self.publish_version(active, child, draft);
                     } else {
                         self.display_mode(&active.mode);
-                        self.core.update(|s| s.local_verified = local);
                     }
                 }
                 Ok(())
@@ -507,7 +504,6 @@ impl AppState {
             s.source = source;
             s.instance = None;
             s.port = None;
-            s.local_verified = false;
             s.error = None;
             s.generation += 1;
         });
@@ -920,20 +916,6 @@ impl AppState {
                     },
                 };
                 let (mut v, bytes) = profile::render(root, d, port, force_always)?;
-                // Do not temporarily replace a working policy with one we
-                // already know we cannot safely probe. Port zero is a sentinel
-                // that skips specific destination-port rules for this check.
-                if old.is_some_and(|a| a.draft.id != v.draft.id) {
-                    let doc = serde_yaml::from_slice(&bytes).map_err(|_| "yaml")?;
-                    if !verify::allows_loopback_with_selected(
-                        &doc,
-                        &v.mode,
-                        0,
-                        Some(&choices.saved),
-                    ) {
-                        return Err("unverified".into());
-                    }
-                }
                 private_dir(&home.join("revisions").join(&v.id))?;
                 if let Some(active) = index.active.as_ref().filter(|a| a.draft.id == id) {
                     // Verify retained original profile and rehydrate verified provider snapshots
@@ -1091,17 +1073,13 @@ impl AppState {
         }
         let mut index_rollback_failed = false;
         let result = async {
-            let local = self
-                .run_checked_with_choices(
-                    &mut running,
-                    &v,
-                    &bytes,
-                    saved.as_ref().map(|_| &mut *choices),
-                )
-                .await?;
-            if !local && old.is_some_and(|a| a.draft.id != v.draft.id) {
-                return Err("unverified".into());
-            }
+            self.run_checked_with_choices(
+                &mut running,
+                &v,
+                &bytes,
+                saved.as_ref().map(|_| &mut *choices),
+            )
+            .await?;
             let clear_draft = index.draft.as_ref().is_some_and(|d| d.id == v.draft.id);
             if clear_draft {
                 next.draft = None;
@@ -1164,7 +1142,7 @@ impl AppState {
                     return Err(e);
                 }
             }
-            self.publish_version(&v, running.as_ref().unwrap(), local, next.draft.clone());
+            self.publish_version(&v, running.as_ref().unwrap(), next.draft.clone());
             Ok(())
         }
         .await;
@@ -1199,13 +1177,8 @@ impl AppState {
                     self.run_checked(&mut running, old, &bytes).await
                 }
                 .await;
-                if let Ok(local) = recovery {
-                    self.publish_version(
-                        old,
-                        running.as_ref().unwrap(),
-                        local,
-                        index.draft.clone(),
-                    );
+                if recovery.is_ok() {
+                    self.publish_version(old, running.as_ref().unwrap(), index.draft.clone());
                     if index_rollback_failed {
                         // Attempt to record explicit `rollbackPending: true`; even if sustained
                         // storage failure prevents writing this marker, the original pre-commit
@@ -1289,7 +1262,7 @@ impl AppState {
         slot: &mut Option<Running>,
         v: &Version,
         bytes: &[u8],
-    ) -> Result<bool> {
+    ) -> Result<()> {
         self.run_checked_with_choices(slot, v, bytes, None).await
     }
 
@@ -1299,7 +1272,7 @@ impl AppState {
         v: &Version,
         bytes: &[u8],
         choices: Option<&mut verify::ProfileSelections>,
-    ) -> Result<bool> {
+    ) -> Result<()> {
         let root = &self.app_data_dir;
         let path = runtime(&root.join("mihomo"), &v.id);
         checked_bytes(&path, &v.yaml_hash)?;
@@ -1329,7 +1302,7 @@ impl AppState {
         } else {
             *slot = Some(process::start(root, v, &startup, self.core.exited.clone()).await?);
         }
-        let verified = tokio::time::timeout(
+        tokio::time::timeout(
             Duration::from_secs(12),
             verify::running(slot.as_ref().unwrap(), v, bytes, choices),
         )
@@ -1338,10 +1311,10 @@ impl AppState {
         // Use verified readiness even when the profile suppresses info output.
         process::record(&startup, "ipc");
         process::record(&startup, "mixed_ready");
-        Ok(verified)
+        Ok(())
     }
 
-    fn publish_version(&self, v: &Version, child: &Running, local: bool, draft: Option<Draft>) {
+    fn publish_version(&self, v: &Version, child: &Running, draft: Option<Draft>) {
         if self.core.status.read().instance.as_ref() != Some(&child.id) {
             self.change_endpoint(Some(child.endpoint.clone()), Source::Managed);
         }
@@ -1356,7 +1329,6 @@ impl AppState {
             s.candidate_port = None;
             s.owner_conflict = false;
             s.owner_orphan = false;
-            s.local_verified = local;
             s.active = Some(v.draft.clone());
             s.draft = draft;
             s.can_return = can_return;
@@ -1402,9 +1374,6 @@ impl AppState {
                 return Err("rollback_failed".into());
             }
             return Err(err);
-        }
-        if e.ipc.is_some() && !before.eq_ignore_ascii_case(mode) {
-            self.core.update(|s| s.local_verified = false);
         }
         self.display_mode(mode);
         Ok(())
@@ -1602,7 +1571,7 @@ impl AppState {
                 &serde_json::json!({"old":index.active.as_ref().map(|v|&v.id),"new":prev.id,"serial":index.serial}),
             )?;
             let run_res = async {
-                let local = self.run_checked(&mut running, &prev, &bytes).await?;
+                self.run_checked(&mut running, &prev, &bytes).await?;
                 let mut next = index.clone();
                 next.active = Some(prev.clone());
                 next.previous = None;
@@ -1610,7 +1579,7 @@ impl AppState {
                 // Never tear down a recovered core because its catalog is
                 // unavailable. Reconciliation retries on the next catalog read.
                 let _ = crate::profiles::bind_active(root, &prev.draft.id);
-                self.publish_version(&prev, running.as_ref().unwrap(), local, next.draft.clone());
+                self.publish_version(&prev, running.as_ref().unwrap(), next.draft.clone());
                 Ok::<Index, String>(next)
             }
             .await;
@@ -1703,15 +1672,11 @@ impl AppState {
                     && !self.sysproxy.has_pending_recovery()
                     && status.instance.is_some()
                 {
-                    if status.local_verified {
-                        if let Some(port) = status.port {
-                            let _ = self
-                                .sysproxy
-                                .enable(port, cfg.sysproxy_bypass, None, true)
-                                .await;
-                        }
-                    } else {
-                        self.sysproxy.set_notice("auto_enable_skipped_unverified");
+                    if let Some(port) = status.port {
+                        let _ = self
+                            .sysproxy
+                            .enable(port, cfg.sysproxy_bypass, None, true)
+                            .await;
                     }
                 }
             }

@@ -1,6 +1,6 @@
 use super::{
     process::Running,
-    storage::{unique_id, Version},
+    storage::Version,
     Result,
 };
 use crate::mihomo::{
@@ -133,213 +133,6 @@ async fn socks(port: u16) -> std::io::Result<TcpStream> {
         return Err(std::io::ErrorKind::InvalidData.into());
     }
     Ok(conn)
-}
-
-fn ipv4_cidr_contains_loopback(cidr: &str) -> Option<bool> {
-    let (addr, prefix) = cidr.split_once('/')?;
-    let ip: Ipv4Addr = addr.trim().parse().ok()?;
-    let prefix: u8 = prefix.trim().parse().ok()?;
-    if prefix > 32 {
-        return None;
-    }
-    let mask = if prefix == 0 {
-        0u32
-    } else {
-        !0u32 << (32 - prefix)
-    };
-    Some((u32::from(ip) & mask) == (u32::from(HOST) & mask))
-}
-
-fn dst_port_matches(spec: &str, port: u16) -> Option<bool> {
-    let mut matched = false;
-    for part in spec.split('/').map(str::trim) {
-        if part.is_empty() {
-            return None;
-        }
-        if let Some((start, end)) = part.split_once('-') {
-            let lo: u16 = start.trim().parse().ok()?;
-            let hi: u16 = end.trim().parse().ok()?;
-            if lo > hi {
-                return None;
-            }
-            // Port 0 is the pre-bind sentinel; never assume a range cannot cover
-            // the ephemeral listener we will bind later.
-            if port == 0 {
-                return None;
-            }
-            if (lo..=hi).contains(&port) {
-                matched = true;
-            }
-        } else {
-            let p: u16 = part.parse().ok()?;
-            if port != 0 && p == port {
-                matched = true;
-            }
-        }
-    }
-    Some(matched)
-}
-
-fn policy_resolves_to_direct(
-    doc: &serde_yaml::Value,
-    policy: &str,
-    selected: Option<&std::collections::BTreeMap<String, String>>,
-) -> bool {
-    let mut current = policy.trim();
-    let mut visited = std::collections::HashSet::new();
-    for _ in 0..8 {
-        if current.eq_ignore_ascii_case("DIRECT") {
-            return true;
-        }
-        if !visited.insert(current) {
-            return false;
-        }
-        let Some(groups) = doc["proxy-groups"].as_sequence() else {
-            return false;
-        };
-        let Some(group) = groups
-            .iter()
-            .find(|g| g["name"].as_str().is_some_and(|n| n == current))
-        else {
-            return false;
-        };
-        let Some(kind) = group["type"].as_str() else {
-            return false;
-        };
-        if !kind.eq_ignore_ascii_case("select") {
-            return false;
-        }
-        if !group["use"].is_null()
-            || group["include-all"].as_bool().unwrap_or(false)
-            || group["include-all-proxies"].as_bool().unwrap_or(false)
-            || group["include-all-providers"].as_bool().unwrap_or(false)
-        {
-            return false;
-        }
-        let next = selected
-            .and_then(|map| map.get(current).map(String::as_str))
-            .or_else(|| group["default-selected"].as_str())
-            .or_else(|| {
-                group["proxies"]
-                    .as_sequence()
-                    .and_then(|list| list.first())
-                    .and_then(serde_yaml::Value::as_str)
-            })
-            .map(str::trim);
-        match next {
-            Some(target) => current = target,
-            None => return false,
-        }
-    }
-    false
-}
-
-// Only send a nonce to our own TCP IPv4 loopback listener when the effective
-// rule is provably DIRECT. The probe uses SOCKS5 ATYP=IPv4 (empty Host) with a
-// random hex payload, so domain-only, IPv6-only, and UDP-only rules cannot
-// match it. Any ambiguous rule (e.g. classical/ipcidr RULE-SET, PROCESS-NAME,
-// or unknown GEOIP) conservatively returns false.
-#[cfg_attr(not(test), allow(dead_code))]
-pub(super) fn allows_loopback(doc: &serde_yaml::Value, mode: &str, port: u16) -> bool {
-    allows_loopback_with_selected(doc, mode, port, None)
-}
-
-pub(super) fn allows_loopback_with_selected(
-    doc: &serde_yaml::Value,
-    mode: &str,
-    port: u16,
-    selected: Option<&std::collections::BTreeMap<String, String>>,
-) -> bool {
-    if !mode.eq_ignore_ascii_case("rule") {
-        return mode.eq_ignore_ascii_case("direct");
-    }
-    for rule in doc["rules"].as_sequence().into_iter().flatten() {
-        let mut fields = rule.as_str().unwrap_or("").split(',').map(str::trim);
-        let Some(kind) = fields.next() else {
-            return false;
-        };
-        let kind = kind.to_ascii_uppercase();
-        match kind.as_str() {
-            "DOMAIN" | "DOMAIN-SUFFIX" | "DOMAIN-KEYWORD" | "DOMAIN-REGEX" | "DOMAIN-WILDCARD"
-            | "GEOSITE" | "IP-CIDR6" | "SRC-IP-CIDR6" => continue,
-            "RULE-SET" => {
-                let Some(name) = fields.next() else {
-                    return false;
-                };
-                if doc["rule-providers"][name]["behavior"]
-                    .as_str()
-                    .is_some_and(|b| b.eq_ignore_ascii_case("domain"))
-                {
-                    continue;
-                }
-                return false;
-            }
-            "NETWORK" => match (fields.next(), fields.next()) {
-                (Some(net), _) if net.eq_ignore_ascii_case("udp") => continue,
-                (Some(net), Some(policy)) if net.eq_ignore_ascii_case("tcp") => {
-                    return policy_resolves_to_direct(doc, policy, selected)
-                }
-                _ => return false,
-            },
-            "DST-PORT" => match (fields.next(), fields.next()) {
-                (Some(dst), Some(policy)) => match dst_port_matches(dst, port) {
-                    Some(false) => continue,
-                    Some(true) => return policy_resolves_to_direct(doc, policy, selected),
-                    None => return false,
-                },
-                _ => return false,
-            },
-            "IP-CIDR" | "SRC-IP-CIDR" => match (fields.next(), fields.next()) {
-                (Some(cidr), Some(policy)) => match ipv4_cidr_contains_loopback(cidr) {
-                    Some(false) => continue,
-                    Some(true) => return policy_resolves_to_direct(doc, policy, selected),
-                    None => return false,
-                },
-                _ => return false,
-            },
-            "GEOIP" => match (fields.next(), fields.next()) {
-                // Mihomo's GEOIP,LAN and GEOIP,PRIVATE check private + loopback IPs.
-                (Some(code), Some(policy))
-                    if code.eq_ignore_ascii_case("LAN") || code.eq_ignore_ascii_case("PRIVATE") =>
-                {
-                    return policy_resolves_to_direct(doc, policy, selected)
-                }
-                // Two-letter ISO country codes (e.g. CN, US) never contain 127.0.0.1.
-                (Some(code), Some(_))
-                    if code.len() == 2 && code.bytes().all(|b| b.is_ascii_alphabetic()) =>
-                {
-                    continue
-                }
-                _ => return false,
-            },
-            "MATCH" | "FINAL" => {
-                return fields
-                    .next()
-                    .is_some_and(|policy| policy_resolves_to_direct(doc, policy, selected));
-            }
-            _ => return false,
-        }
-    }
-    false
-}
-
-async fn loopback(mut conn: TcpStream, server: tokio::net::TcpListener) -> std::io::Result<()> {
-    let [a, b] = server.local_addr()?.port().to_be_bytes();
-    conn.write_all(&[5, 1, 0, 1, 127, 0, 0, 1, a, b]).await?;
-    let mut response = [0u8; 10];
-    conn.read_exact(&mut response).await?;
-    if response[1] != 0 {
-        return Err(std::io::ErrorKind::ConnectionRefused.into());
-    }
-    let token = unique_id();
-    conn.write_all(token.as_bytes()).await?;
-    let (mut peer, _) = server.accept().await?;
-    let mut received = [0; 64];
-    peer.read_exact(&mut received).await?;
-    if token.as_bytes() != received {
-        return Err(std::io::ErrorKind::InvalidData.into());
-    }
-    Ok(())
 }
 
 pub fn member(raw: &RawProxiesResp, group: &str, node: &str) -> Result<String> {
@@ -490,7 +283,7 @@ pub(super) async fn running(
     v: &Version,
     yaml: &[u8],
     choices: Option<&mut ProfileSelections>,
-) -> Result<bool> {
+) -> Result<()> {
     let e = &child.endpoint;
     let c = &e.client;
     let pid = child.pid;
@@ -594,31 +387,14 @@ pub(super) async fn running(
     if !cfg.mode.eq_ignore_ascii_case(&v.mode) {
         set_mode(e, &v.mode).await?
     }
-    let server = tokio::net::TcpListener::bind((HOST, 0))
+    tokio::time::timeout(Duration::from_secs(3), socks(port))
         .await
+        .map_err(|_| "probe_timeout")?
         .map_err(|_| "probe_failed")?;
-    let direct = allows_loopback_with_selected(
-        &doc,
-        &v.mode,
-        server.local_addr().map_err(|_| "probe_failed")?.port(),
-        Some(selected),
-    );
-    // Never send a self-test through an unknown proxy to its own localhost.
-    // Report the limited scope if the user's policy cannot prove a local path.
-    tokio::time::timeout(Duration::from_secs(3), async {
-        let stream = socks(port).await?;
-        if direct {
-            loopback(stream, server).await?
-        }
-        Ok::<(), std::io::Error>(())
-    })
-    .await
-    .map_err(|_| "probe_timeout")?
-    .map_err(|_| "probe_failed")?;
     if !child.alive() {
         return Err("child_exited".into());
     }
-    Ok(direct)
+    Ok(())
 }
 
 pub fn include_version() -> String {

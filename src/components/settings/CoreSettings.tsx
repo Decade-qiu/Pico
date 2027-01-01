@@ -46,7 +46,7 @@ export function describeCoreError(code: string) {
     pico_proxy_unavailable: "core.download", system_proxy_unavailable: "core.download", proxy_download: "core.download",
     profile_active: "core.failed", local_profile: "core.failed",
     rollback_failed: "core.rollback", storage: "core.storage", stale: "core.stale",
-    unverified: "core.unverified", rules_mismatch: "core.checkFailed", index_invalid: "core.storage", preflight: "core.checkFailed", preflight_timeout: "core.checkFailed",
+    rules_mismatch: "core.checkFailed", index_invalid: "core.storage", preflight: "core.checkFailed", preflight_timeout: "core.checkFailed",
     geo_update: "core.geoFailed", geo_invalid: "core.geoInvalid", geo_core_required: "core.geoNeedCore",
     invalid_name: "profiles.invalidName", invalid_interval: "profiles.invalidInterval",
   };
@@ -231,11 +231,6 @@ export function CoreSettings() {
                     </code>
                   </Show>
                 </div>
-                <Show when={coreStatus()?.port && !coreStatus()?.localVerified}>
-                  <div class="text-control" style={{ color: "var(--status-warn)" }}>
-                    {t("core.limited")}
-                  </div>
-                </Show>
                 <Show when={coreStatus()?.statisticsOffline}>
                   <div class="text-control" style={{ color: "var(--status-danger)" }}>
                     {t("core.offline")}

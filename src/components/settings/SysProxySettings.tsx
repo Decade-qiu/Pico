@@ -68,7 +68,6 @@ function describeNotice(code: string): string | null {
     guard_paused_after_wake: "sysproxy.notice.guard_paused_after_wake",
     guard_paused_network_change: "sysproxy.notice.guard_paused_network_change",
     guard_paused_conflict: "sysproxy.notice.guard_paused_conflict",
-    auto_enable_skipped_unverified: "sysproxy.notice.auto_enable_skipped_unverified",
   };
   return map[code] ? t(map[code]) : null;
 }

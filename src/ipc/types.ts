@@ -781,7 +781,6 @@ export interface CoreStatus {
   ownerConflict: boolean;
   ownerOrphan: boolean;
   busy: boolean;
-  localVerified: boolean;
   statisticsOffline: boolean;
   canReturn: boolean;
   diagnostics: string[];

@@ -290,10 +290,9 @@ async fn a3_reload_success_is_not_proof_of_port_ownership() {
                 .unwrap_err(),
             "port_owner"
         );
-        assert!(s
-            .run_checked(&mut slot, &old, &s.version_bytes(&old).unwrap())
+        s.run_checked(&mut slot, &old, &s.version_bytes(&old).unwrap())
             .await
-            .unwrap());
+            .unwrap();
         drop(slot);
         assert_eq!(active(root).id, old.id);
         request(old.port, echo.port, "").await;
@@ -349,8 +348,7 @@ proxy-groups: [{{name: route, type: select, use: [pool]}}]
 rules: ['IP-CIDR,127.0.0.0/8,DIRECT,no-resolve','RULE-SET,set,REJECT','MATCH,route']",
         proxies.port, rules.port
     );
-    let first = activate(&s, &config).await.unwrap();
-    assert!(first.local_verified);
+    activate(&s, &config).await.unwrap();
     let old = active(root);
     assert_eq!(old.caches.len(), 2);
     assert!(!root.join("unsafe").exists());
@@ -415,16 +413,7 @@ async fn a5_interrupted_commit_and_rollback() {
             .as_deref(),
         Some("missing_file")
     );
-    let prior_generation = s.core.generation();
-    assert_eq!(
-        activate(&s, "rules: ['MATCH,REJECT']")
-            .await
-            .err()
-            .as_deref(),
-        Some("unverified")
-    );
     let home = root.join("mihomo");
-    assert_eq!(s.core.generation(), prior_generation);
     let geo = home.join("geosite.dat");
     let candidate = "rules: ['GEOSITE,google,DIRECT','MATCH,REJECT']";
     let draft = s
@@ -834,7 +823,6 @@ rules:
     );
     let first = activate(&s, &config).await.unwrap();
     let old_port = first.port.unwrap();
-    assert!(first.local_verified);
     let e = s.core.target().unwrap();
     s.select_checked(&e, "route", "beta").await.unwrap();
     request(old_port, echo.port, "B").await;
@@ -896,82 +884,9 @@ rules:
 }
 
 #[tokio::test]
-async fn p0_allows_loopback_handles_real_rules_and_hot_reload() {
-    let parse_yaml = |s: &str| serde_yaml::from_str::<serde_yaml::Value>(s).unwrap();
-    let realistic = parse_yaml(
-        "rule-providers:
-  ads: { type: inline, behavior: domain, payload: ['+.ads.invalid'] }
-rules:
-  - DOMAIN,a.invalid,REJECT
-  - DOMAIN-SUFFIX,b.invalid,route
-  - DOMAIN-KEYWORD,kw,route
-  - GEOSITE,google,route
-  - RULE-SET,ads,REJECT
-  - IP-CIDR6,::1/128,DIRECT,no-resolve
-  - NETWORK,UDP,REJECT
-  - IP-CIDR,192.168.0.0/16,DIRECT,no-resolve
-  - DST-PORT,443,route
-  - GEOIP,LAN,DIRECT,no-resolve
-  - MATCH,route",
-    );
-    assert!(verify::allows_loopback(&realistic, "rule", 0));
-    assert!(verify::allows_loopback(&realistic, "rule", 12345));
-    assert!(!verify::allows_loopback(&realistic, "rule", 443));
-
-    // GEOIP country codes before GEOIP,LAN/PRIVATE and select groups defaulting to DIRECT.
-    let country_and_group = parse_yaml(
-        "proxy-groups:
-  - { name: DirectGroup, type: select, proxies: [DIRECT, p1] }
-  - { name: ProxyGroup, type: select, proxies: [p1, DIRECT] }
-rules:
-  - SRC-IP-CIDR,192.168.1.0/24,ProxyGroup
-  - GEOIP,CN,DirectGroup,no-resolve
-  - GEOIP,PRIVATE,DirectGroup,no-resolve
-  - MATCH,ProxyGroup",
-    );
-    assert!(verify::allows_loopback(&country_and_group, "rule", 0));
-    let mut switched = std::collections::BTreeMap::new();
-    switched.insert("DirectGroup".to_string(), "p1".to_string());
-    assert!(!verify::allows_loopback_with_selected(
-        &country_and_group,
-        "rule",
-        0,
-        Some(&switched)
-    ));
-    let no_loopback_rule = parse_yaml(
-        "rules:
-  - GEOIP,CN,DIRECT,no-resolve
-  - MATCH,ProxyGroup",
-    );
-    assert!(!verify::allows_loopback(&no_loopback_rule, "rule", 0));
-
-    // Classical/ipcidr rule-set or PROCESS-NAME before loopback rule must remain conservative.
-    let classical = parse_yaml(
-        "rule-providers:
-  mix: { type: inline, behavior: classical, payload: ['IP-CIDR,127.0.0.0/8,REJECT'] }
-rules:
-  - RULE-SET,mix,REJECT
-  - IP-CIDR,127.0.0.0/8,DIRECT,no-resolve
-  - MATCH,DIRECT",
-    );
-    assert!(!verify::allows_loopback(&classical, "rule", 0));
-    assert!(!verify::allows_loopback(
-        &parse_yaml("rules: ['PROCESS-NAME,curl,REJECT', 'MATCH,DIRECT']"),
-        "rule",
-        0
-    ));
-    assert!(!verify::allows_loopback(
-        &parse_yaml("rules: ['DST-PORT,1-65535,REJECT', 'MATCH,DIRECT']"),
-        "rule",
-        0
-    ));
-    assert!(!verify::allows_loopback(
-        &parse_yaml("rules: ['GEOIP,LAN,REJECT', 'MATCH,DIRECT']"),
-        "rule",
-        0
-    ));
-
-    // Verify hot reload against real Mihomo with leading DOMAIN + domain RULE-SET + GEOIP,LAN.
+async fn p0_hot_reload_handles_real_rules_without_loopback_restriction() {
+    // Verify hot reload against real Mihomo with leading DOMAIN + domain RULE-SET + GEOIP,LAN,
+    // and switching to a profile without any loopback direct rule.
     let dir = tempfile::tempdir().unwrap();
     let s = app(dir.path());
     let first = activate(&s, DIRECT).await.unwrap();
@@ -995,20 +910,14 @@ rules:
     );
     let second = activate(&s, &next_cfg).await.unwrap();
     assert_eq!(first.instance, second.instance);
-    assert!(second.local_verified);
     let runtime_yaml = s.read_active_runtime_yaml().unwrap();
     assert_eq!(runtime_yaml.port, second.port.unwrap());
     assert!(runtime_yaml.yaml.contains("bind-address: 127.0.0.1"));
     assert!(runtime_yaml.yaml.contains("GEOIP,LAN,DIRECT,no-resolve"));
     request(second.port.unwrap(), echo.port, "").await;
-    // Unverifiable policy still cannot overwrite a working profile.
-    assert_eq!(
-        activate(&s, "rules: ['MATCH,REJECT']")
-            .await
-            .err()
-            .as_deref(),
-        Some("unverified")
-    );
+    // Profiles without loopback direct rules can now hot-reload without being blocked.
+    let third = activate(&s, "rules: ['MATCH,REJECT']").await.unwrap();
+    assert_eq!(second.instance, third.instance);
     s.core.stop().await;
 }
 
@@ -1386,7 +1295,6 @@ rules:
         text_rules.port, geo_rules.port, echo.port
     );
     let status = activate(&s, &cfg).await.unwrap();
-    assert!(status.local_verified);
     // Geo files referenced inside the classical rule-provider must have been extracted offline.
     assert!(root.join("mihomo/Country.mmdb").is_file());
     assert!(root.join("mihomo/ASN.mmdb").is_file());
@@ -2067,7 +1975,7 @@ async fn find_process_mode_always_overrides_strict_and_resolves_real_process() {
 }
 
 #[tokio::test]
-async fn review_p1_port_change_blocked_by_restore_failed_and_auto_enable_requires_local_verified() {
+async fn review_p1_port_change_blocked_by_restore_failed_and_auto_enable_without_loopback_rule() {
     use crate::sysproxy_mgr::backend::{
         real_os_write_count, FaultInjection, ProxyStep, SimulatedBackend,
     };
@@ -2128,7 +2036,7 @@ async fn review_p1_port_change_blocked_by_restore_failed_and_auto_enable_require
     assert_eq!(migrated.port, Some(p2));
     s.core.stop().await;
 
-    // --- Finding #7: Startup auto-enable MUST NOT activate when local_verified is false ---
+    // --- Startup auto-enable activates even when profile has no loopback direct rule ---
     let dir2 = tempfile::tempdir().unwrap();
     let root2 = dir2.path();
     let sim2 = Arc::new(SimulatedBackend::with_state(
@@ -2141,8 +2049,7 @@ async fn review_p1_port_change_blocked_by_restore_failed_and_auto_enable_require
         sim2.clone(),
     );
     *s2.core.bundle.write() = Path::new(env!("CARGO_MANIFEST_DIR")).join("resources/geo");
-    let limited = activate(&s2, "rules: ['MATCH,REJECT']").await.unwrap();
-    assert!(!limited.local_verified);
+    activate(&s2, "rules: ['MATCH,REJECT']").await.unwrap();
     s2.core.stop().await;
 
     {
@@ -2158,16 +2065,14 @@ async fn review_p1_port_change_blocked_by_restore_failed_and_auto_enable_require
     );
     *s3.core.bundle.write() = Path::new(env!("CARGO_MANIFEST_DIR")).join("resources/geo");
     let sup = tokio::spawn(s3.clone().supervise());
-    until("limited core started", || s3.core.ready()).await;
-    tokio::time::sleep(Duration::from_millis(120)).await;
-    assert!(!s3.core.status().local_verified);
-    assert_eq!(s3.sysproxy.status().state, SysProxyDisplayState::Off);
-    assert!(!s3.sysproxy.status().desired);
-    assert_eq!(
-        s3.sysproxy.status().last_notice.as_deref(),
-        Some("auto_enable_skipped_unverified")
-    );
+    until("auto-enabled sysproxy", || {
+        s3.core.ready() && s3.sysproxy.status().state == SysProxyDisplayState::Active
+    })
+    .await;
+    assert!(s3.sysproxy.status().os_matches_pico);
+    assert!(s3.sysproxy.status().last_notice.is_none());
     s3.shutdown_tx.send_replace(true);
+    s3.sysproxy.begin_shutdown_and_restore().await.unwrap();
     s3.core.stop().await;
     let _ = sup.await;
     assert_eq!(real_os_write_count(), 0);
