@@ -64,6 +64,7 @@ fn main() {
             ),
             ("src/macos/about.m", None),
             ("src/macos/titlebar.m", None),
+            ("src/macos/webview.m", None),
             ("src/sysproxy_mgr/macos_sc.m", None),
             ("src/collector/macos_socket_pid.c", None),
         ] {

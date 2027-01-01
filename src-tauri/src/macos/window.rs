@@ -61,6 +61,8 @@ extern "C" {
         callback: extern "C" fn(bool),
     );
     fn pico_reapply_traffic_lights(ns_window: *mut std::ffi::c_void);
+    fn pico_prepare_webview_release(webview: *mut std::ffi::c_void);
+    fn pico_finish_webview_release();
 }
 
 #[cfg(target_os = "macos")]
@@ -283,6 +285,10 @@ fn schedule_release(app: AppHandle, ticket: u64) -> tauri::async_runtime::JoinHa
             if window.is_visible().unwrap_or(true) || !main.0.lock().release(ticket) {
                 return;
             }
+            #[cfg(target_os = "macos")]
+            let _ = window.with_webview(|view| unsafe {
+                pico_prepare_webview_release(view.inner());
+            });
             if let Err(err) = window.destroy() {
                 main.0.lock().phase = Phase::Hidden;
                 eprintln!("[pico] could not release hidden window: {err}");
@@ -373,6 +379,10 @@ pub fn show_or_create_main_window(app: &AppHandle) -> Result<(), String> {
             return;
         }
         if matches!(event, WindowEvent::Destroyed) {
+            #[cfg(target_os = "macos")]
+            unsafe {
+                pico_finish_webview_release();
+            }
             detach_main_window(&state);
             if main.0.lock().destroyed() && !state.explicit_quit.load(Ordering::SeqCst) {
                 let handle = handle.clone();

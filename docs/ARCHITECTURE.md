@@ -77,6 +77,8 @@ Helper binaries collapse into the host `.app` bundle. The raw process name is ke
 
 Closing the main window (`⌘W`) hides it and pauses UI subscriptions. Reopening within three minutes cancels the timer and reuses the WebView. After three uninterrupted minutes, Pico destroys the hidden window and its WebView. Minimizing the window or hiding the app leaves the timer off. The collector and menu bar continue running throughout, and SQLite flushes run less often in the background.
 
+On macOS, selecting text in an editor can cause Writing Tools to retain the detached `WKWebView`. Pico keeps a weak reference during destruction and checks it on the next main queue turn after `Destroyed`. If the view still exists and has no window or superview, Pico calls WebKit’s private `_close` selector when available. This closes the old page even if the system takes longer to release the view. To check this path, select a long paragraph in the editor, close the window, and verify that the original WebContent process exits before reopening.
+
 While the app runs, Rust keeps an in-memory copy of the selected page, filters, and sort controls. Each window generation numbers its updates so late messages cannot replace newer state. On recreation, the UI restores the controls, applies any explicit menu destination, and loads the selected page before showing the window. Results are fetched again. Process monitoring requires a fresh opt-in. Quitting Pico discards the window session.
 
 The Mihomo WebSocket reconnects only when the controller URL or secret changes. UI preferences do not tear down the stream. On quit, the collector flushes remaining buckets.
