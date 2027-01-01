@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Pico main window with versioned managed core commands, private subscription revisions, session-scoped editing, deferred updates and catalog change events, manual Geo update with rollback, and status events, Rust-only native YAML picker, no shell or filesystem permissions, live traffic charts, analytics drill-downs, paged routing audit details, proxy latency snapshots, switch connection checks, read-only system resource history and foreground-only, opt-in process monitoring, pending menu navigation and in-memory window session restore",
+  "description": "Pico main window with versioned managed core commands, private subscription revisions, session-scoped editing, deferred updates and catalog change events, manual Geo update with rollback, and status events, Rust-only native YAML picker, no shell or filesystem permissions, sanitized startup diagnostics, window-scoped opt-in Mihomo logs, live traffic charts, analytics drill-downs, paged routing audit details, proxy latency snapshots, switch connection checks, read-only system resource history and foreground-only, opt-in process monitoring, pending menu navigation and in-memory window session restore",
   "windows": ["main"],
   "permissions": [
     "core:default",

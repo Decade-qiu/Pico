@@ -15,15 +15,18 @@ use tokio::{
 };
 
 pub type Diagnostics = Arc<Mutex<VecDeque<String>>>;
-fn record(log: &Diagnostics, code: &str) {
+pub(super) fn record(log: &Diagnostics, code: &'static str) {
     let mut log = log.lock();
-    if log.len() >= 200 {
+    if log.len() >= 12 {
         log.pop_front();
     }
     log.push_back(format!("{} {code}", chrono::Utc::now().timestamp()));
 }
 // Never retain a raw line. Child output can contain arbitrary credentials.
-fn drain(mut pipe: impl AsyncRead + Unpin + Send + 'static, log: Diagnostics) {
+fn drain(
+    mut pipe: impl AsyncRead + Unpin + Send + 'static,
+    startup: std::sync::Weak<Diagnostics>,
+) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         let mut buf = [0; 4096];
         let mut line = Vec::with_capacity(1024);
@@ -31,13 +34,16 @@ fn drain(mut pipe: impl AsyncRead + Unpin + Send + 'static, log: Diagnostics) {
             if n == 0 {
                 break;
             }
+            // Keep draining both pipes for the child lifetime. Only classify output
+            // during preflight / startup so runtime warnings cannot evict diagnostics.
+            let Some(log) = startup.upgrade() else {
+                continue;
+            };
             for &b in &buf[..n] {
                 if b == b'\n' {
                     let s = String::from_utf8_lossy(&line);
                     for (needle, code) in [
                         ("Mixed(http+socks) server error", "port_conflict"),
-                        ("Mixed(http+socks) proxy listening", "mixed_ready"),
-                        ("RESTful API", "ipc"),
                         ("level=fatal", "fatal"),
                         ("level=error", "error"),
                         ("level=warning", "warning"),
@@ -53,7 +59,7 @@ fn drain(mut pipe: impl AsyncRead + Unpin + Send + 'static, log: Diagnostics) {
                 }
             }
         }
-    });
+    })
 }
 
 pub struct Ipc {
@@ -194,8 +200,8 @@ fn command(
     home: &Path,
     version: &Version,
     ipc: Option<&Ipc>,
-    log: &Diagnostics,
-) -> Result<Child> {
+    log: &Arc<Diagnostics>,
+) -> Result<(Child, [tokio::task::JoinHandle<()>; 2])> {
     let file = runtime(home, &version.id);
     if !home.is_absolute() || !exe.is_absolute() {
         return Err("unsafe_path".into());
@@ -255,9 +261,11 @@ fn command(
         cmd.arg("-t");
     }
     let mut child = cmd.spawn().map_err(|_| "launch")?;
-    drain(child.stdout.take().unwrap(), log.clone());
-    drain(child.stderr.take().unwrap(), log.clone());
-    Ok(child)
+    let drains = [
+        drain(child.stdout.take().unwrap(), Arc::downgrade(log)),
+        drain(child.stderr.take().unwrap(), Arc::downgrade(log)),
+    ];
+    Ok((child, drains))
 }
 
 pub async fn preflight(
@@ -293,15 +301,22 @@ pub async fn preflight(
         )?;
     }
     geo(home, bundle, v, bytes)?;
-    let mut child = command(&binary()?, home, v, None, log)?;
-    match tokio::time::timeout(Duration::from_secs(10), child.wait()).await {
+    let startup = Arc::new(log.clone());
+    let (mut child, [stdout_drain, stderr_drain]) = command(&binary()?, home, v, None, &startup)?;
+    let outcome = match tokio::time::timeout(Duration::from_secs(10), child.wait()).await {
         Ok(Ok(status)) if status.success() => Ok(()),
         Ok(_) => Err("preflight".into()),
         Err(_) => {
             let _ = child.kill().await;
             Err("preflight_timeout".into())
         }
-    }
+    };
+    // Allow pipe drain tasks to classify buffered preflight output before dropping `startup`.
+    let _ = tokio::time::timeout(Duration::from_millis(200), async {
+        let _ = tokio::join!(stdout_drain, stderr_drain);
+    })
+    .await;
+    outcome
 }
 
 pub struct Running {
@@ -727,7 +742,7 @@ pub async fn clear_owner_record(root: &Path) -> Result<()> {
 pub async fn start(
     root: &Path,
     v: &Version,
-    log: &Diagnostics,
+    log: &Arc<Diagnostics>,
     exited: tokio::sync::mpsc::UnboundedSender<String>,
 ) -> Result<Running> {
     check_owner(root)?;
@@ -735,7 +750,7 @@ pub async fn start(
     let ipc = private_ipc(&home)?;
     let endpoint = Endpoint::local(ipc.path.clone())?;
     let exe = binary()?;
-    let mut child = command(&exe, &home, v, Some(&ipc), log)?;
+    let (mut child, _drains) = command(&exe, &home, v, Some(&ipc), log)?;
     let pid = child.id().ok_or("launch")?;
     let path = root.join("recovery/child.json");
     let id = unique_id();

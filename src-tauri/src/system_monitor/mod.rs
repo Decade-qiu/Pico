@@ -711,6 +711,7 @@ pub fn note_panel_foreground(app: &AppHandle) {
 pub fn note_panel_background(app: &AppHandle, hide_panel: bool) {
     let state = app.state::<Arc<AppState>>();
     if hide_panel {
+        state.logs.detach(None);
         state.readers.set_visible(false);
         state.monitor.hide_background();
         return;

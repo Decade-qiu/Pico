@@ -46,6 +46,7 @@ const ProfilesPage = lazy(() =>
 const SettingsPage = lazy(() =>
   import("./pages/SettingsPage").then((m) => ({ default: m.SettingsPage }))
 );
+const LogsPage = lazy(() => import("./pages/LogsPage"));
 const SystemResourcesPage = lazy(() => import("./pages/SystemResourcesPage"));
 const RoutingAuditPage = lazy(() =>
   import("./pages/RoutingAuditPage").then((m) => ({ default: m.RoutingAuditPage }))
@@ -79,7 +80,7 @@ export async function prepareMainWindow() {
   const page = activePage();
   const pages = {
     overview: null, connections: ConnectionsPage, proxies: ProxiesPage, profiles: ProfilesPage,
-    audit: RoutingAuditPage, settings: SettingsPage, system: SystemResourcesPage,
+    audit: RoutingAuditPage, settings: SettingsPage, logs: LogsPage, system: SystemResourcesPage,
   };
   await pages[page]?.preload();
   return session;
@@ -389,6 +390,9 @@ export function App(props: { generation?: number; revision?: number }) {
                 </Match>
                 <Match when={activePage() === "system"}>
                   <SystemResourcesPage />
+                </Match>
+                <Match when={activePage() === "logs"}>
+                  <LogsPage />
                 </Match>
                 <Match when={activePage() === "settings"}>
                   <SettingsPage />

@@ -418,6 +418,7 @@ pub fn show_or_create_main_window(app: &AppHandle) -> Result<(), String> {
             }
         }
         if let WindowEvent::CloseRequested { api, .. } = event {
+            state.logs.close();
             if state.explicit_quit.load(Ordering::SeqCst) {
                 return;
             }
@@ -456,6 +457,7 @@ pub fn show_or_create_main_window(app: &AppHandle) -> Result<(), String> {
 }
 
 pub(crate) fn detach_main_window(state: &AppState) {
+    state.logs.close();
     // A destroyed WebView may not run Solid cleanup. The next update tick
     // resumes deferred downloads after checking persisted file edits.
     state.editing_profile.write().take();

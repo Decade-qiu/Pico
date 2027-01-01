@@ -855,6 +855,7 @@ rules:
         Some("tcp_conflict")
     );
     let status = reopened.core.status();
+    assert!(status.diagnostics[0].ends_with(" port_conflict"));
     let suggested = status.candidate_port.expect("must suggest free port");
     assert_ne!(suggested, old_port);
     // Reject privileged port.
@@ -872,6 +873,9 @@ rules:
         .await
         .unwrap();
     assert_eq!(rebound.port, Some(suggested));
+    assert!(rebound.diagnostics[0].ends_with(" mixed_ready"));
+    assert!(rebound.diagnostics[1].ends_with(" ipc"));
+    assert!(rebound.diagnostics.iter().any(|d| d.ends_with(" error")));
     assert!(rebound.candidate_port.is_none());
     request(suggested, echo.port, "B").await;
     // Verify changing port while running rolls back cleanly if target port is occupied.
@@ -3067,4 +3071,58 @@ async fn subscription_refresh_applies_latest_download_only_after_matching_editor
     assert_ne!(active_id(), running);
     assert_eq!(active_id(), catalog.materialized.unwrap().draft_id);
     s.core.stop().await;
+}
+
+#[tokio::test]
+async fn private_log_stream_observes_real_mixed_traffic_without_changing_diagnostics() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = app(dir.path());
+    let status = activate(&state, DIRECT).await.unwrap();
+    let echo = serve(None, None).await;
+    use crate::mihomo::logs::Action;
+    assert!(state.core.target().unwrap().ipc.is_some());
+    let logs = &state.logs;
+    let batch = logs
+        .control(logs.open_view().cursor, Action::Start, &state.core.endpoint)
+        .unwrap();
+    let connected = timeout(Duration::from_secs(5), async {
+        let mut current = batch;
+        loop {
+            current = logs.next(current.cursor).await.unwrap();
+            if serde_json::to_value(&current).unwrap()["status"] == "live" {
+                break current;
+            }
+        }
+    })
+    .await
+    .unwrap();
+    let mut traffic = request(status.port.unwrap(), echo.port, "").await;
+    let expected = format!("127.0.0.1:{}", echo.port);
+    let update = timeout(Duration::from_secs(3), logs.next(connected.cursor))
+        .await
+        .unwrap()
+        .unwrap();
+    let json = serde_json::to_value(&update).unwrap();
+    assert!(
+        json["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["payload"].as_str().is_some_and(|p| p.contains(&expected)) && row["kind"] == "TCP"),
+        "{json}"
+    );
+    // WebView destruction may skip every frontend cleanup callback. Neither an
+    // outstanding read nor a late enable from that view may revive its capture.
+    crate::macos::window::detach_main_window(&state);
+    let rebuilt = logs.open_view();
+    let snapshot = serde_json::to_value(&rebuilt).unwrap();
+    assert_eq!(snapshot["status"], "off");
+    assert_eq!(snapshot["entries"], serde_json::json!([]));
+    assert!(logs.next(update.cursor).await.is_none());
+    assert!(logs
+        .control(update.cursor, Action::Start, &state.core.endpoint)
+        .is_none());
+    transfer(&mut traffic, 1).await;
+    assert_eq!(status.diagnostics, state.core.status().diagnostics);
+    state.core.stop().await;
 }

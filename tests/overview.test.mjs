@@ -596,6 +596,15 @@ test("a rebuilt window restores only user controls without results, secrets or p
     assert.deepEqual(captureWindowControls(), saved);
     assert.ok([...writes.keys()].every(key => ["pico.conn.tab", "pico.conn.onlyProxy", "pico.conn.protocol", "pico.conn.sortBy"].includes(key)));
 
+    await t.test("restoring the logs page never restores capture, entries or the search text", () => {
+      const logsPage = { ...saved, page: "logs" };
+      restoreWindowControls(structuredClone({
+        ...logsPage, logs: { enabled: true, search: "private", entries: [{ seq: 1 }] },
+      }));
+      assert.deepEqual(captureWindowControls(), logsPage);
+      restoreWindowControls(saved);
+    });
+
     await t.test("an expired zoom falls back to the base range without clearing other filters", async () => {
       const filters = await server.ssrLoadModule("/src/stores/filterStore.ts");
       const expired = "inverted_or_empty_zoom";
@@ -727,4 +736,42 @@ test("hide timeouts preserves untested nodes and keeps group search consistent",
     assert.equal(groupMatchesFilter(filtered), filterAndSortGroupMembers(filtered).length > 0);
   }
   assert.deepEqual(group.all, ["known", "untested", "failed", "active", "DIRECT"]);
+});
+
+import { startupDiagnostics } from "../src/utils/coreDiagnostics.ts";
+import { filterLogs, formatLogsForCopy, mergeLogBatch } from "../src/utils/logs.ts";
+
+test("startup diagnostics preserve newest-first order and discard unknown or raw fields", () => {
+  const codes = ["port_conflict", "mixed_ready", "ipc", "warning", "error", "fatal"];
+  const recent = Array.from({ length: 15 }, (_, i) => `${100 - i} ${codes[i % codes.length]}`);
+  assert.deepEqual(startupDiagnostics(recent).map((item) => item.code), codes.concat(codes));
+  assert.equal(startupDiagnostics(recent)[0].date.getTime(), 100000);
+  assert.deepEqual(startupDiagnostics(["1 error secret", "2 unknown", "raw", "3 constructor"]), []);
+  assert.deepEqual(startupDiagnostics([]), []);
+});
+
+test("log view handles overlapping replies, sequence gaps, clear, filters and stale views", () => {
+  const row = (seq) => ({ seq, time: 1700000000123 + seq, level: seq % 2 ? "warning" : "info", kind: "TCP", payload: `[TCP] 127.0.0.1:0 --> host-${seq}.invalid:443`, reason: null });
+  const snapshot = {
+    cursor: { view: 4, seq: 3, revision: 7 }, status: "live", first: 1, snapshot: true,
+    dropped: 0, truncated: 0, entries: [row(1), row(2), row(3)],
+  };
+  const delta = {
+    ...snapshot, snapshot: false, first: 2, cursor: { view: 4, seq: 4, revision: 9 },
+    entries: [row(3), row(4)],
+  };
+  const result = mergeLogBatch(snapshot, delta);
+  assert.deepEqual(result.entries, [row(2), row(3), row(4)]);
+  assert.equal(mergeLogBatch(result, snapshot), result);
+  assert.equal(mergeLogBatch(result, { ...snapshot, cursor: { view: 1, seq: 40, revision: 41 } }), result);
+  assert.equal(mergeLogBatch(snapshot, { ...delta, entries: [] }), undefined);
+  assert.deepEqual(filterLogs(result.entries, "warning", " Host-3 "), [row(3)]);
+  assert.deepEqual(filterLogs(result.entries, "all", "tcp"), result.entries);
+  const copied = formatLogsForCopy([row(3), { ...row(4), payload: null, reason: "using DIRECT" }], (l) => l.toUpperCase(), "Type only");
+  assert.equal(copied.split("\n").length, 2);
+  assert.ok(copied.includes("\tWARNING\t[TCP] 127.0.0.1:0 --> host-3.invalid:443"));
+  assert.ok(copied.includes("\tINFO\t[TCP] using DIRECT"));
+  const cleared = mergeLogBatch(result, { ...delta, first: 5, cursor: { ...delta.cursor, revision: 10 }, entries: [] });
+  assert.deepEqual(cleared.entries, []);
+  assert.equal(cleared.status, "live");
 });

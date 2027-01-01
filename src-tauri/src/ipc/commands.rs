@@ -30,6 +30,7 @@ use crate::discovery::{discover_local_backends, DiscoveredBackend};
 use crate::macos::tray::refresh_tray_presentation;
 use crate::macos::window::{MainWindow, WindowSession};
 use crate::mihomo::client::{format_display_mode, normalize_proxy_mode};
+use crate::mihomo::logs::{Action as LogAction, Batch as LogBatch, Cursor as LogCursor};
 use crate::mihomo::models::{
     ProxiesSnapshotDto, ProxyNodeDto, RawProvidersResp, RawProxiesResp, SubscriptionCardDto,
     SubscriptionInfoDto,
@@ -49,6 +50,50 @@ use std::time::Duration;
 use tauri::{AppHandle, State};
 use tauri_plugin_autostart::ManagerExt;
 use url::Url;
+
+#[tauri::command]
+pub fn open_log_view(
+    window: tauri::WebviewWindow,
+    state: State<'_, Arc<AppState>>,
+) -> Result<Option<LogBatch>, String> {
+    require_main(&window)?;
+    Ok(state.monitor.is_visible().then(|| state.logs.open_view()))
+}
+
+#[tauri::command]
+pub fn detach_log_view(
+    window: tauri::WebviewWindow,
+    state: State<'_, Arc<AppState>>,
+    view: u64,
+) -> Result<(), String> {
+    require_main(&window)?;
+    state.logs.detach(Some(view));
+    Ok(())
+}
+
+#[tauri::command]
+pub fn control_logs(
+    window: tauri::WebviewWindow,
+    state: State<'_, Arc<AppState>>,
+    cursor: LogCursor,
+    action: LogAction,
+) -> Result<Option<LogBatch>, String> {
+    require_main(&window)?;
+    if state.explicit_quit.load(Ordering::Acquire) {
+        return Ok(None);
+    }
+    Ok(state.logs.control(cursor, action, &state.core.endpoint))
+}
+
+#[tauri::command]
+pub async fn next_log_batch(
+    window: tauri::WebviewWindow,
+    state: State<'_, Arc<AppState>>,
+    cursor: LogCursor,
+) -> Result<Option<LogBatch>, String> {
+    require_main(&window)?;
+    Ok(state.logs.next(cursor).await)
+}
 
 const FOREGROUND_FLUSH_TIMEOUT: Duration = Duration::from_millis(500);
 
@@ -1319,6 +1364,9 @@ pub async fn save_settings(
         if !settings_unchanged {
             settings.revision += 1;
             persist_settings(&state.app_data_dir, &settings)?;
+            if guard.privacy_mode != settings.privacy_mode {
+                state.logs.privacy(settings.privacy_mode);
+            }
             *guard = settings.clone();
         }
     }

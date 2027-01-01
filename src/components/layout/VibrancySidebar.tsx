@@ -25,6 +25,7 @@ import {
   CheckIcon,
   ChevronDownIcon,
   ConnectionsIcon,
+  LogsIcon,
   OverviewIcon,
   ProxiesIcon,
   RouteIcon,
@@ -84,6 +85,11 @@ const PRIMARY_NAV: NavDef[] = [
     id: "system",
     labelKey: "nav.system",
     icon: (collapsed) => <SystemIcon class={collapsed ? "size-5" : "size-4"} />,
+  },
+  {
+    id: "logs",
+    labelKey: "nav.logs",
+    icon: (collapsed) => <LogsIcon class={collapsed ? "size-5" : "size-4"} />,
   },
 ];
 

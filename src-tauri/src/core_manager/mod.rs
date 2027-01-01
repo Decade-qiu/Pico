@@ -130,6 +130,15 @@ impl Core {
         s.seq += 1;
         self.changed.send_replace(s.seq);
     }
+    fn record_failure(&self, error: &str) {
+        // Preflight can fail before a child has written anything to its pipes.
+        let code = match error {
+            "tcp_conflict" | "udp_conflict" | "port_owner" => "port_conflict",
+            "child_exited" | "launch" | "rollback_failed" => "fatal",
+            _ => "error",
+        };
+        process::record(&self.log, code);
+    }
     pub fn offline(&self, offline: bool) {
         if self.status.read().statistics_offline != offline {
             self.update(|s| s.statistics_offline = offline)
@@ -664,6 +673,9 @@ impl AppState {
                     result = Err("rollback_failed".into());
                 }
             }
+        }
+        if let Err(error) = &result {
+            self.core.record_failure(error);
         }
         let (candidate_port, owner_conflict, owner_orphan) = match &result {
             Err(err) => {
@@ -1297,6 +1309,7 @@ impl AppState {
                 return Err(code.into());
             }
         }
+        let startup = Arc::new(self.core.log.clone());
         if let Some(child) = slot {
             let result = child.endpoint.client.reload(&path).await;
             #[cfg(test)]
@@ -1314,14 +1327,18 @@ impl AppState {
                 return Err(e);
             }
         } else {
-            *slot = Some(process::start(root, v, &self.core.log, self.core.exited.clone()).await?);
+            *slot = Some(process::start(root, v, &startup, self.core.exited.clone()).await?);
         }
-        tokio::time::timeout(
+        let verified = tokio::time::timeout(
             Duration::from_secs(12),
             verify::running(slot.as_ref().unwrap(), v, bytes, choices),
         )
         .await
-        .map_err(|_| "probe_timeout")?
+        .map_err(|_| "probe_timeout")??;
+        // Use verified readiness even when the profile suppresses info output.
+        process::record(&startup, "ipc");
+        process::record(&startup, "mixed_ready");
+        Ok(verified)
     }
 
     fn publish_version(&self, v: &Version, child: &Running, local: bool, draft: Option<Draft>) {
@@ -1613,6 +1630,9 @@ impl AppState {
             }
         }
         .await;
+        if let Err(error) = &result {
+            self.core.record_failure(error);
+        }
         let (candidate_port, owner_conflict, owner_orphan) = match &result {
             Err(err) => (
                 matches!(err.as_str(), "tcp_conflict" | "udp_conflict" | "port_owner")
@@ -1732,6 +1752,7 @@ impl AppState {
                 }
                 self.core.stop().await;
                 self.change_endpoint(None, Source::Managed);
+                self.core.record_failure("child_exited");
                 self.core.update(|s| s.error = Some("child_exited".into()));
                 // Immediately restore Pico-owned system proxy on unexpected core exit
                 // so OS apps are not pointed at a dead port during retry backoff.

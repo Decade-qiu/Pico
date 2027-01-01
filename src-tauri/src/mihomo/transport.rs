@@ -4,7 +4,8 @@ use super::client::MihomoRestClient;
 use super::stream::build_ws_url;
 use futures_util::Stream;
 use std::{path::PathBuf, pin::Pin, time::Duration};
-use tokio_tungstenite::{client_async, connect_async, tungstenite};
+use tokio_tungstenite::{client_async_with_config, connect_async_with_config, tungstenite};
+use tungstenite::protocol::WebSocketConfig;
 
 pub const LOCAL: &str = "http://localhost";
 pub type Frames = Pin<Box<dyn Stream<Item = tungstenite::Result<tungstenite::Message>> + Send>>;
@@ -34,7 +35,18 @@ impl Endpoint {
         })
     }
     pub async fn connections(&self) -> Result<Frames, String> {
-        let url = build_ws_url(&self.url, "connections", &self.secret)?;
+        self.stream("connections", None).await
+    }
+    pub async fn logs(&self) -> Result<Frames, String> {
+        let config = WebSocketConfig {
+            max_message_size: Some(256 * 1024),
+            max_frame_size: Some(256 * 1024),
+            ..Default::default()
+        };
+        self.stream("logs?level=debug", Some(config)).await
+    }
+    async fn stream(&self, path: &str, config: Option<WebSocketConfig>) -> Result<Frames, String> {
+        let url = build_ws_url(&self.url, path, &self.secret)?;
         tokio::time::timeout(Duration::from_secs(5), async {
             if let Some(path) = &self.ipc {
                 #[cfg(unix)]
@@ -52,12 +64,12 @@ impl Endpoint {
                         Err(_) => return Err("ipc_unavailable".to_string()),
                     }
                 };
-                let (ws, _) = client_async(url, stream)
+                let (ws, _) = client_async_with_config(url, stream, config)
                     .await
                     .map_err(|_| "ipc_handshake")?;
                 Ok(Box::pin(ws) as Frames)
             } else {
-                let (ws, _) = connect_async(url)
+                let (ws, _) = connect_async_with_config(url, config, false)
                     .await
                     .map_err(|_| "external_unavailable")?;
                 Ok(Box::pin(ws) as Frames)

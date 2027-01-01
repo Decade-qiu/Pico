@@ -4,7 +4,7 @@ export type RoutingMode = "rule" | "direct" | "global";
 export type DimensionKind = "app" | "domain" | "proxy" | "rule";
 export type TrafficScope = "all" | "proxy" | "direct" | "proxy_and_direct";
 export type ProtocolFilter = "all" | "tcp" | "udp";
-export const navPages = ["overview", "audit", "connections", "proxies", "profiles", "system", "settings"] as const;
+export const navPages = ["overview", "audit", "connections", "proxies", "profiles", "system", "logs", "settings"] as const;
 export type NavPage = typeof navPages[number];
 export type SettingsTab = "general" | "connection" | "menubar" | "appearance" | "storage";
 export type AppearanceMode = "system" | "light" | "dark";
@@ -1373,4 +1373,31 @@ export interface WindowSession {
   generation: number;
   revision: number;
   controls: ReturnType<typeof import("../stores/windowSession").captureWindowControls> | null;
+}
+
+export const logLevels = ["debug", "info", "warning", "error", "fatal"] as const;
+export type LogLevel = typeof logLevels[number];
+export type LogAction = "start" | "stop" | "clear";
+export interface LogEntry {
+  seq: number;
+  time: number;
+  level: LogLevel;
+  kind: string;
+  payload: string | null;
+  reason: string | null;
+}
+export interface LogCursor {
+  epoch: number;
+  view: number;
+  revision: number;
+  seq: number;
+}
+export interface LogBatch {
+  cursor: LogCursor;
+  status: "off" | "waiting" | "connecting" | "live" | "retrying";
+  first: number;
+  snapshot: boolean;
+  dropped: number;
+  truncated: number;
+  entries: LogEntry[];
 }

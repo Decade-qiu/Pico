@@ -707,3 +707,13 @@ export function MoreIcon(props: IconProps) {
     </svg>
   );
 }
+
+export function LogsIcon(props: IconProps) {
+  return (
+    <svg viewBox="0 0 18 18" class={props.class ?? "size-4"} fill="none"
+      stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+      <rect x="1.8" y="3" width="14.4" height="12" rx="2.4" />
+      <path d="m5 7 2 2-2 2m4 0h3.5" />
+    </svg>
+  );
+}

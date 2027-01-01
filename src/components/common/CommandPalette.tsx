@@ -253,6 +253,15 @@ export function CommandPalette() {
         },
       },
       {
+        key: "act:logs",
+        section: "action",
+        title: t("nav.logs"),
+        run: () => {
+          setActivePage("logs");
+          closeCommandPalette();
+        },
+      },
+      {
         key: "act:connections",
         section: "action",
         title: t("cmd.action.goConnections"),

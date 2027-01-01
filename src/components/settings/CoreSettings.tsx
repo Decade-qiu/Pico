@@ -1,6 +1,7 @@
-import { createEffect, createSignal, For, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
 import { FolderIcon, RefreshIcon } from "../common/Icons";
-import { t, type I18nKey } from "../../i18n";
+import { diagnosticColor, startupDiagnostics } from "../../utils/coreDiagnostics";
+import { locale, t, type I18nKey } from "../../i18n";
 import {
   activateProfile,
   clearCoreOwnerConflict,
@@ -62,6 +63,36 @@ export function formatSettingsError(err: unknown) {
     return describeCoreError(text);
   }
   return text;
+}
+
+function StartupDiagnostics() {
+  const items = createMemo(() => startupDiagnostics(coreStatus()?.diagnostics ?? []));
+  const time = createMemo(() => new Intl.DateTimeFormat(locale(), {
+    month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23",
+  }));
+  return (
+    <details class="macos-settings-group">
+      <summary class="px-4 py-3 cursor-pointer text-body font-medium">
+        {t("diagnostics.title")}
+        <span class="ml-2 text-control font-normal tabular-nums" style={{ color: "var(--label-secondary)" }}>
+          {items().length} / 12
+        </span>
+      </summary>
+      <ol class="px-4 pb-3 space-y-1.5 select-text">
+        <For each={items()} fallback={<li style={{ color: "var(--label-secondary)" }}>{t("diagnostics.empty")}</li>}>
+          {(item) => (
+            <li class="flex items-center gap-3">
+              <time class="tabular-nums shrink-0" style={{ color: "var(--label-secondary)" }} dateTime={item.date.toISOString()}>
+                {time().format(item.date)}
+              </time>
+              <span class="size-1.5 rounded-full shrink-0" style={{ background: diagnosticColor(item.code) }} />
+              {t(`diagnostics.${item.code}`)}
+            </li>
+          )}
+        </For>
+      </ol>
+    </details>
+  );
 }
 
 export function CoreSettings() {
@@ -487,6 +518,7 @@ export function CoreSettings() {
             </Show>
           </div>
         </Show>
+        <StartupDiagnostics />
       </div>
 
       <Show when={managed() || sysproxyStatus()?.hasPendingRecovery || sysproxyStatus()?.state === "externalModified"}>
