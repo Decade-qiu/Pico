@@ -974,22 +974,27 @@ export default function ProfileEditor(props: {
                           disabled={busy()}
                           aria-selected={tab() === tabId}
                           data-active={tab() === tabId}
-                          class="macos-segmented-btn flex-1 justify-center gap-1.5"
+                          class="macos-segmented-btn flex-1 text-center"
                           onClick={() => {
                             setTab(tabId);
                             setAuthDialogOpen(false);
                             setError(undefined);
                           }}
                         >
-                          <span>{t(`profiles.tab.${tabId}`)}</span>
-                          <Show when={dirtyTab(tabId) || hasSavedDraftOnTab(tabId)}>
-                            <span
-                              class="inline-block size-1.5 rounded-full"
-                              style={{
-                                background: dirtyTab(tabId) ? "var(--accent)" : "var(--status-warn)",
-                              }}
-                            />
-                          </Show>
+                          <span class="pico-editor-tab-label">
+                            {t(`profiles.tab.${tabId}`)}
+                            <Show when={dirtyTab(tabId) || hasSavedDraftOnTab(tabId)}>
+                              <span
+                                class="pico-dot"
+                                classList={{ "pico-dot-active": dirtyTab(tabId) }}
+                                title={t(dirtyTab(tabId) ? "profiles.dirty" : "core.draft")}
+                              >
+                                <span class="sr-only">
+                                  {t(dirtyTab(tabId) ? "profiles.dirty" : "core.draft")}
+                                </span>
+                              </span>
+                            </Show>
+                          </span>
                         </button>
                       )}
                     </For>

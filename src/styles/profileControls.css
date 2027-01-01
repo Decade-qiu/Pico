@@ -767,6 +767,17 @@ button.pico-list-row:disabled {
 .pico-dot-active {
   background: var(--accent);
 }
+.pico-editor-tab-label {
+  position: relative;
+  display: inline-block;
+}
+/* Keep the text centered when the draft indicator appears or disappears. */
+.pico-editor-tab-label > .pico-dot {
+  position: absolute;
+  inset-inline-start: calc(100% + 8px);
+  top: 50%;
+  transform: translateY(-50%);
+}
 
 /* Pico Rules Table inside Editor */
 .pico-rules-table {
