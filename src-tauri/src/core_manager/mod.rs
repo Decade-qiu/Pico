@@ -609,7 +609,7 @@ impl AppState {
             .await
     }
 
-    // Caller holds mode_switch_lock through catalog commit and selection restore.
+    // Caller holds mode_switch_lock from the live snapshot through both commits.
     pub(crate) async fn activate_locked(
         &self,
         generation: u64,
@@ -619,8 +619,31 @@ impl AppState {
         mut saved: Option<(Draft, &mut crate::profiles::Catalog)>,
     ) -> Result<Status> {
         self.expect_core(generation)?;
-        let previous = if saved.is_some() {
-            Some(crate::profiles::Catalog::load(&self.app_data_dir)?)
+        let mut choices = verify::ProfileSelections::default();
+        let previous = if let Some((draft, catalog)) = &saved {
+            let previous = crate::profiles::Catalog::load(&self.app_data_dir)?;
+            let uid = catalog.current.as_deref().ok_or("missing_profile")?;
+            let item = catalog.get(uid)?;
+            choices.saved = item.selected.clone();
+            // A URL replacement deliberately resets selections even if the UID
+            // and group names match. Never read choices from an external core.
+            let status = self.core.status();
+            let same_source = previous.current.as_deref() == Some(uid)
+                && previous
+                    .get(uid)
+                    .is_ok_and(|old| !old.runtime_outdated && old.url == item.url);
+            if same_source
+                && status.source == Source::Managed
+                && status.instance.is_some()
+                && previous.materialized.as_ref().is_some_and(|m| {
+                    m.uid == uid
+                        && m.draft_id != draft.id
+                        && status.active.as_ref().is_some_and(|d| d.id == m.draft_id)
+                })
+            {
+                choices.capture(&self.core.target()?).await?;
+            }
+            Some(previous)
         } else {
             None
         };
@@ -632,7 +655,7 @@ impl AppState {
             s.owner_orphan = false;
         });
         let mut result = self
-            .apply_version(draft, restart, requested_port, &mut saved)
+            .apply_version(draft, restart, requested_port, &mut saved, &mut choices)
             .await;
         if let (Err(_), Some(mut old), Some((_, catalog))) = (&result, previous, saved) {
             if old.serial != catalog.serial {
@@ -670,7 +693,12 @@ impl AppState {
             s.error = result.as_ref().err().cloned();
         });
         self.sync_sysproxy_core_hint();
-        result.map(|_| self.core.status())
+        result?;
+        // A missing group/member is a warning about a successful activation.
+        if choices.partial {
+            return Err("selection_partial".into());
+        }
+        Ok(self.core.status())
     }
 
     pub async fn clear_owner_conflict(&self, generation: u64) -> Result<Status> {
@@ -809,6 +837,7 @@ impl AppState {
         restart: bool,
         requested_port: Option<u16>,
         saved: &mut Option<(Draft, &mut crate::profiles::Catalog)>,
+        choices: &mut verify::ProfileSelections,
     ) -> Result<()> {
         let root = &self.app_data_dir;
         init_dirs(root)?;
@@ -828,7 +857,7 @@ impl AppState {
             other => other,
         };
         let force_always = self.settings.read().core_find_process_mode != "profile";
-        let (v, bytes) = if let Some(id) = draft {
+        let (mut v, bytes) = if let Some(id) = draft {
             let d = saved
                 .as_ref()
                 .map(|(draft, _)| draft)
@@ -884,7 +913,12 @@ impl AppState {
                 // that skips specific destination-port rules for this check.
                 if old.is_some_and(|a| a.draft.id != v.draft.id) {
                     let doc = serde_yaml::from_slice(&bytes).map_err(|_| "yaml")?;
-                    if !verify::allows_loopback_with_selected(&doc, &v.mode, 0, Some(&v.selected)) {
+                    if !verify::allows_loopback_with_selected(
+                        &doc,
+                        &v.mode,
+                        0,
+                        Some(&choices.saved),
+                    ) {
                         return Err("unverified".into());
                     }
                 }
@@ -1045,7 +1079,14 @@ impl AppState {
         }
         let mut index_rollback_failed = false;
         let result = async {
-            let local = self.run_checked(&mut running, &v, &bytes).await?;
+            let local = self
+                .run_checked_with_choices(
+                    &mut running,
+                    &v,
+                    &bytes,
+                    saved.as_ref().map(|_| &mut *choices),
+                )
+                .await?;
             if !local && old.is_some_and(|a| a.draft.id != v.draft.id) {
                 return Err("unverified".into());
             }
@@ -1053,11 +1094,18 @@ impl AppState {
             if clear_draft {
                 next.draft = None;
             }
-            next.active = Some(v.clone());
-            let committed_index = index.active.as_ref().is_none_or(|a| a.id != v.id) || clear_draft;
             if let Some((_, catalog)) = saved {
+                let uid = catalog.current.clone().ok_or("missing_profile")?;
+                v.selected = std::mem::take(&mut choices.saved);
+                catalog.get_mut(&uid)?.selected.clone_from(&v.selected);
                 catalog.commit(root)?;
             }
+            next.active = Some(v.clone());
+            let committed_index = index
+                .active
+                .as_ref()
+                .is_none_or(|a| a.id != v.id || a.selected != v.selected)
+                || clear_draft;
             if committed_index {
                 #[cfg(test)]
                 self.inject_fault("storage")?;
@@ -1230,6 +1278,16 @@ impl AppState {
         v: &Version,
         bytes: &[u8],
     ) -> Result<bool> {
+        self.run_checked_with_choices(slot, v, bytes, None).await
+    }
+
+    async fn run_checked_with_choices(
+        &self,
+        slot: &mut Option<Running>,
+        v: &Version,
+        bytes: &[u8],
+        choices: Option<&mut verify::ProfileSelections>,
+    ) -> Result<bool> {
         let root = &self.app_data_dir;
         let path = runtime(&root.join("mihomo"), &v.id);
         checked_bytes(&path, &v.yaml_hash)?;
@@ -1260,7 +1318,7 @@ impl AppState {
         }
         tokio::time::timeout(
             Duration::from_secs(12),
-            verify::running(slot.as_ref().unwrap(), v, bytes),
+            verify::running(slot.as_ref().unwrap(), v, bytes, choices),
         )
         .await
         .map_err(|_| "probe_timeout")?

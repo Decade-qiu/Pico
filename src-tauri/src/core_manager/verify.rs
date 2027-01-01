@@ -8,6 +8,7 @@ use crate::mihomo::{
     transport::{Endpoint, LOCAL},
 };
 use std::{
+    collections::BTreeMap,
     net::{Ipv4Addr, TcpListener, UdpSocket},
     time::Duration,
 };
@@ -354,6 +355,51 @@ pub fn member(raw: &RawProxiesResp, group: &str, node: &str) -> Result<String> {
     }
     g.now.clone().ok_or("missing_member".into())
 }
+
+// A new profile revision may drop members. Restarts and rollbacks, in contrast,
+// must reproduce every selection in their already verified runtime snapshot.
+#[derive(Default)]
+pub(super) struct ProfileSelections {
+    pub saved: BTreeMap<String, String>,
+    live: BTreeMap<String, String>,
+    pub partial: bool,
+}
+
+impl ProfileSelections {
+    pub async fn capture(&mut self, e: &Endpoint) -> Result<()> {
+        let raw = e
+            .client
+            .fetch_proxies(LOCAL, "")
+            .await
+            .map_err(|_| "ipc_unavailable")?;
+        for (name, group) in &raw.proxies {
+            if let Some(node) = &group.now {
+                if member(&raw, name, node).is_ok() {
+                    self.live.insert(name.clone(), node.clone());
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn resolve(&mut self, raw: &RawProxiesResp) -> &BTreeMap<String, String> {
+        // Prefer the actual manual selector when refreshing the same source.
+        // Do not turn unchanged defaults into explicit choices or pin URLTest.
+        for (group, node) in std::mem::take(&mut self.live) {
+            if let Ok(default) = member(raw, &group, &node) {
+                if node != default || self.saved.contains_key(&group) {
+                    self.saved.insert(group, node);
+                }
+            }
+        }
+        let count = self.saved.len();
+        self.saved
+            .retain(|group, node| member(raw, group, node).is_ok());
+        self.partial = self.saved.len() != count;
+        &self.saved
+    }
+}
+
 pub async fn set_member(e: &Endpoint, group: &str, node: &str) -> Result<()> {
     e.client
         .select_proxy(&e.url, &e.secret, group, node)
@@ -439,7 +485,12 @@ pub async fn providers_and_groups(e: &Endpoint, v: &Version, yaml: &[u8]) -> Res
     Ok(())
 }
 
-pub async fn running(child: &Running, v: &Version, yaml: &[u8]) -> Result<bool> {
+pub(super) async fn running(
+    child: &Running,
+    v: &Version,
+    yaml: &[u8],
+    choices: Option<&mut ProfileSelections>,
+) -> Result<bool> {
     let e = &child.endpoint;
     let c = &e.client;
     let pid = child.pid;
@@ -492,6 +543,10 @@ pub async fn running(child: &Running, v: &Version, yaml: &[u8]) -> Result<bool> 
         .fetch_proxies(LOCAL, "")
         .await
         .map_err(|_| "ipc_unavailable")?;
+    let selected = match choices {
+        Some(choices) => choices.resolve(&raw),
+        None => &v.selected,
+    };
     let doc: serde_yaml::Value = serde_yaml::from_slice(yaml).map_err(|_| "yaml")?;
     if v.mode == "rule" {
         let rules = c.local_rules().await?;
@@ -526,12 +581,12 @@ pub async fn running(child: &Running, v: &Version, yaml: &[u8]) -> Result<bool> 
             return Err("empty_group".into());
         }
         if let Some(expected) = group["default-selected"].as_str() {
-            if !v.selected.contains_key(name) && actual.now.as_deref() != Some(expected) {
+            if !selected.contains_key(name) && actual.now.as_deref() != Some(expected) {
                 return Err("missing_member".into());
             }
         }
     }
-    for (group, node) in &v.selected {
+    for (group, node) in selected {
         if member(&raw, group, node)? != *node {
             set_member(e, group, node).await?
         }
@@ -546,7 +601,7 @@ pub async fn running(child: &Running, v: &Version, yaml: &[u8]) -> Result<bool> 
         &doc,
         &v.mode,
         server.local_addr().map_err(|_| "probe_failed")?.port(),
-        Some(&v.selected),
+        Some(selected),
     );
     // Never send a self-test through an unknown proxy to its own localhost.
     // Report the limited scope if the user's policy cannot prove a local path.

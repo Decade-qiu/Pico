@@ -285,7 +285,7 @@ async fn a3_reload_success_is_not_proof_of_port_ownership() {
         );
         let mut slot = s.core.running.lock().await;
         assert_eq!(
-            verify::running(slot.as_ref().unwrap(), &v, &bytes)
+            verify::running(slot.as_ref().unwrap(), &v, &bytes, None)
                 .await
                 .unwrap_err(),
             "port_owner"
@@ -2826,6 +2826,9 @@ async fn saved_profiles_switch_only_after_confirmation_and_rollback_both_indexes
     );
     let gen = s.core.generation();
     let old = Index::load(root).unwrap().active.unwrap();
+    s.select_checked(&s.core.target().unwrap(), "route", "REJECT")
+        .await
+        .unwrap();
     profiles::save_selection(root, &uid, "route", "REJECT").unwrap();
     profiles::refresh(&s, &other, gen, false).await.unwrap();
     assert_eq!(s.core.generation(), gen);
@@ -2864,19 +2867,18 @@ async fn saved_profiles_switch_only_after_confirmation_and_rollback_both_indexes
     let replaced = Catalog::load(root).unwrap();
     assert_eq!(replaced.get(&uid).unwrap().url.as_ref(), Some(&new_url));
     assert!(replaced.get(&uid).unwrap().selected.is_empty());
+    let target = s.core.target().unwrap();
+    let raw = target.client.fetch_proxies(&target.url, "").await.unwrap();
+    assert_eq!(verify::member(&raw, "route", "DIRECT").unwrap(), "DIRECT");
     assert_eq!(replaced.get(&copy).unwrap().url, before.url);
     s.core.stop().await;
     source.task.abort();
     replacement.task.abort();
 }
 
-#[tokio::test]
-async fn subscription_refresh_applies_latest_download_only_after_matching_editor_closes() {
-    use crate::profiles::{self, Catalog};
-    let dir = tempfile::tempdir().unwrap();
-    let root = dir.path();
-    let s = app(root);
-    let original = "mode: rule\nrules: ['MATCH,DIRECT']\n";
+async fn subscription_server(
+    original: &str,
+) -> (String, watch::Sender<String>, tokio::task::JoinHandle<()>) {
     let (source, body) = watch::channel(original.to_owned());
     let server = TcpListener::bind((LOCAL, 0)).await.unwrap();
     let url = format!("http://{}/source", server.local_addr().unwrap());
@@ -2889,6 +2891,114 @@ async fn subscription_refresh_applies_latest_download_only_after_matching_editor
             stream.write_all(response.as_bytes()).await.unwrap();
         }
     });
+    (url, source, task)
+}
+
+#[tokio::test]
+async fn subscription_refresh_keeps_live_selectors_and_validates_members_before_commit() {
+    use crate::profiles::{self, Catalog};
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let s = app(root);
+    let original = r#"mode: rule
+proxy-groups:
+- {name: saved, type: select, proxies: [DIRECT, REJECT]}
+- {name: live, type: select, proxies: [DIRECT, REJECT]}
+- {name: removed, type: select, proxies: [DIRECT, REJECT]}
+rules: ['IP-CIDR,127.0.0.0/8,DIRECT,no-resolve','MATCH,saved']
+"#;
+    let (url, source, task) = subscription_server(original).await;
+    let gen = s.core.generation();
+    let uid = profiles::create_remote(&s, &url, Default::default(), false, gen)
+        .await
+        .unwrap();
+    let first = profiles::preview_saved(root, &uid, true, gen)
+        .await
+        .unwrap();
+    profiles::confirm(&s, &uid, &first.preview_token, &first.revision, gen)
+        .await
+        .unwrap();
+    let target = s.core.target().unwrap();
+    for group in ["saved", "removed"] {
+        s.select_checked(&target, group, "REJECT").await.unwrap();
+        profiles::save_selection(root, &uid, group, "REJECT").unwrap();
+    }
+    // The controller's current choice can be newer than either on-disk index.
+    verify::set_member(&target, "live", "REJECT").await.unwrap();
+    let changed = original.replace("MATCH,saved", "MATCH,live");
+    source.send_replace(changed.clone());
+    profiles::refresh(&s, &uid, s.core.generation(), false)
+        .await
+        .unwrap();
+    let raw = target.client.fetch_proxies(&target.url, "").await.unwrap();
+    for group in ["saved", "live", "removed"] {
+        assert_eq!(
+            verify::member(&raw, group, "REJECT").unwrap(),
+            "REJECT",
+            "{group}"
+        );
+    }
+    let active = Index::load(root).unwrap().active.unwrap();
+    assert_eq!(active.selected["live"], "REJECT");
+    assert_eq!(
+        Catalog::load(root).unwrap().get(&uid).unwrap().selected,
+        active.selected
+    );
+
+    source.send_replace(changed.replace(
+        "removed, type: select, proxies: [DIRECT, REJECT]",
+        "removed, type: select, proxies: [DIRECT]",
+    ));
+    let mut catalog = Catalog::load(root).unwrap();
+    catalog.get_mut(&uid).unwrap().next_attempt_at = Some(0);
+    catalog.commit(root).unwrap();
+    assert_eq!(
+        profiles::refresh(&s, &uid, s.core.generation(), true)
+            .await
+            .unwrap_err(),
+        "selection_partial"
+    );
+    let active = Index::load(root).unwrap().active.unwrap();
+    assert!(!active.selected.contains_key("removed"));
+    assert_eq!(active.selected["live"], "REJECT");
+    assert_eq!(active.selected["saved"], "REJECT");
+
+    // Even a copy of this exact subscription owns independent group choices.
+    let copy = profiles::create_remote(&s, &url, Default::default(), true, s.core.generation())
+        .await
+        .unwrap();
+    for (id, expected) in [(&copy, "DIRECT"), (&uid, "REJECT")] {
+        let gen = s.core.generation();
+        let preview = profiles::preview_saved(root, id, true, gen).await.unwrap();
+        profiles::confirm(&s, id, &preview.preview_token, &preview.revision, gen)
+            .await
+            .unwrap();
+        let raw = target.client.fetch_proxies(&target.url, "").await.unwrap();
+        assert_eq!(verify::member(&raw, "live", expected).unwrap(), expected);
+    }
+
+    task.abort();
+    s.core.stop().await;
+    let reopened = app(root);
+    reopened
+        .activate(reopened.core.generation(), None, false, None)
+        .await
+        .unwrap();
+    let target = reopened.core.target().unwrap();
+    let raw = target.client.fetch_proxies(&target.url, "").await.unwrap();
+    assert_eq!(verify::member(&raw, "live", "REJECT").unwrap(), "REJECT");
+    assert_eq!(verify::member(&raw, "removed", "DIRECT").unwrap(), "DIRECT");
+    reopened.core.stop().await;
+}
+
+#[tokio::test]
+async fn subscription_refresh_applies_latest_download_only_after_matching_editor_closes() {
+    use crate::profiles::{self, Catalog};
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let s = app(root);
+    let original = "mode: rule\nrules: ['MATCH,DIRECT']\n";
+    let (url, source, task) = subscription_server(original).await;
     let gen = s.core.generation();
     let uid = profiles::create_remote(&s, &url, Default::default(), false, gen)
         .await

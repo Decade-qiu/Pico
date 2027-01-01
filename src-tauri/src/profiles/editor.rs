@@ -825,7 +825,7 @@ pub async fn apply_workspace(state: &AppState, token: &str, generation: u64) -> 
                 live_uid.as_bytes(),
             )?;
             next_catalog.mark_applied(&live_uid, id.clone())?;
-            state
+            return state
                 .activate_locked(
                     candidate.generation,
                     Some(id),
@@ -833,9 +833,7 @@ pub async fn apply_workspace(state: &AppState, token: &str, generation: u64) -> 
                     None,
                     Some((draft, &mut next_catalog)),
                 )
-                .await?;
-            restore_selections(state).await?;
-            return Ok(state.core.status());
+                .await;
         }
     }
 

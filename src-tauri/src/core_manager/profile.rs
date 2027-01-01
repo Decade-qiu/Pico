@@ -473,6 +473,8 @@ pub fn render(root: &Path, d: &Draft, port: u16, force_always: bool) -> Result<(
         map.entry("find-process-mode".into())
             .or_insert("always".into());
     }
+    // All subscriptions share Mihomo's cache.db. Its group-only keys would
+    // leak choices between unrelated profiles, so Pico restores them by UID.
     map.entry("profile".into())
         .or_insert(Value::Mapping(Mapping::new()))
         .as_mapping_mut()

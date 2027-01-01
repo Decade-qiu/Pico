@@ -895,9 +895,7 @@ async fn install(state: &AppState, candidate: Candidate) -> Result<Status> {
             None,
             Some((candidate.draft, &mut catalog)),
         )
-        .await?;
-    restore_selections(state).await?;
-    Ok(state.core.status())
+        .await
 }
 
 pub async fn confirm(
