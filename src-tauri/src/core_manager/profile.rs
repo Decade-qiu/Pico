@@ -1,4 +1,5 @@
 use super::{digest::digest, storage::*, Result};
+use crate::collector::app_resolver::should_disable_managed_find_process;
 use crate::mihomo::client::normalize_proxy_mode;
 use serde_yaml::{Mapping, Value};
 use std::{path::Path, time::Duration};
@@ -386,7 +387,12 @@ pub fn preview(bytes: &[u8], source: &str, force_always: bool) -> Result<Draft> 
         Some(m) if m.eq_ignore_ascii_case("strict") => "strict",
         _ => "always",
     };
-    let process_mode = if force_always {
+    let process_mode = if should_disable_managed_find_process() {
+        if raw_process_mode != "off" {
+            overrides.push("find-process-mode".into());
+        }
+        "off"
+    } else if force_always {
         if raw_process_mode != "always" {
             overrides.push("find-process-mode".into());
         }
@@ -433,6 +439,9 @@ pub fn needs_process_mode_rerender(
         return false;
     };
     let current = rendered["find-process-mode"].as_str().unwrap_or("");
+    if should_disable_managed_find_process() {
+        return !current.eq_ignore_ascii_case("off");
+    }
     if force_always {
         return !current.eq_ignore_ascii_case("always");
     }
@@ -467,7 +476,9 @@ pub fn render(root: &Path, d: &Draft, port: u16, force_always: bool) -> Result<(
     if let Some(dns) = map.get_mut("dns") {
         dns.as_mapping_mut().ok_or("yaml")?.remove("listen");
     }
-    if force_always {
+    if should_disable_managed_find_process() {
+        map.insert("find-process-mode".into(), "off".into());
+    } else if force_always {
         map.insert("find-process-mode".into(), "always".into());
     } else {
         map.entry("find-process-mode".into())

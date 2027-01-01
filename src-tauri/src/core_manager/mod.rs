@@ -3,6 +3,7 @@ pub(crate) mod geo;
 mod process;
 pub(crate) mod profile;
 pub mod storage;
+pub(crate) mod tun;
 mod verify;
 
 use crate::{
@@ -46,6 +47,7 @@ pub struct Status {
     pub statistics_offline: bool,
     pub can_return: bool,
     pub diagnostics: Vec<String>,
+    pub tun: tun::TunStatus,
 }
 
 pub struct Core {
@@ -99,6 +101,7 @@ impl Core {
                 statistics_offline: false,
                 can_return: cfg.source == Source::Managed && !cfg.controller_url.is_empty(),
                 diagnostics: vec![],
+                tun: Default::default(),
             }),
             changed: watch::channel(0).0,
             endpoint: watch::channel(endpoint).0,
@@ -185,8 +188,18 @@ impl Core {
         }
     }
     pub async fn stop(&self) {
-        if let Some(child) = self.running.lock().await.take() {
-            child.stop().await
+        let mut slot = self.running.lock().await;
+        #[cfg(target_os = "macos")]
+        if let Some(mut session) = slot.as_mut().and_then(|child| child.tun.take()) {
+            if let Err(error) = session.close() {
+                self.update(|s| s.tun.error = Some(error));
+            }
+        }
+        if let Some(child) = slot.take() {
+            child.stop().await;
+            if self.status.read().tun.active {
+                self.update(|s| s.tun.active = false);
+            }
         }
     }
 }
@@ -198,6 +211,21 @@ pub struct ActiveRuntimeYaml {
     pub mode: String,
     pub port: u16,
     pub revision: String,
+}
+
+struct TransitionGuard<'a>(&'a crate::sysproxy_mgr::SysProxyManager);
+
+impl<'a> TransitionGuard<'a> {
+    fn begin(manager: &'a crate::sysproxy_mgr::SysProxyManager) -> Self {
+        manager.set_transition(true);
+        Self(manager)
+    }
+}
+
+impl Drop for TransitionGuard<'_> {
+    fn drop(&mut self) {
+        self.0.set_transition(false);
+    }
 }
 
 impl AppState {
@@ -503,6 +531,7 @@ impl AppState {
         self.core.update(|s| {
             s.source = source;
             s.instance = None;
+            s.tun.active = false;
             s.port = None;
             s.error = None;
             s.generation += 1;
@@ -1041,14 +1070,7 @@ impl AppState {
         let migrate_from_port = old.and_then(|a| {
             (a.port != v.port && self.sysproxy.is_active_on_port(a.port)).then_some(a.port)
         });
-        struct TransitionGuard<'a>(&'a crate::sysproxy_mgr::SysProxyManager);
-        impl Drop for TransitionGuard<'_> {
-            fn drop(&mut self) {
-                self.0.set_transition(false);
-            }
-        }
-        self.sysproxy.set_transition(true);
-        let _sysproxy_transition = TransitionGuard(&self.sysproxy);
+        let _sysproxy_transition = TransitionGuard::begin(&self.sysproxy);
 
         let prior_active_id = index.active.as_ref().map(|a| a.id.clone());
         let source_needs_managed = self.settings.read().source != Source::Managed;
@@ -1284,6 +1306,17 @@ impl AppState {
         }
         let startup = Arc::new(self.core.log.clone());
         if let Some(child) = slot {
+            #[cfg(target_os = "macos")]
+            let result = if let Some(tun) = &child.tun {
+                child
+                    .endpoint
+                    .client
+                    .reload_payload(tun.render(bytes)?)
+                    .await
+            } else {
+                child.endpoint.client.reload(&path).await
+            };
+            #[cfg(not(target_os = "macos"))]
             let result = child.endpoint.client.reload(&path).await;
             #[cfg(test)]
             let result = result.and_then(|_| self.inject_fault("reload_unknown"));
@@ -1300,7 +1333,17 @@ impl AppState {
                 return Err(e);
             }
         } else {
-            *slot = Some(process::start(root, v, &startup, self.core.exited.clone()).await?);
+            *slot = Some(
+                process::start(
+                    root,
+                    v,
+                    &startup,
+                    self.core.exited.clone(),
+                    #[cfg(target_os = "macos")]
+                    None,
+                )
+                .await?,
+            );
         }
         tokio::time::timeout(
             Duration::from_secs(12),
@@ -1308,6 +1351,14 @@ impl AppState {
         )
         .await
         .map_err(|_| "probe_timeout")??;
+        #[cfg(target_os = "macos")]
+        if let Some(child) = slot {
+            if let Some(tun) = &child.tun {
+                tun.verify(child, false)
+                    .await
+                    .map_err(|_| "reload_unknown")?;
+            }
+        }
         // Use verified readiness even when the profile suppresses info output.
         process::record(&startup, "ipc");
         process::record(&startup, "mixed_ready");
@@ -1325,6 +1376,10 @@ impl AppState {
             s.generation += 1;
             s.revision = Some(v.id.clone());
             s.instance = Some(child.id.clone());
+            #[cfg(target_os = "macos")]
+            {
+                s.tun.active = child.tun.is_some();
+            }
             s.port = Some(v.port);
             s.candidate_port = None;
             s.owner_conflict = false;
@@ -1697,9 +1752,23 @@ impl AppState {
                 Duration::from_secs(5),
             ]
         };
+        let mut next_health = tokio::time::Instant::now();
+        let mut was_active = false;
         loop {
+            let active = self.core.status.read().tun.active;
+            if active && !was_active {
+                next_health = tokio::time::Instant::now() + Duration::from_secs(5);
+            }
+            was_active = active;
             let next_id = tokio::select! {
-                _ = shutdown.wait_for(|&quit| quit) => None,
+                _ = changed.changed(), if cfg!(target_os="macos") => continue,
+                _ = tokio::time::sleep_until(next_health), if active => {
+                    next_health = tokio::time::Instant::now() + Duration::from_secs(5);
+                    #[cfg(target_os="macos")]
+                    self.poll_tun().await;
+                    continue;
+                }
+                _ = async { let _ = shutdown.wait_for(|&quit| quit).await; } => None,
                 ev = events.recv() => ev,
             };
             let Some(id) = next_id else {
@@ -1714,6 +1783,11 @@ impl AppState {
                     || self.core.status.read().instance.as_ref() != Some(&id)
                 {
                     continue;
+                }
+                if self.core.status.read().tun.active {
+                    self.core.update(|s| {
+                        s.tun.error.get_or_insert_with(|| "listener".into());
+                    });
                 }
                 self.core.stop().await;
                 self.change_endpoint(None, Source::Managed);

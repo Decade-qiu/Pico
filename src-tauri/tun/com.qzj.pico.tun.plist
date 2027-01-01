@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>com.qzj.pico.tun</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/Library/PrivilegedHelperTools/com.qzj.pico.tun</string>
+    <string>@APP_HASH@</string>
+    <string>@CORE_HASH@</string>
+    <string>@USER_ID@</string>
+  </array>
+  <key>MachServices</key><dict><key>com.qzj.pico.tun</key><true/></dict>
+  <key>ProcessType</key><string>Interactive</string>
+  <key>AssociatedBundleIdentifiers</key><array><string>com.qzj.pico</string></array>
+</dict>
+</plist>

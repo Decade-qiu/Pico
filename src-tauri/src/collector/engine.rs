@@ -1,7 +1,7 @@
 use crate::collector::accumulator::{MinuteAccumulator, ResolvedDims};
 use crate::collector::app_resolver::{
-    extract_app_icon_sync, is_local_controller_url, is_loopback_source_ip, resolve_host_app_meta,
-    LocalSocketTable,
+    extract_app_icon_sync, is_local_controller_url, is_local_socket_source_ip, is_tun_source_ip,
+    resolve_host_app_meta, should_disable_managed_find_process, LocalSocketTable,
 };
 use crate::collector::closed_ring::{ConnIdentity, LiveConnItem};
 use crate::collector::normalizer::{
@@ -497,7 +497,8 @@ pub fn spawn_collector_loop(state: Arc<AppState>) {
                     let mode = normalize_proxy_mode(&c.mode)
                         .map(format_display_mode)
                         .unwrap_or_else(|| "Rule".to_string());
-                    let fp_off = !c.find_process_mode.is_empty()
+                    let fp_off = !(target.ipc.is_some() && should_disable_managed_find_process())
+                        && !c.find_process_mode.is_empty()
                         && !c.find_process_mode.eq_ignore_ascii_case("always");
                     (Some(mode), fp_off)
                 }
@@ -767,8 +768,10 @@ pub fn spawn_collector_loop(state: Arc<AppState>) {
                                 .fetch_configs(&target.url, &target.secret)
                                 .await
                             {
-                                find_process_off = !c.find_process_mode.is_empty()
-                                    && !c.find_process_mode.eq_ignore_ascii_case("always");
+                                find_process_off =
+                                    !(target.ipc.is_some() && should_disable_managed_find_process())
+                                        && !c.find_process_mode.is_empty()
+                                        && !c.find_process_mode.eq_ignore_ascii_case("always");
                             }
                         }
                         if state.paused.load(Ordering::Relaxed) {
@@ -921,7 +924,7 @@ pub fn spawn_collector_loop(state: Arc<AppState>) {
                                         && is_local_controller
                                         && metadata.process.trim().is_empty()
                                         && metadata.process_path.trim().is_empty()
-                                        && is_loopback_source_ip(&metadata.source_ip)
+                                        && is_local_socket_source_ip(&metadata.source_ip)
                                         && metadata.source_port.trim().parse::<u16>().is_ok()
                                     {
                                         needs_local_socket_snapshot = true;
@@ -954,24 +957,42 @@ pub fn spawn_collector_loop(state: Arc<AppState>) {
                                         if is_local_controller
                                             && metadata.process.trim().is_empty()
                                             && metadata.process_path.trim().is_empty()
-                                            && is_loopback_source_ip(&metadata.source_ip)
+                                            && is_local_socket_source_ip(&metadata.source_ip)
                                         {
                                             if let Ok(src_port) =
                                                 metadata.source_port.trim().parse::<u16>()
                                             {
-                                                let inbound_port = metadata
-                                                    .inbound_port
-                                                    .trim()
-                                                    .parse::<u16>()
-                                                    .unwrap_or(0);
-                                                let inbound_ip =
-                                                    if !metadata.inbound_ip.trim().is_empty() {
-                                                        Some(metadata.inbound_ip.trim())
-                                                    } else if target.ipc.is_some() {
-                                                        // Managed core always binds its mixed listener on 127.0.0.1.
-                                                        Some("127.0.0.1")
+                                                let (peer_ip, peer_port) =
+                                                    if is_tun_source_ip(&metadata.source_ip) {
+                                                        let dst_ip = metadata.destination_ip.trim();
+                                                        let dst_port = metadata
+                                                            .destination_port
+                                                            .trim()
+                                                            .parse::<u16>()
+                                                            .unwrap_or(0);
+                                                        (
+                                                            (!dst_ip.is_empty()).then_some(dst_ip),
+                                                            dst_port,
+                                                        )
                                                     } else {
-                                                        None
+                                                        let inbound_port = metadata
+                                                            .inbound_port
+                                                            .trim()
+                                                            .parse::<u16>()
+                                                            .unwrap_or(0);
+                                                        let inbound_ip = if !metadata
+                                                            .inbound_ip
+                                                            .trim()
+                                                            .is_empty()
+                                                        {
+                                                            Some(metadata.inbound_ip.trim())
+                                                        } else if target.ipc.is_some() {
+                                                            // Managed core always binds its mixed listener on 127.0.0.1.
+                                                            Some("127.0.0.1")
+                                                        } else {
+                                                            None
+                                                        };
+                                                        (inbound_ip, inbound_port)
                                                     };
                                                 let is_udp =
                                                     metadata.network.eq_ignore_ascii_case("udp");
@@ -979,8 +1000,8 @@ pub fn spawn_collector_loop(state: Arc<AppState>) {
                                                     is_udp,
                                                     &metadata.source_ip,
                                                     src_port,
-                                                    inbound_ip,
-                                                    inbound_port,
+                                                    peer_ip,
+                                                    peer_port,
                                                 ) {
                                                     metadata.process = proc_name;
                                                     metadata.process_path = proc_path;

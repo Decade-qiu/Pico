@@ -494,6 +494,17 @@ pub async fn discover_controllers(
 }
 
 #[tauri::command]
+pub async fn manage_tun(
+    window: tauri::WebviewWindow,
+    state: State<'_, Arc<AppState>>,
+    action: crate::core_manager::tun::Action,
+    generation: u64,
+) -> Result<Status, String> {
+    require_main(&window)?;
+    state.tun_action(action, generation).await
+}
+
+#[tauri::command]
 pub fn get_core_status(
     window: tauri::WebviewWindow,
     state: State<'_, Arc<AppState>>,

@@ -427,14 +427,6 @@ impl SysProxyManager {
             .any(|r| r.phase == RecordPhase::Active && r.active_port == Some(port))
     }
 
-    pub fn set_notice(&self, notice: &str) {
-        {
-            let mut m = self.meta.write();
-            m.last_notice = Some(notice.to_string());
-        }
-        self.emit_change();
-    }
-
     pub fn bypass_needs_apply(&self, desired_bypass: &[String]) -> bool {
         let Ok(sanitized) = sanitize_bypass_list(desired_bypass) else {
             return false;

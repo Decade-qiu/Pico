@@ -1,6 +1,11 @@
 SHELL := /bin/zsh
 export PATH := $(HOME)/Library/pnpm/bin:$(HOME)/.cargo/bin:/opt/homebrew/bin:$(PATH)
 
+# Keep native helper compilation and linking on the selected Xcode toolchain.
+ifeq ($(shell uname -s),Darwin)
+export SDKROOT ?= $(shell xcrun --sdk macosx --show-sdk-path)
+endif
+
 PNPM  := $(shell command -v pnpm 2>/dev/null || echo "$(HOME)/Library/pnpm/bin/pnpm")
 CARGO := $(shell command -v cargo 2>/dev/null || echo "$(HOME)/.cargo/bin/cargo")
 NODE  := $(shell command -v node 2>/dev/null || echo "/opt/homebrew/bin/node")
@@ -59,4 +64,13 @@ test-monitor-layout: ## Check the macOS menu bar layout and click regions offscr
 	@mkdir -p src-tauri/target
 	xcrun --sdk macosx clang -fobjc-arc -fblocks -framework AppKit -mmacosx-version-min=11.0 tests/monitor-layout.m -o src-tauri/target/monitor-layout
 	src-tauri/target/monitor-layout
+endif
+
+.PHONY: test-tun-relay
+ifeq ($(shell uname -s),Darwin)
+test-tun-relay: ## Exercise TUN packet relay and XPC transfer without installing a service or changing routes
+	@mkdir -p src-tauri/target
+	xcrun --sdk macosx clang -fobjc-arc -fblocks -Wall -Werror -framework Foundation -framework SystemConfiguration -framework Security -mmacosx-version-min=11.0 tests/tun-relay.m -o src-tauri/target/tun-relay
+	codesign --force --sign - --options runtime src-tauri/target/tun-relay
+	src-tauri/target/tun-relay
 endif

@@ -767,7 +767,17 @@ export interface ActiveRuntimeYaml {
   revision: string;
 }
 
+export type TunAction = "check" | "install" | "repair" | "uninstall" | "enable" | "disable";
+
+export interface TunStatus {
+  service: "unchecked" | "unsupported" | "invalidBundle" | "missing" | "ready" | "unavailable" | "incompatible";
+  active: boolean;
+  simulated: boolean;
+  error: string | null;
+}
+
 export interface CoreStatus {
+  tun: TunStatus;
   seq: number;
   generation: number;
   source: "unconfigured" | "external" | "managed" | "repair";

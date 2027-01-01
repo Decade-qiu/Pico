@@ -201,6 +201,7 @@ fn command(
     version: &Version,
     ipc: Option<&Ipc>,
     log: &Arc<Diagnostics>,
+    #[cfg(target_os = "macos")] tun_fd: Option<i32>,
 ) -> Result<(Child, [tokio::task::JoinHandle<()>; 2])> {
     let file = runtime(home, &version.id);
     if !home.is_absolute() || !exe.is_absolute() {
@@ -249,6 +250,23 @@ fn command(
     }
     #[cfg(windows)]
     cmd.creation_flags(0x08000000);
+    #[cfg(target_os = "macos")]
+    let file = if let Some(fd) = tun_fd {
+        cmd.stdin(Stdio::piped());
+        // SAFETY: only the forked child inherits the validated packet socket.
+        // fcntl is async-signal-safe and the parent keeps FD_CLOEXEC.
+        unsafe {
+            cmd.pre_exec(move || {
+                if libc::fcntl(fd, libc::F_SETFD, 0) == -1 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+        PathBuf::from("-")
+    } else {
+        file
+    };
     cmd.arg("-d").arg(home).arg("-f").arg(file);
     if let Some(ipc) = ipc {
         #[cfg(windows)]
@@ -302,7 +320,15 @@ pub async fn preflight(
     }
     geo(home, bundle, v, bytes)?;
     let startup = Arc::new(log.clone());
-    let (mut child, [stdout_drain, stderr_drain]) = command(&binary()?, home, v, None, &startup)?;
+    let (mut child, [stdout_drain, stderr_drain]) = command(
+        &binary()?,
+        home,
+        v,
+        None,
+        &startup,
+        #[cfg(target_os = "macos")]
+        None,
+    )?;
     let outcome = match tokio::time::timeout(Duration::from_secs(10), child.wait()).await {
         Ok(Ok(status)) if status.success() => Ok(()),
         Ok(_) => Err("preflight".into()),
@@ -320,6 +346,8 @@ pub async fn preflight(
 }
 
 pub struct Running {
+    #[cfg(target_os = "macos")]
+    pub tun: Option<super::tun::mac::Session>,
     pub endpoint: Endpoint,
     pub pid: u32,
     pub id: String,
@@ -331,6 +359,8 @@ impl Running {
         !self.task.is_finished()
     }
     pub async fn stop(self) {
+        #[cfg(target_os = "macos")]
+        drop(self.tun);
         let _ = self.stop.send(());
         let _ = self.task.await;
     }
@@ -744,13 +774,33 @@ pub async fn start(
     v: &Version,
     log: &Arc<Diagnostics>,
     exited: tokio::sync::mpsc::UnboundedSender<String>,
+    #[cfg(target_os = "macos")] tun: Option<(std::os::fd::OwnedFd, String)>,
 ) -> Result<Running> {
     check_owner(root)?;
     let home = root.join("mihomo");
     let ipc = private_ipc(&home)?;
     let endpoint = Endpoint::local(ipc.path.clone())?;
     let exe = binary()?;
-    let (mut child, _drains) = command(&exe, &home, v, Some(&ipc), log)?;
+    #[cfg(target_os = "macos")]
+    use std::os::fd::AsRawFd;
+    let (mut child, _drains) = command(
+        &exe,
+        &home,
+        v,
+        Some(&ipc),
+        log,
+        #[cfg(target_os = "macos")]
+        tun.as_ref().map(|(fd, _)| fd.as_raw_fd()),
+    )?;
+    #[cfg(target_os = "macos")]
+    if let Some((_socket, yaml)) = tun {
+        use tokio::io::AsyncWriteExt;
+        let mut stdin = child.stdin.take().ok_or("launch")?;
+        tokio::time::timeout(Duration::from_secs(5), stdin.write_all(yaml.as_bytes()))
+            .await
+            .map_err(|_| "launch")?
+            .map_err(|_| "launch")?;
+    }
     let pid = child.id().ok_or("launch")?;
     let path = root.join("recovery/child.json");
     let id = unique_id();
@@ -788,6 +838,8 @@ pub async fn start(
         return Err(err);
     }
     Ok(Running {
+        #[cfg(target_os = "macos")]
+        tun: None,
         endpoint,
         pid,
         id,

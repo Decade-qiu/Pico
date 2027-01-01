@@ -26,6 +26,7 @@ import {
   updateAppSettingsPatch,
 } from "../../stores/appStore";
 import { privacyMode } from "../../stores/privacyStore";
+import { TunSettings } from "./TunSettings";
 import { describeSysProxyError, SysProxySettings } from "./SysProxySettings";
 
 export function describeCoreError(code: string) {
@@ -518,6 +519,9 @@ export function CoreSettings() {
 
       <Show when={managed() || sysproxyStatus()?.hasPendingRecovery || sysproxyStatus()?.state === "externalModified"}>
         <SysProxySettings />
+      </Show>
+      <Show when={coreStatus()?.tun}>
+        <TunSettings />
       </Show>
     </section>
   );

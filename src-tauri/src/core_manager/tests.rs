@@ -1892,7 +1892,9 @@ async fn find_process_mode_always_overrides_strict_and_resolves_real_process() {
         .unwrap()
         .draft
         .unwrap();
-    assert_eq!(draft.process_mode, "always");
+    let auto_off = crate::collector::app_resolver::should_disable_managed_find_process();
+    let expected_default = if auto_off { "off" } else { "always" };
+    assert_eq!(draft.process_mode, expected_default);
     assert!(draft.overrides.iter().any(|k| k == "find-process-mode"));
 
     let active = s.activate(g, Some(draft.id), false, None).await.unwrap();
@@ -1904,7 +1906,7 @@ async fn find_process_mode_always_overrides_strict_and_resolves_real_process() {
         .fetch_configs(&target.url, &target.secret)
         .await
         .unwrap();
-    assert_eq!(cfg.find_process_mode.to_ascii_lowercase(), "always");
+    assert_eq!(cfg.find_process_mode.to_ascii_lowercase(), expected_default);
 
     // Hold a real local CONNECT tunnel and verify attribution resolves either from Mihomo
     // directly or via Pico's unprivileged macOS libproc loopback fallback (macOS 27+).
@@ -1942,7 +1944,8 @@ async fn find_process_mode_always_overrides_strict_and_resolves_real_process() {
         "expected real process resolution via Mihomo or libproc in {conns}"
     );
 
-    // 2. Switching to "profile" hot-reloads the same instance back to YAML's `strict`.
+    // 2. Switching to "profile" hot-reloads the same instance back to YAML's `strict`
+    // (or stays `off` on unprivileged macOS 27+ where Mihomo's sysctl lookup is broken).
     s.settings.write().core_find_process_mode = "profile".into();
     let reloaded = s
         .activate(s.core.generation(), None, false, None)
@@ -1955,9 +1958,12 @@ async fn find_process_mode_always_overrides_strict_and_resolves_real_process() {
         .fetch_configs(&target.url, &target.secret)
         .await
         .unwrap();
-    assert_eq!(cfg_strict.find_process_mode.to_ascii_lowercase(), "strict");
+    assert_eq!(
+        cfg_strict.find_process_mode.to_ascii_lowercase(),
+        if auto_off { "off" } else { "strict" }
+    );
 
-    // 3. Switching back to "always" auto-rerenders and restores `always` on the same port.
+    // 3. Switching back to "always" auto-rerenders and restores `always` (or `off` on macOS 27+).
     s.settings.write().core_find_process_mode = "always".into();
     let restored = s
         .activate(s.core.generation(), None, false, None)
@@ -1969,7 +1975,10 @@ async fn find_process_mode_always_overrides_strict_and_resolves_real_process() {
         .fetch_configs(&target.url, &target.secret)
         .await
         .unwrap();
-    assert_eq!(cfg_always.find_process_mode.to_ascii_lowercase(), "always");
+    assert_eq!(
+        cfg_always.find_process_mode.to_ascii_lowercase(),
+        expected_default
+    );
 
     s.core.stop().await;
 }
@@ -3013,7 +3022,10 @@ async fn private_log_stream_observes_real_mixed_traffic_without_changing_diagnos
             .as_array()
             .unwrap()
             .iter()
-            .any(|row| row["payload"].as_str().is_some_and(|p| p.contains(&expected)) && row["kind"] == "TCP"),
+            .any(|row| row["payload"]
+                .as_str()
+                .is_some_and(|p| p.contains(&expected))
+                && row["kind"] == "TCP"),
         "{json}"
     );
     // WebView destruction may skip every frontend cleanup callback. Neither an
@@ -3030,4 +3042,176 @@ async fn private_log_stream_observes_real_mixed_traffic_without_changing_diagnos
     transfer(&mut traffic, 1).await;
     assert_eq!(status.diagnostics, state.core.status().diagnostics);
     state.core.stop().await;
+}
+
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn tun_session_simulated_with_real_listener_and_rollback() {
+    use super::tun::Action::*;
+    let dir = tempfile::tempdir().unwrap();
+    let state = app(dir.path());
+    let run = |action| state.tun_action(action, state.core.generation());
+    assert!(state.core.status().tun.simulated);
+    assert_eq!(run(Install).await.unwrap().tun.service, "ready");
+    assert_eq!(
+        run(Enable).await.unwrap().tun.error.as_deref(),
+        Some("core")
+    );
+    let activated = activate(&state, DIRECT).await.unwrap();
+    let yaml = state.read_active_runtime_yaml().unwrap().yaml;
+    let status = run(Enable).await.unwrap();
+    assert!(status.tun.active, "{:?}", status.tun.error);
+    assert_eq!(status.port, activated.port);
+    assert_eq!(state.read_active_runtime_yaml().unwrap().yaml, yaml);
+    assert!(run(Check).await.unwrap().tun.active);
+    let status = activate(&state, "rules: ['MATCH,REJECT']\n").await.unwrap();
+    assert!(status.tun.active);
+    assert!(!run(Disable).await.unwrap().tun.active);
+    assert!(state.core.ready());
+    *state.core.fault.lock() = Some("tun_commit");
+    let failed = run(Enable).await.unwrap();
+    assert_eq!(failed.tun.error.as_deref(), Some("tun_commit"));
+    assert!(!failed.tun.active && failed.instance.is_some());
+    assert!(run(Enable).await.unwrap().tun.active);
+    let status = run(Uninstall).await.unwrap();
+    assert!(!status.tun.active && status.instance.is_some());
+    assert_eq!(status.tun.service, "missing");
+    assert_eq!(
+        run(Enable).await.unwrap().tun.error.as_deref(),
+        Some("missing")
+    );
+    state.core.stop().await;
+}
+
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn tun_simulation_answers_udp_dns_and_drops_on_crash() {
+    use super::tun::Action::*;
+    let dir = tempfile::tempdir().unwrap();
+    let state = app(dir.path());
+    let supervisor = tokio::spawn(state.clone().supervise());
+    tokio::task::yield_now().await;
+    activate(
+        &state,
+        "hosts: {test.invalid: 192.0.2.42}\nrules: ['MATCH,REJECT']\n",
+    )
+    .await
+    .unwrap();
+    let run = |action| state.tun_action(action, state.core.generation());
+    run(Install).await.unwrap();
+    let status = run(Enable).await.unwrap();
+    assert!(status.tun.active);
+
+    // Synthetic Darwin utun frame. DNS must be answered by Mihomo's local
+    // hosts table even though the rule rejects all forwarded traffic.
+    let socket = {
+        let slot = state.core.running.lock().await;
+        let tun = slot.as_ref().unwrap().tun.as_ref().unwrap();
+        tun.simulated_socket()
+    };
+    let query =
+        b"\x12\x34\x01\x00\x00\x01\x00\x00\x00\x00\x00\x00\x04test\x07invalid\x00\x00\x01\x00\x01";
+    let mut packet = vec![0u8; 32];
+    packet[3] = libc::AF_INET as u8;
+    packet[4] = 0x45;
+    packet[6..8].copy_from_slice(&((28 + query.len()) as u16).to_be_bytes());
+    packet[12..14].copy_from_slice(&[64, 17]);
+    packet[16..24].copy_from_slice(&[198, 18, 0, 1, 192, 0, 2, 53]);
+    let sum = packet[4..24]
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|b| u32::from(u16::from_be_bytes([b[0], b[1]])))
+        .sum::<u32>();
+    packet[14..16].copy_from_slice(&(!((sum + (sum >> 16)) as u16)).to_be_bytes());
+    packet[24..28].copy_from_slice(&[0xc0, 0x01, 0, 53]);
+    packet[28..30].copy_from_slice(&((8 + query.len()) as u16).to_be_bytes());
+    packet.extend_from_slice(query);
+    socket
+        .set_read_timeout(Some(Duration::from_secs(3)))
+        .unwrap();
+    socket.send(&packet).unwrap();
+    let mut reply = [0u8; 1504];
+    let n = socket.recv(&mut reply).unwrap();
+    assert!(n > 44 && reply[..n].ends_with(&[192, 0, 2, 42]));
+    assert_eq!(&reply[32..34], &query[..2]);
+    {
+        let slot = state.core.running.lock().await;
+        let pid = slot.as_ref().unwrap().pid;
+        // SAFETY: the unreaped child is ours, on the single-threaded test runtime.
+        assert_eq!(unsafe { libc::kill(pid as i32, libc::SIGKILL) }, 0);
+    }
+    until("TUN recovered in Mixed-only mode", || {
+        let current = state.core.status();
+        current.instance.is_some() && current.instance != status.instance && !current.busy
+    })
+    .await;
+    let recovered = state.core.status();
+    assert!(!recovered.tun.active && recovered.tun.error.is_some());
+    assert_eq!(status.port, recovered.port);
+    state.core.stop().await;
+    supervisor.abort();
+}
+
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn tun_permission_version_and_system_proxy_are_independent() {
+    use super::tun::Action::*;
+    let dir = tempfile::tempdir().unwrap();
+    let state = app(dir.path());
+    let run = |action| state.tun_action(action, state.core.generation());
+    let first = activate(&state, DIRECT).await.unwrap();
+    let port = first.port.unwrap();
+    state
+        .set_system_proxy_checked(first.generation, true, None)
+        .await
+        .unwrap();
+    for service in [
+        "incompatible",
+        "unavailable",
+        "unsupported",
+        "invalidBundle",
+    ] {
+        state.core.update(|s| s.tun.service = service);
+        let refused = run(Enable).await.unwrap();
+        assert_eq!(refused.tun.error.as_deref(), Some(service));
+        assert!(!refused.tun.active);
+        assert_eq!(refused.instance, first.instance);
+        assert!(state.sysproxy.is_active_on_port(port));
+    }
+    let repaired = run(Repair).await.unwrap();
+    assert_eq!(repaired.tun.service, "ready");
+    assert!(!repaired.tun.active);
+    let live = run(Enable).await.unwrap();
+    assert!(live.tun.active && state.sysproxy.is_active_on_port(port));
+    request(port, serve(None, None).await.port, "").await;
+    let restarted = state
+        .activate(live.generation, None, true, None)
+        .await
+        .unwrap();
+    assert!(!restarted.tun.active);
+    assert!(state.sysproxy.is_active_on_port(port));
+    assert!(run(Enable).await.unwrap().tun.active);
+    // Simulate a lost listener while Mixed and the child are still alive.
+    let base = runtime(&dir.path().join("mihomo"), &active(dir.path()).id);
+    state
+        .core
+        .target()
+        .unwrap()
+        .client
+        .reload(&base)
+        .await
+        .unwrap();
+    state.poll_tun().await;
+    let fallback = state.core.status();
+    assert!(!fallback.tun.active && fallback.instance.is_some());
+    assert_eq!(fallback.tun.error.as_deref(), Some("listener"));
+    assert!(state.sysproxy.is_active_on_port(port));
+    request(port, serve(None, None).await.port, "").await;
+    assert!(run(Enable).await.unwrap().tun.active);
+    state.sysproxy.begin_shutdown_and_restore().await.unwrap();
+    state.release_tun_for_exit().await.unwrap();
+    assert!(!state.core.status().tun.active);
+    state.core.stop().await;
+    assert!(!app(dir.path()).core.status().tun.active);
 }

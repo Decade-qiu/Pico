@@ -1,8 +1,4 @@
-use super::{
-    process::Running,
-    storage::Version,
-    Result,
-};
+use super::{process::Running, storage::Version, Result};
 use crate::mihomo::{
     models::RawProxiesResp,
     transport::{Endpoint, LOCAL},

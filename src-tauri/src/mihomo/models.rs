@@ -61,6 +61,8 @@ pub struct ConnectionMeta {
     #[serde(default, rename = "destinationIP")]
     pub destination_ip: String,
     #[serde(default)]
+    pub destination_port: String,
+    #[serde(default)]
     pub host: String,
     #[serde(default)]
     pub sniff_host: String,

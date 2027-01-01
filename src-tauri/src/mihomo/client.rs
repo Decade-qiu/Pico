@@ -106,9 +106,18 @@ impl MihomoRestClient {
     }
 
     pub async fn reload(&self, path: &std::path::Path) -> Result<(), String> {
+        self.reload_config(json!({"path": path})).await
+    }
+
+    #[cfg(target_os = "macos")]
+    pub async fn reload_payload(&self, payload: String) -> Result<(), String> {
+        self.reload_config(json!({"payload": payload})).await
+    }
+
+    async fn reload_config(&self, body: serde_json::Value) -> Result<(), String> {
         self.action_http
             .put("http://localhost/configs?force=true")
-            .json(&json!({"path": path}))
+            .json(&body)
             .send()
             .await
             .map_err(|_| "reload_unknown")?

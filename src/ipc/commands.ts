@@ -1,7 +1,7 @@
 import { defaultMonitor } from "./types";
 import { invoke } from "@tauri-apps/api/core";
 import type {
-  AppSettings, CoreStatus, SysProxyStatus,
+  AppSettings, CoreStatus, SysProxyStatus, TunAction,
   WindowSession, LogAction, LogBatch, LogCursor,
   Navigation, ProcessControl, ProcessQuery, SystemCapabilities,
   AuditDetail,
@@ -509,6 +509,8 @@ export async function applyWindowAppearance(prefs?: {
 let generation = 0;
 export function acceptCoreGeneration(next: number) { generation = next; }
 export const getCoreStatus = () => invoke<CoreStatus>("get_core_status");
+export const manageTun = (action: TunAction) =>
+  invoke<CoreStatus>("manage_tun", { action, generation });
 export const importCoreProfile = (url?: string) =>
   invoke<CoreStatus>("import_core_profile", { url, generation });
 export const activateProfile = (draft: string, port?: number) =>

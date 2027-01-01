@@ -10,6 +10,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
+#include <sys/sysctl.h>
+#include <unistd.h>
 
 typedef struct {
     int32_t pid;
@@ -29,6 +31,11 @@ static int is_v4_zero(const uint8_t a[4]) {
 
 static int is_v4_loopback(const uint8_t a[4]) {
     return a[0] == 127;
+}
+
+static int is_v4_tun(const uint8_t a[4]) {
+    // RFC 2544 benchmark range (198.18.0.0/15), including Pico's 198.18.0.1 TUN address.
+    return a[0] == 198 && (a[1] & 0xfe) == 18;
 }
 
 static int is_v6_zero(const uint8_t a[16]) {
@@ -56,6 +63,20 @@ static int is_v6_loopback(const uint8_t a[16]) {
             return 0;
     }
     return a[10] == 0xff && a[11] == 0xff && a[12] == 127;
+}
+
+static int is_v6_tun(const uint8_t a[16]) {
+    // Pico's IPv6 TUN prefix fdfe:dcba:9876::/126 (e.g. fdfe:dcba:9876::1).
+    static const uint8_t prefix[15] = {
+        0xfd, 0xfe, 0xdc, 0xba, 0x98, 0x76, 0, 0, 0, 0, 0, 0, 0, 0, 0};
+    if (memcmp(a, prefix, sizeof(prefix)) == 0 && (a[15] & 0xfc) == 0)
+        return 1;
+    // IPv4-mapped ::ffff:198.18.0.0/15
+    for (int i = 0; i < 10; i++) {
+        if (a[i] != 0)
+            return 0;
+    }
+    return a[10] == 0xff && a[11] == 0xff && a[12] == 198 && (a[13] & 0xfe) == 18;
 }
 
 int32_t pico_list_local_sockets(PicoSocketEntry *out, int32_t cap) {
@@ -147,6 +168,7 @@ int32_t pico_list_local_sockets(PicoSocketEntry *out, int32_t cap) {
 
             int l_loopback = 0;
             int f_loopback = 0;
+            int l_tun = 0;
             if (family == AF_INET) {
                 memcpy(entry.laddr, &ini->insi_laddr.ina_46.i46a_addr4, 4);
                 memcpy(entry.faddr, &ini->insi_faddr.ina_46.i46a_addr4, 4);
@@ -154,6 +176,7 @@ int32_t pico_list_local_sockets(PicoSocketEntry *out, int32_t cap) {
                 entry.faddr_any = (uint8_t)(fport == 0 && is_v4_zero(entry.faddr));
                 l_loopback = is_v4_loopback(entry.laddr);
                 f_loopback = is_v4_loopback(entry.faddr);
+                l_tun = is_v4_tun(entry.laddr);
             } else {
                 memcpy(entry.laddr, &ini->insi_laddr.ina_6, 16);
                 memcpy(entry.faddr, &ini->insi_faddr.ina_6, 16);
@@ -161,21 +184,21 @@ int32_t pico_list_local_sockets(PicoSocketEntry *out, int32_t cap) {
                 entry.faddr_any = (uint8_t)(fport == 0 && is_v6_zero(entry.faddr));
                 l_loopback = is_v6_loopback(entry.laddr);
                 f_loopback = is_v6_loopback(entry.faddr);
+                l_tun = is_v6_tun(entry.laddr);
             }
 
-            // Keep only sockets that can legitimately belong to a loopback proxy connection.
+            // Keep sockets belonging to a loopback proxy connection or Pico's local TUN interface.
             if (!is_udp) {
-                if (!l_loopback || !f_loopback)
+                if (!((l_loopback && f_loopback) || l_tun))
+                    continue;
+            } else if (fport != 0) {
+                if (!((l_loopback && f_loopback) || l_tun))
                     continue;
             } else {
-                if (!l_loopback && !entry.laddr_any)
+                if (!entry.faddr_any)
                     continue;
-                if (fport != 0) {
-                    if (!f_loopback)
-                        continue;
-                } else if (!entry.faddr_any) {
+                if (!l_loopback && !l_tun && !entry.laddr_any)
                     continue;
-                }
             }
 
             out[total++] = entry;
@@ -216,4 +239,15 @@ int32_t pico_pid_process_info(
         }
     }
     return found;
+}
+
+int32_t pico_is_macos27_unprivileged(void) {
+    if (geteuid() == 0)
+        return 0;
+    char ver[64];
+    size_t len = sizeof(ver) - 1;
+    if (sysctlbyname("kern.osproductversion", ver, &len, NULL, 0) != 0 || len == 0)
+        return 0;
+    ver[len] = '\0';
+    return atoi(ver) >= 27 ? 1 : 0;
 }

@@ -1,7 +1,7 @@
 #[path = "src/core_manager/digest.rs"]
 mod digest;
 
-fn verify_assets() {
+fn verify_assets() -> String {
     let target = std::env::var("TARGET").unwrap();
     let ext = if target.contains("windows") {
         ".exe"
@@ -46,12 +46,86 @@ fn verify_assets() {
         "cargo:rustc-env=PICO_MANIFEST_HASH={}",
         digest::digest(manifest_input.as_bytes())
     );
+    hash
 }
 
 fn main() {
-    verify_assets();
+    let hash = verify_assets();
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
+        println!("cargo:rerun-if-changed=tun");
         let mut build = cc::Build::new();
+        let version = format!("\"{}\"", env!("CARGO_PKG_VERSION"));
+        let hash = format!("\"{hash}\"");
+        build
+            .define("PICO_APP_VERSION", version.as_str())
+            .define("PICO_CORE_HASH", hash.as_str());
+        // Embed the verified helper in Pico. The installer never executes or
+        // copies a helper from a user-writable directory as root.
+        let helper =
+            std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap()).join("pico-tun");
+        let arch = match std::env::var("CARGO_CFG_TARGET_ARCH").unwrap().as_str() {
+            "aarch64" => "arm64",
+            "x86_64" => "x86_64",
+            _ => panic!("unsupported macOS architecture"),
+        };
+        let compiled = std::process::Command::new("xcrun")
+            .args([
+                "--sdk",
+                "macosx",
+                "clang",
+                "-arch",
+                arch,
+                "-mmacosx-version-min=14.4",
+            ])
+            .arg(format!("-DPICO_APP_VERSION={version}"))
+            .arg(format!("-DPICO_CORE_HASH={hash}"))
+            .args([
+                "-fobjc-arc",
+                "-fblocks",
+                "-Wall",
+                "-Werror",
+                "-O2",
+                "-framework",
+                "Foundation",
+                "-framework",
+                "SystemConfiguration",
+                "-framework",
+                "Security",
+                "-Wl,-sectcreate,__TEXT,__info_plist,tun/Info.plist",
+                "tun/daemon.m",
+                "-o",
+            ])
+            .arg(&helper)
+            .status()
+            .expect("compile macOS TUN service");
+        assert!(compiled.success(), "TUN service build failed");
+        let signed = std::process::Command::new("/usr/bin/codesign")
+            .args([
+                "--force",
+                "--sign",
+                "-",
+                "--options",
+                "runtime",
+                "--identifier",
+                "com.qzj.pico.tun",
+            ])
+            .arg(&helper)
+            .status()
+            .expect("sign TUN helper");
+        assert!(signed.success(), "TUN helper signing failed");
+        let signature = std::process::Command::new("/usr/bin/codesign")
+            .args(["-dv", "--verbose=3"])
+            .arg(&helper)
+            .output()
+            .expect("inspect TUN signature");
+        assert!(signature.status.success());
+        let info = String::from_utf8_lossy(&signature.stderr);
+        let hash = info
+            .lines()
+            .find_map(|line| line.strip_prefix("CDHash="))
+            .filter(|h| h.len() == 40 && h.bytes().all(|b| b.is_ascii_hexdigit()))
+            .expect("missing TUN helper CDHash");
+        build.define("PICO_HELPER_CDHASH", format!("\"{hash}\"").as_str());
         for (path, feature) in [
             ("src/system_monitor/native.m", None),
             (
@@ -62,6 +136,7 @@ fn main() {
                 "src/system_monitor/status.m",
                 Some("CARGO_FEATURE_NATIVE_METRICS"),
             ),
+            ("tun/client.m", None),
             ("src/macos/about.m", None),
             ("src/macos/titlebar.m", None),
             ("src/macos/webview.m", None),
@@ -78,7 +153,27 @@ fn main() {
             .flag("-fobjc-arc")
             .flag("-fblocks")
             .compile("pico_monitor");
-        for framework in ["AppKit", "Foundation", "IOKit", "SystemConfiguration"] {
+        // rustc links with -nodefaultlibs. Objective-C @available needs
+        // clang's deployment-target runtime on macOS 11-compatible builds.
+        let resource = build
+            .get_compiler()
+            .to_command()
+            .arg("-print-resource-dir")
+            .output()
+            .expect("locate clang runtime");
+        assert!(resource.status.success());
+        println!(
+            "cargo:rustc-link-search=native={}/lib/darwin",
+            String::from_utf8_lossy(&resource.stdout).trim()
+        );
+        println!("cargo:rustc-link-lib=static=clang_rt.osx");
+        for framework in [
+            "AppKit",
+            "Foundation",
+            "IOKit",
+            "SystemConfiguration",
+            "Security",
+        ] {
             println!("cargo:rustc-link-lib=framework={framework}");
         }
     }

@@ -536,6 +536,14 @@ pub fn trigger_graceful_exit_or_restart_with_policy(
                 return;
             }
         }
+        #[cfg(target_os = "macos")]
+        if state.release_tun_for_exit().await.is_err() && !force_signal {
+            state.sysproxy.cancel_shutdown();
+            state.explicit_quit.store(false, Ordering::SeqCst);
+            refresh_tray_presentation(&app, &state);
+            open_main_at_page(&app, "settings");
+            return;
+        }
         // 3. Flush SQLite (up to 2s, skipped immediately if statistics are offline).
         state.logs.close();
         state.shutdown_tx.send_replace(true);

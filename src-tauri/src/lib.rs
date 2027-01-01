@@ -158,6 +158,7 @@ pub fn run() {
             ipc::commands::control_logs,
             ipc::commands::next_log_batch,
             ipc::commands::get_core_status,
+            ipc::commands::manage_tun,
             ipc::commands::import_core_profile,
             ipc::commands::activate_profile,
             ipc::commands::list_profiles,
