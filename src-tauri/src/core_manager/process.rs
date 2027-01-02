@@ -379,17 +379,34 @@ fn pid_live(pid: u32) -> bool {
     #[cfg(windows)]
     unsafe {
         use windows_sys::Win32::{
-            Foundation::{CloseHandle, GetLastError, ERROR_INVALID_PARAMETER},
-            System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION},
+            Foundation::{CloseHandle, GetLastError, ERROR_INVALID_PARAMETER, WAIT_OBJECT_0},
+            System::Threading::{OpenProcess, WaitForSingleObject, PROCESS_SYNCHRONIZE},
         };
-        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        // Another observer may still hold a handle after exit. Only a signaled
+        // process or a missing PID proves the owner has stopped.
+        let handle = OpenProcess(PROCESS_SYNCHRONIZE, 0, pid);
         if handle.is_null() {
             GetLastError() != ERROR_INVALID_PARAMETER
         } else {
+            let exited = WaitForSingleObject(handle, 0) == WAIT_OBJECT_0;
             CloseHandle(handle);
-            true
+            !exited
         }
     }
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn exited_child_with_an_open_handle_is_not_a_live_owner() {
+    use std::process::{Command, Stdio};
+    let mut child = Command::new(std::env::current_exe().unwrap())
+        .arg("--list")
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    assert!(child.wait().unwrap().success());
+    assert!(!pid_live(child.id()));
+    assert!(pid_live(std::process::id()));
 }
 
 fn pid_executable(pid: u32) -> Option<PathBuf> {
