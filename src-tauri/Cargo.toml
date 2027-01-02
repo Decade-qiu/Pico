@@ -1,6 +1,6 @@
 [package]
 name = "pico"
-version = "27.102.1"
+version = "27.102.2"
 description = "Ultra-lightweight Clash/Mihomo traffic analytics"
 authors = ["qzj"]
 edition = "2021"

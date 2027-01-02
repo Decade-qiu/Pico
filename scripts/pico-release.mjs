@@ -1,17 +1,36 @@
 // The matrix never writes to a GitHub Release. One job verifies and publishes
 // the exact installer set from this run, after every target has finished.
 import { createHash, createPublicKey, verify } from "node:crypto";
-import { copyFileSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { copyFileSync, lstatSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
 const repo = "Decade-qiu/Pico";
-const targets = {
-  "darwin-aarch64": ["aarch64.app.tar.gz", "aarch64.dmg"],
-  "darwin-x86_64": ["x86_64.app.tar.gz", "x86_64.dmg"],
-  "windows-x86_64": ["x64-setup.exe", "x64.msi"],
-  "linux-x86_64": ["amd64.AppImage", "amd64.deb", "x86_64.rpm"],
-};
+// Each entry maps the published suffix to the exact Tauri output. The first
+// file is the signed updater. The bundle tree can also contain linuxdeploy's
+// own AppImages, extracted apps and output from previous builds.
+function targets(version) {
+  const base = `Pico_${version}_`;
+  return {
+    "darwin-aarch64": [
+      ["aarch64.app.tar.gz", "macos/Pico.app.tar.gz"],
+      ["aarch64.dmg", `dmg/${base}aarch64.dmg`],
+    ],
+    "darwin-x86_64": [
+      ["x86_64.app.tar.gz", "macos/Pico.app.tar.gz"],
+      ["x86_64.dmg", `dmg/${base}x64.dmg`],
+    ],
+    "windows-x86_64": [
+      ["x64-setup.exe", `nsis/${base}x64-setup.exe`],
+      ["x64.msi", `msi/${base}x64_en-US.msi`],
+    ],
+    "linux-x86_64": [
+      ["amd64.AppImage", `appimage/${base}amd64.AppImage`],
+      ["amd64.deb", `deb/${base}amd64.deb`],
+      ["x86_64.rpm", `rpm/Pico-${version}-1.x86_64.rpm`],
+    ],
+  };
+}
 
 function requireValid(value, message) {
   if (!value) throw new Error(message);
@@ -51,29 +70,27 @@ export function verifyAsset(bytes, signature, pubkey, version) {
   "Invalid update signature or signed version");
 }
 
-function stage(target, root, version) {
-  mkdirSync("staged", { recursive: true });
-  const files = readdirSync(root, { recursive: true });
-  for (const [i, suffix] of targets[target].entries()) {
-    const ext = suffix.slice(suffix.indexOf("."));
-    const matches = files.filter(f => f.endsWith(ext) && statSync(join(root, f)).isFile());
-    requireValid(matches.length === 1, `Expected one ${ext} in ${root}`);
-    const file = join(root, matches[0]);
-    const dest = join("staged", `Pico_${version}_${suffix}`);
-    copyFileSync(file, dest);
-    if (i === 0) copyFileSync(file + ".sig", dest + ".sig");
+export function stage(target, root, version, out = "staged") {
+  mkdirSync(out, { recursive: true });
+  for (const [i, [suffix, source]] of targets(version)[target].entries()) {
+    for (const extra of i === 0 ? ["", ".sig"] : [""]) {
+      const file = join(root, source + extra);
+      const info = lstatSync(file, { throwIfNoEntry: false });
+      requireValid(info?.isFile() && info.size > 0, `Missing or invalid release file: ${file}`);
+      copyFileSync(file, join(out, `Pico_${version}_${suffix}${extra}`));
+    }
   }
 }
 
 export function manifest(dir, version, notes, pubkey) {
   const platforms = {};
-  for (const [target, suffixes] of Object.entries(targets)) {
-    for (const suffix of suffixes) {
+  for (const [target, files] of Object.entries(targets(version))) {
+    for (const [i, [suffix]] of files.entries()) {
       const name = `Pico_${version}_${suffix}`;
       const file = join(dir, name);
       const size = statSync(file).size;
       requireValid(size > 0, "Empty asset " + name);
-      if (suffix !== suffixes[0]) continue;
+      if (i !== 0) continue;
       requireValid(size <= 192 * 1024 * 1024, "Update too large");
       const signature = read(file + ".sig");
       verifyAsset(readFileSync(file), signature, pubkey, version);

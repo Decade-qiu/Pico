@@ -3130,7 +3130,7 @@ dependencies = [
 
 [[package]]
 name = "pico"
-version = "27.102.1"
+version = "27.102.2"
 dependencies = [
  "base64 0.22.1",
  "boa_engine",
