@@ -13,6 +13,11 @@ use tokio::net::TcpStream;
 const HOST: Ipv4Addr = Ipv4Addr::LOCALHOST;
 
 pub fn available(port: u16) -> Result<u16> {
+    // For privileged ports only the service can make an authoritative
+    // bind attempt. The startup handshake still verifies TCP and UDP.
+    if (1..1024).contains(&port) && super::service::required() {
+        return Ok(port);
+    }
     if port == 0 {
         // Prefer an unassigned port outside the OS ephemeral range so reboots
         // rarely collide with transient client sockets; fall back to port 0.
@@ -303,9 +308,17 @@ pub(super) async fn running(
     {
         return Err("binary".into());
     }
-    if !tokio::task::spawn_blocking(move || owns(pid, port))
-        .await
-        .unwrap_or(false)
+    #[cfg(target_os = "macos")]
+    let service = c.service.clone();
+    if !tokio::task::spawn_blocking(move || {
+        #[cfg(target_os = "macos")]
+        if let Some(session) = service {
+            return session.verify(pid, port);
+        }
+        owns(pid, port)
+    })
+    .await
+    .unwrap_or(false)
         || !child.alive()
     {
         return Err("port_owner".into());

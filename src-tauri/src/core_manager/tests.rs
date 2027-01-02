@@ -1911,38 +1911,39 @@ async fn find_process_mode_always_overrides_strict_and_resolves_real_process() {
     // Hold a real local CONNECT tunnel and verify attribution resolves either from Mihomo
     // directly or via Pico's unprivileged macOS libproc loopback fallback (macOS 27+).
     let echo = serve(None, None).await;
-    let _conn = request(port, echo.port, "").await;
+    let conn = request(port, echo.port, "").await;
+    let source = conn.local_addr().unwrap();
+    let inbound = conn.peer_addr().unwrap();
     let conns = target.client.local_json("connections").await.unwrap();
-    let list = conns["connections"].as_array().unwrap();
-    assert!(!list.is_empty());
-    let mut table = crate::collector::app_resolver::LocalSocketTable::snapshot();
-    let has_process = list.iter().any(|item| {
-        let meta = &item["metadata"];
-        if !meta["process"].as_str().unwrap_or("").is_empty() {
-            return true;
-        }
-        let src_ip = meta["sourceIP"].as_str().unwrap_or("");
-        let src_port = meta["sourcePort"]
-            .as_str()
-            .and_then(|s| s.parse::<u16>().ok())
-            .unwrap_or(0);
-        let inbound_port = meta["inboundPort"]
-            .as_str()
-            .and_then(|s| s.parse::<u16>().ok())
-            .unwrap_or(0);
-        let inbound_ip = meta["inboundIP"]
-            .as_str()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .or(Some("127.0.0.1"));
-        table
-            .lookup(false, src_ip, src_port, inbound_ip, inbound_port)
-            .is_some_and(|(name, path)| !name.is_empty() || !path.is_empty())
-    });
-    assert!(
-        has_process,
-        "expected real process resolution via Mihomo or libproc in {conns}"
-    );
+    let meta = conns["connections"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| &item["metadata"])
+        .find(|m| {
+            m["sourcePort"].as_str().and_then(|v| v.parse::<u16>().ok()) == Some(source.port())
+        })
+        .expect("the held CONNECT tunnel is visible");
+    assert_eq!(meta["sourceIP"], source.ip().to_string());
+    assert_eq!(meta["inboundPort"], inbound.port().to_string());
+    if meta["process"].as_str().unwrap_or("").is_empty() {
+        // The shared test process concurrently opens and closes many FDs.
+        // libproc snapshots are not atomic. Keep this exact connection alive
+        // and require a positive match, even if the first scan raced a close.
+        until("resolve the held CONNECT socket through libproc", || {
+            crate::collector::app_resolver::LocalSocketTable::snapshot()
+                .lookup(
+                    false,
+                    &source.ip().to_string(),
+                    source.port(),
+                    Some(&inbound.ip().to_string()),
+                    inbound.port(),
+                )
+                .is_some_and(|(name, path)| !name.is_empty() || !path.is_empty())
+        })
+        .await;
+    }
+    assert_eq!(conn.peer_addr().unwrap(), inbound);
 
     // 2. Switching to "profile" hot-reloads the same instance back to YAML's `strict`
     // (or stays `off` on unprivileged macOS 27+ where Mihomo's sysctl lookup is broken).
@@ -3046,13 +3047,49 @@ async fn private_log_stream_observes_real_mixed_traffic_without_changing_diagnos
 
 #[cfg(target_os = "macos")]
 #[tokio::test]
+async fn service_revalidates_even_a_rehashed_user_revision() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = app(dir.path());
+    activate(&state, DIRECT).await.unwrap();
+    let mut v = active(dir.path());
+    let mut check = |extra: &str| {
+        let bytes = format!("{DIRECT}\n{extra}\n");
+        v.yaml_hash = digest::digest(bytes.as_bytes());
+        profile::service_config(&v, bytes.as_bytes())
+    };
+    let doc = check("external-controller: '0.0.0.0:9090'\nallow-lan: true\nmixed-port: 1").unwrap();
+    assert_eq!(doc["allow-lan"], false);
+    assert_eq!(doc["bind-address"], "127.0.0.1");
+    assert!(doc["external-controller"].is_null());
+    assert_ne!(doc["mixed-port"], 1);
+    for input in [
+        "tun: {enable: true}",
+        "dns: {listen: '0.0.0.0:53'}",
+        "ntp: {write-to-system: true}",
+        "proxy-providers: {p: {type: file, path: /tmp/input}}",
+    ] {
+        assert!(check(input).is_err(), "{input}");
+    }
+    state.core.stop().await;
+}
+
+#[cfg(target_os = "macos")]
+#[tokio::test]
 async fn tun_session_simulated_with_real_listener_and_rollback() {
     use super::tun::Action::*;
     let dir = tempfile::tempdir().unwrap();
     let state = app(dir.path());
     let run = |action| state.tun_action(action, state.core.generation());
-    assert!(state.core.status().tun.simulated);
-    assert_eq!(run(Install).await.unwrap().tun.service, "ready");
+    assert!(state.core.status().service.simulated);
+    assert_eq!(
+        state
+            .manage_service(service::Action::Install, state.core.generation())
+            .await
+            .unwrap()
+            .service
+            .state,
+        "ready"
+    );
     assert_eq!(
         run(Enable).await.unwrap().tun.error.as_deref(),
         Some("core")
@@ -3073,9 +3110,18 @@ async fn tun_session_simulated_with_real_listener_and_rollback() {
     assert_eq!(failed.tun.error.as_deref(), Some("tun_commit"));
     assert!(!failed.tun.active && failed.instance.is_some());
     assert!(run(Enable).await.unwrap().tun.active);
-    let status = run(Uninstall).await.unwrap();
-    assert!(!status.tun.active && status.instance.is_some());
-    assert_eq!(status.tun.service, "missing");
+    let status = state
+        .manage_service(service::Action::Uninstall, state.core.generation())
+        .await
+        .unwrap();
+    assert!(!status.tun.active && status.instance.is_none());
+    assert_eq!(status.service.state, "missing");
+    assert!(status.source == Source::Unconfigured);
+    assert_eq!(
+        activate(&state, DIRECT).await.err().as_deref(),
+        Some("service_missing")
+    );
+    assert!(!state.core.ready());
     assert_eq!(
         run(Enable).await.unwrap().tun.error.as_deref(),
         Some("missing")
@@ -3098,7 +3144,10 @@ async fn tun_simulation_answers_udp_dns_and_drops_on_crash() {
     .await
     .unwrap();
     let run = |action| state.tun_action(action, state.core.generation());
-    run(Install).await.unwrap();
+    state
+        .manage_service(service::Action::Install, state.core.generation())
+        .await
+        .unwrap();
     let status = run(Enable).await.unwrap();
     assert!(status.tun.active);
 
@@ -3172,16 +3221,29 @@ async fn tun_permission_version_and_system_proxy_are_independent() {
         "unsupported",
         "invalidBundle",
     ] {
-        state.core.update(|s| s.tun.service = service);
+        state.core.update(|s| s.service.state = service);
         let refused = run(Enable).await.unwrap();
         assert_eq!(refused.tun.error.as_deref(), Some(service));
         assert!(!refused.tun.active);
         assert_eq!(refused.instance, first.instance);
         assert!(state.sysproxy.is_active_on_port(port));
     }
-    let repaired = run(Repair).await.unwrap();
-    assert_eq!(repaired.tun.service, "ready");
+    let repaired = state
+        .manage_service(service::Action::Repair, state.core.generation())
+        .await
+        .unwrap();
+    assert_eq!(repaired.service.state, "ready");
+    assert!(repaired.instance.is_none() && !state.sysproxy.is_active_on_port(port));
     assert!(!repaired.tun.active);
+    let resumed = state
+        .activate(repaired.generation, None, true, None)
+        .await
+        .unwrap();
+    assert_eq!(resumed.port, Some(port));
+    state
+        .set_system_proxy_checked(resumed.generation, true, None)
+        .await
+        .unwrap();
     let live = run(Enable).await.unwrap();
     assert!(live.tun.active && state.sysproxy.is_active_on_port(port));
     request(port, serve(None, None).await.port, "").await;

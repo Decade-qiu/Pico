@@ -494,6 +494,17 @@ pub async fn discover_controllers(
 }
 
 #[tauri::command]
+pub async fn manage_core_service(
+    window: tauri::WebviewWindow,
+    state: State<'_, Arc<AppState>>,
+    action: crate::core_manager::service::Action,
+    generation: u64,
+) -> Result<Status, String> {
+    require_main(&window)?;
+    state.manage_service(action, generation).await
+}
+
+#[tauri::command]
 pub async fn manage_tun(
     window: tauri::WebviewWindow,
     state: State<'_, Arc<AppState>>,
@@ -1577,11 +1588,14 @@ fn build_proxies_and_groups(
     (groups, nodes)
 }
 
-fn build_provider_subscriptions(raw: RawProvidersResp) -> Vec<SubscriptionCardDto> {
+fn build_provider_subscriptions(raw: RawProvidersResp, staged: bool) -> Vec<SubscriptionCardDto> {
     let mut cards: Vec<SubscriptionCardDto> = raw
         .providers
         .into_iter()
-        .filter(|(_, p)| p.vehicle_type.eq_ignore_ascii_case("http"))
+        .filter(|(_, p)| {
+            p.vehicle_type.eq_ignore_ascii_case("http")
+                || (staged && p.vehicle_type.eq_ignore_ascii_case("file"))
+        })
         .map(|(key, p)| {
             let id = if p.name.trim().is_empty() {
                 key
@@ -1659,7 +1673,12 @@ async fn fetch_proxies_snapshot_inner(
 
     let (groups, nodes) = build_proxies_and_groups(raw_proxies, &mode);
     let subscriptions = providers_res
-        .map(build_provider_subscriptions)
+        .map(|raw| {
+            build_provider_subscriptions(
+                raw,
+                target.ipc.is_some() && crate::core_manager::service::required(),
+            )
+        })
         .unwrap_or_default();
 
     Ok(ProxiesSnapshotDto {
@@ -2012,11 +2031,17 @@ pub async fn update_proxy_provider(
     state.expect_core(generation)?;
 
     let target = state.core.target()?;
-    target
-        .client
-        .update_proxy_provider(&target.url, &target.secret, &name)
-        .await?;
-    state.check_providers(&target).await?;
+    if target.ipc.is_some() && crate::core_manager::service::required() {
+        state
+            .refresh_service_provider("proxy-providers", &name)
+            .await?;
+    } else {
+        target
+            .client
+            .update_proxy_provider(&target.url, &target.secret, &name)
+            .await?;
+        state.check_providers(&target).await?;
+    }
     fetch_proxies_snapshot_inner(&app_handle, state.inner()).await
 }
 

@@ -61,8 +61,8 @@ fn main() {
             .define("PICO_CORE_HASH", hash.as_str());
         // Embed the verified helper in Pico. The installer never executes or
         // copies a helper from a user-writable directory as root.
-        let helper =
-            std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap()).join("pico-tun");
+        let helper = std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap())
+            .join("pico-core-service");
         let arch = match std::env::var("CARGO_CFG_TARGET_ARCH").unwrap().as_str() {
             "aarch64" => "arm64",
             "x86_64" => "x86_64",
@@ -97,8 +97,8 @@ fn main() {
             ])
             .arg(&helper)
             .status()
-            .expect("compile macOS TUN service");
-        assert!(compiled.success(), "TUN service build failed");
+            .expect("compile macOS core service");
+        assert!(compiled.success(), "core service build failed");
         let signed = std::process::Command::new("/usr/bin/codesign")
             .args([
                 "--force",
@@ -111,20 +111,20 @@ fn main() {
             ])
             .arg(&helper)
             .status()
-            .expect("sign TUN helper");
-        assert!(signed.success(), "TUN helper signing failed");
+            .expect("sign core helper");
+        assert!(signed.success(), "core helper signing failed");
         let signature = std::process::Command::new("/usr/bin/codesign")
             .args(["-dv", "--verbose=3"])
             .arg(&helper)
             .output()
-            .expect("inspect TUN signature");
+            .expect("inspect core service signature");
         assert!(signature.status.success());
         let info = String::from_utf8_lossy(&signature.stderr);
         let hash = info
             .lines()
             .find_map(|line| line.strip_prefix("CDHash="))
             .filter(|h| h.len() == 40 && h.bytes().all(|b| b.is_ascii_hexdigit()))
-            .expect("missing TUN helper CDHash");
+            .expect("missing core helper CDHash");
         build.define("PICO_HELPER_CDHASH", format!("\"{hash}\"").as_str());
         for (path, feature) in [
             ("src/system_monitor/native.m", None),
@@ -154,7 +154,7 @@ fn main() {
             .flag("-fblocks")
             .compile("pico_monitor");
         // rustc links with -nodefaultlibs. Objective-C @available needs
-        // clang's deployment-target runtime on macOS 11-compatible builds.
+        // clang's deployment-target runtime on macOS builds.
         let resource = build
             .get_compiler()
             .to_command()

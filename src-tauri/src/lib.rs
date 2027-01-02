@@ -36,6 +36,10 @@ pub fn maybe_run_script_worker() -> bool {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    #[cfg(target_os = "macos")]
+    if sysproxy_mgr::crash_recovery::maybe_run() {
+        return;
+    }
     #[cfg_attr(not(target_os = "macos"), allow(unused_mut))]
     let mut app = tauri::Builder::default()
         .manage(macos::window::MainWindow::default())
@@ -94,6 +98,9 @@ pub fn run() {
             });
             tauri::async_runtime::spawn(state.sysproxy.clone().run_guard_loop(state.clone()));
             tauri::async_runtime::spawn(state.clone().supervise());
+            if core_manager::service::required() {
+                tauri::async_runtime::spawn(state.clone().service_provider_loop());
+            }
             tauri::async_runtime::spawn(crate::profiles::run_update_loop(state.clone()));
             #[cfg(unix)]
             {
@@ -158,6 +165,7 @@ pub fn run() {
             ipc::commands::control_logs,
             ipc::commands::next_log_batch,
             ipc::commands::get_core_status,
+            ipc::commands::manage_core_service,
             ipc::commands::manage_tun,
             ipc::commands::import_core_profile,
             ipc::commands::activate_profile,

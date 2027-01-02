@@ -9,6 +9,9 @@ on:
 permissions:
   contents: write
 
+env:
+  MACOSX_DEPLOYMENT_TARGET: "14.4"
+
 jobs:
   publish-tauri:
     name: Build ${{ matrix.platform }}

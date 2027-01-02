@@ -1,5 +1,7 @@
 pub mod backend;
 #[cfg(target_os = "macos")]
+pub(crate) mod crash_recovery;
+#[cfg(target_os = "macos")]
 pub mod macos;
 
 #[cfg(test)]
@@ -198,6 +200,8 @@ struct RuntimeMeta {
 }
 
 pub struct SysProxyManager {
+    #[cfg(target_os = "macos")]
+    watcher: crash_recovery::Watcher,
     app_data_dir: PathBuf,
     journal_path: PathBuf,
     backend: Arc<dyn SysProxyBackend>,
@@ -247,6 +251,8 @@ impl SysProxyManager {
         let bypass = sanitize_bypass_list(&cfg.sysproxy_bypass)
             .unwrap_or_else(|_| default_sysproxy_bypass());
         Self {
+            #[cfg(target_os = "macos")]
+            watcher: Default::default(),
             app_data_dir: app_data_dir.to_owned(),
             journal_path,
             backend,
@@ -659,7 +665,7 @@ impl SysProxyManager {
         if self.shutting_down.load(Ordering::Acquire) {
             return Err("shutting_down".into());
         }
-        if !core_ready || port < 1024 {
+        if !core_ready || port == 0 || (port < 1024 && !crate::core_manager::service::required()) {
             return Err("core_not_ready".into());
         }
         let bypass = sanitize_bypass_list(&bypass)?;
@@ -678,7 +684,18 @@ impl SysProxyManager {
         }
         self.emit_change();
 
-        let res = self.enable_inner(port, bypass, confirm_token).await;
+        #[cfg(target_os = "macos")]
+        let armed = self.watcher.arm(&self.app_data_dir);
+        #[cfg(not(target_os = "macos"))]
+        let armed: Result<(), String> = Ok(());
+        let res = match armed {
+            Ok(()) => self.enable_inner(port, bypass, confirm_token).await,
+            Err(e) => Err(e),
+        };
+        #[cfg(target_os = "macos")]
+        if res.is_err() && self.meta.read().journal.records.is_empty() {
+            self.watcher.disarm();
+        }
 
         {
             let mut m = self.meta.write();
@@ -1493,6 +1510,8 @@ impl SysProxyManager {
         }
         self.emit_change();
         if ok {
+            #[cfg(target_os = "macos")]
+            self.watcher.disarm();
             Ok(self.status())
         } else {
             Err("sysproxy_restore_failed".into())
@@ -2334,6 +2353,8 @@ impl SysProxyManager {
             m.guard_paused = false;
         }
         if self.meta.read().journal.records.is_empty() {
+            #[cfg(target_os = "macos")]
+            self.watcher.disarm();
             return Ok(());
         }
         let ok = self
@@ -2341,6 +2362,8 @@ impl SysProxyManager {
             .await
             .unwrap_or(false);
         if ok {
+            #[cfg(target_os = "macos")]
+            self.watcher.disarm();
             self.emit_change();
             return Ok(());
         }

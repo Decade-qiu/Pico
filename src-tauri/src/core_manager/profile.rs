@@ -36,6 +36,10 @@ pub fn read_profile(path: &Path) -> Result<String> {
 }
 
 pub async fn download(url: &str) -> Result<Vec<u8>> {
+    download_bounded(url, LIMIT).await
+}
+
+pub(super) async fn download_bounded(url: &str, limit: usize) -> Result<Vec<u8>> {
     let url = url::Url::parse(url.trim()).map_err(|_| "invalid_url")?;
     if !matches!(url.scheme(), "http" | "https")
         || !url.username().is_empty()
@@ -62,12 +66,12 @@ pub async fn download(url: &str) -> Result<Vec<u8>> {
         .build()
         .map_err(|_| "download")?;
     let mut resp = client.get(url).send().await.map_err(|_| "download")?;
-    if !resp.status().is_success() || resp.content_length().is_some_and(|n| n > LIMIT as u64) {
+    if !resp.status().is_success() || resp.content_length().is_some_and(|n| n > limit as u64) {
         return Err("download".into());
     }
     let mut data = Vec::new();
     while let Some(chunk) = resp.chunk().await.map_err(|_| "download")? {
-        if data.len() + chunk.len() > LIMIT {
+        if data.len() + chunk.len() > limit {
             return Err("too_large".into());
         }
         data.extend_from_slice(&chunk);
@@ -588,4 +592,43 @@ pub async fn prepare_cache(home: &Path, v: &mut Version, yaml: &[u8]) -> Result<
         atomic(&dir.join(&c.key), &bytes)?;
     }
     Ok(())
+}
+
+// Recheck persisted revisions at the privilege boundary. User-owned index
+// hashes are useful for corruption detection, never authorization.
+#[cfg(target_os = "macos")]
+pub(super) fn service_config(v: &Version, bytes: &[u8]) -> Result<Value> {
+    if v.port == 0 || !valid_id(&v.id) || digest(bytes) != v.yaml_hash {
+        return Err("modified_file".into());
+    }
+    for cache in &v.caches {
+        if !matches!(cache.kind.as_str(), "proxy-providers" | "rule-providers")
+            || !valid_id(&cache.key)
+            || (!cache.hash.is_empty() && !valid_id(&cache.hash))
+        {
+            return Err("provider".into());
+        }
+    }
+    let mut doc = parse(bytes)?;
+    validate(&doc)?;
+    if !doc["tun"].is_null()
+        || !doc["dns"]["listen"].is_null()
+        || (!doc["dns"].is_null() && !doc["dns"].is_mapping())
+    {
+        return Err("host_access".into());
+    }
+    let map = doc.as_mapping_mut().ok_or("yaml")?;
+    map.retain(|k, _| !managed(&k.as_str().unwrap_or_default().to_ascii_lowercase()));
+    doc["mixed-port"] = v.port.into();
+    doc["allow-lan"] = false.into();
+    doc["bind-address"] = "127.0.0.1".into();
+    doc["geo-auto-update"] = false.into();
+    for kind in ["proxy-providers", "rule-providers"] {
+        if let Some(providers) = doc.get_mut(kind).and_then(Value::as_mapping_mut) {
+            for item in providers.values_mut() {
+                item.as_mapping_mut().ok_or("provider")?.remove("path");
+            }
+        }
+    }
+    Ok(doc)
 }

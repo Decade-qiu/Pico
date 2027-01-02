@@ -713,7 +713,8 @@ mod macos_sockets {
     /// Darwin process lookup always fails with `process not found`.
     pub fn should_disable_managed_find_process() -> bool {
         static DISABLE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-        *DISABLE.get_or_init(|| unsafe { pico_is_macos27_unprivileged() != 0 })
+        !crate::core_manager::service::required()
+            && *DISABLE.get_or_init(|| unsafe { pico_is_macos27_unprivileged() != 0 })
     }
 
     pub struct LocalSocketTable {

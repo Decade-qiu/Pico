@@ -2,6 +2,7 @@ pub(crate) mod digest;
 pub(crate) mod geo;
 mod process;
 pub(crate) mod profile;
+pub(crate) mod service;
 pub mod storage;
 pub(crate) mod tun;
 mod verify;
@@ -47,6 +48,7 @@ pub struct Status {
     pub statistics_offline: bool,
     pub can_return: bool,
     pub diagnostics: Vec<String>,
+    pub service: service::ServiceStatus,
     pub tun: tun::TunStatus,
 }
 
@@ -101,6 +103,7 @@ impl Core {
                 statistics_offline: false,
                 can_return: cfg.source == Source::Managed && !cfg.controller_url.is_empty(),
                 diagnostics: vec![],
+                service: Default::default(),
                 tun: Default::default(),
             }),
             changed: watch::channel(0).0,
@@ -189,12 +192,6 @@ impl Core {
     }
     pub async fn stop(&self) {
         let mut slot = self.running.lock().await;
-        #[cfg(target_os = "macos")]
-        if let Some(mut session) = slot.as_mut().and_then(|child| child.tun.take()) {
-            if let Err(error) = session.close() {
-                self.update(|s| s.tun.error = Some(error));
-            }
-        }
         if let Some(child) = slot.take() {
             child.stop().await;
             if self.status.read().tun.active {
@@ -886,11 +883,13 @@ impl AppState {
         let mut running = self.core.running.lock().await;
         let old = running.as_ref().and(index.active.as_ref());
         if running.is_none() {
+            #[cfg(target_os = "macos")]
+            self.ensure_service().await?;
             process::check_owner(root)?
         }
         let resolved_port = match requested_port {
             Some(0) => Some(verify::available(0)?),
-            Some(p) if p < 1024 => return Err("invalid_port".into()),
+            Some(p) if p < 1024 && !service::required() => return Err("invalid_port".into()),
             other => other,
         };
         let force_always = self.settings.read().core_find_process_mode != "profile";
@@ -1307,7 +1306,11 @@ impl AppState {
         let startup = Arc::new(self.core.log.clone());
         if let Some(child) = slot {
             #[cfg(target_os = "macos")]
-            let result = if let Some(tun) = &child.tun {
+            let result = if let Some(session) = &child.endpoint.client.service {
+                session
+                    .reload(&child.endpoint, root, v, bytes, child.tun.clone())
+                    .await
+            } else if let Some(tun) = &child.tun {
                 child
                     .endpoint
                     .client
@@ -1341,6 +1344,8 @@ impl AppState {
                     self.core.exited.clone(),
                     #[cfg(target_os = "macos")]
                     None,
+                    #[cfg(target_os = "macos")]
+                    bytes,
                 )
                 .await?,
             );
@@ -1354,9 +1359,17 @@ impl AppState {
         #[cfg(target_os = "macos")]
         if let Some(child) = slot {
             if let Some(tun) = &child.tun {
-                tun.verify(child, false)
+                tun.verify(child).await.map_err(|_| "reload_unknown")?;
+            } else if child.endpoint.client.service.is_some() {
+                let cfg = child
+                    .endpoint
+                    .client
+                    .local_json("configs")
                     .await
                     .map_err(|_| "reload_unknown")?;
+                if cfg["tun"]["enable"] != false {
+                    return Err("reload_unknown".into());
+                }
             }
         }
         // Use verified readiness even when the profile suppresses info output.
@@ -1516,7 +1529,24 @@ impl AppState {
         if let Some(hook) = *self.core.geo_hook.lock() {
             return hook(home);
         }
-        let _ = home;
+        if service::required() {
+            // Download on the unprivileged side so snapshot, verification and
+            // rollback all refer to the same user-owned files.
+            let manifest: serde_json::Value =
+                serde_json::from_str(include_str!("../../core-assets.json")).map_err(|_| "geo")?;
+            for name in geo::FILES {
+                let path = home.join(name);
+                let file = manifest["geo"][name]["file"].as_str().ok_or("geo")?;
+                let url = format!(
+                    "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/release/{file}"
+                );
+                let data = profile::download_bounded(&url, 128 * 1024 * 1024)
+                    .await
+                    .map_err(|_| "geo_update")?;
+                atomic(&path, &data)?;
+            }
+            return Ok(());
+        }
         let endpoint = self.core.target()?;
         endpoint
             .client
@@ -1613,6 +1643,8 @@ impl AppState {
         let result = async {
             let mut running = self.core.running.lock().await;
             if running.is_none() {
+                #[cfg(target_os = "macos")]
+                self.ensure_service().await?;
                 process::check_owner(root)?;
             }
             let home = root.join("mihomo");

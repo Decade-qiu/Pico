@@ -1,7 +1,7 @@
-import { createSignal, onMount, Show } from "solid-js";
+import { createSignal, Show } from "solid-js";
 import { t, type I18nKey } from "../../i18n";
 import { manageTun } from "../../ipc/commands";
-import type { TunAction } from "../../ipc/types";
+import type { TunAction, TunStack } from "../../ipc/types";
 import { coreStatus, receiveCoreStatus, refreshCoreStatus } from "../../stores/appStore";
 
 const muted = { color: "var(--label-secondary)" };
@@ -16,11 +16,11 @@ const errors: Record<string, I18nKey> = {
 
 export function TunSettings() {
   const tun = () => coreStatus()!.tun;
-  const service = () => tun().service;
+  const service = () => coreStatus()!.service.state;
   const ready = () => coreStatus()?.source === "managed" && !!coreStatus()?.instance;
   const [pending, setPending] = createSignal(false);
   const [rejected, setRejected] = createSignal<string>();
-  const [confirm, setConfirm] = createSignal<"install" | "enable" | "repair" | "uninstall">();
+  const [confirm, setConfirm] = createSignal(false);
   const busy = () => pending() || coreStatus()?.busy;
   const error = () => {
     const code = rejected() ?? tun().error;
@@ -29,7 +29,7 @@ export function TunSettings() {
 
   async function run(action: TunAction) {
     if (busy()) return;
-    setConfirm(undefined);
+    setConfirm(false);
     setRejected(undefined);
     setPending(true);
     try {
@@ -41,20 +41,10 @@ export function TunSettings() {
       setPending(false);
     }
   }
-  onMount(() => {
-    if (service() === "unchecked") void run("check");
-  });
-
   return (
     <section class="space-y-2 text-control">
       <h2 class="px-1 text-section font-semibold flex items-center gap-2 flex-wrap">
         {t("tun.title")}
-        <Show when={tun().simulated && service() !== "unsupported"}>
-          <span class="px-1.5 py-0.5 rounded text-micro font-medium"
-            style={{ background: "var(--accent-soft)", color: "var(--accent)" }}>
-            {t("tun.sim")}
-          </span>
-        </Show>
       </h2>
       <div class="macos-settings-group">
         <Show when={service() !== "unsupported"}>
@@ -70,45 +60,29 @@ export function TunSettings() {
             <button type="button" role="switch" aria-label={t("tun.title")} aria-checked={tun().active}
               disabled={busy() || (!tun().active && (!ready() || service() !== "ready"))}
               class="macos-switch shrink-0 disabled:opacity-45 disabled:cursor-not-allowed"
-              onClick={() => tun().active ? void run("disable") : setConfirm("enable")}>
+              onClick={() => tun().active ? void run("disable") : setConfirm(true)}>
               <span class="macos-switch-thumb" />
             </button>
           </div>
         </Show>
-        <div class="macos-settings-row flex-wrap gap-3">
-          <div class="flex-1 min-w-48 space-y-1">
-            <div class="text-body font-medium">{t("tun.service")}</div>
-            <div style={muted} aria-live="polite">{pending() ? t("core.working") : t(`tun.${service()}`)}</div>
-          </div>
-          <Show when={service() !== "unsupported"}>
-            <div class="flex gap-2 flex-wrap">
-              <button class="pico-btn" disabled={busy()} onClick={() => void run("check")}>{t("tun.check")}</button>
-              <Show when={service() === "missing"}>
-                <button class="pico-btn" data-primary="true" disabled={busy()} onClick={() => setConfirm("install")}>{t("tun.install")}</button>
-              </Show>
-              <Show when={["ready", "unavailable", "incompatible"].includes(service())}>
-                <button class="pico-btn" disabled={busy()} onClick={() => setConfirm("repair")}>{t("tun.repair")}</button>
-              </Show>
-              <Show when={["ready", "invalidBundle", "unavailable", "incompatible"].includes(service())}>
-                <button class="pico-btn" disabled={busy()} onClick={() => setConfirm("uninstall")}>{t("tun.uninstall")}</button>
-              </Show>
-            </div>
-          </Show>
+        <div class="macos-settings-row gap-3">
+          <label class="text-body font-medium" for="tun-stack">{t("tun.stack")}</label>
+          <select id="tun-stack" class="macos-input h-7 px-2" value={coreStatus()?.service.simulated ? "gvisor" : tun().stack}
+            disabled={busy() || tun().active || !ready() || coreStatus()?.service.simulated}
+            onChange={(event) => void run(event.currentTarget.value as TunStack)}>
+            <option value="system">System</option>
+            <option value="mixed">Mixed</option>
+            <option value="gvisor">gVisor</option>
+          </select>
         </div>
         <Show when={confirm()}>
-          {(action) => (
-            <div class="macos-settings-row flex-wrap gap-3" role="group">
-              <p class="min-w-48 flex-1" style={muted}>
-                {t(action() === "install" ? "tun.permission" : action() === "enable" ? "tun.session" : action() === "repair" ? "tun.reauthorize" : "tun.remove")}
-              </p>
-              <div class="flex gap-2">
-                <button class="pico-btn" onClick={() => setConfirm(undefined)}>{t("sysproxy.cancel")}</button>
-                <button class="pico-btn" data-primary="true" disabled={busy()} onClick={() => void run(action())}>
-                  {t(`tun.${action()}`)}
-                </button>
-              </div>
+          <div class="macos-settings-row flex-wrap gap-3" role="group">
+            <p class="min-w-48 flex-1" style={muted}>{t("tun.session")}</p>
+            <div class="flex gap-2">
+              <button class="pico-btn" onClick={() => setConfirm(false)}>{t("sysproxy.cancel")}</button>
+              <button class="pico-btn" data-primary="true" disabled={busy()} onClick={() => void run("enable")}>{t("tun.enable")}</button>
             </div>
-          )}
+          </div>
         </Show>
         <Show when={error()}>
           <div role="alert" class="macos-settings-row" style={{ color: "var(--status-danger)" }}>{error()}</div>

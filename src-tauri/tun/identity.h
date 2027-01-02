@@ -13,11 +13,8 @@ static inline NSString *hashRequirement(const char *hash) {
 }
 
 static inline BOOL pinPeer(xpc_connection_t connection, const char *hash) {
-    if (@available(macOS 12.0, *)) {
-        return connection && validHash(hash) &&
-            xpc_connection_set_peer_code_signing_requirement(connection, hashRequirement(hash).UTF8String) == 0;
-    }
-    return NO;
+    return connection && validHash(hash) &&
+        xpc_connection_set_peer_code_signing_requirement(connection, hashRequirement(hash).UTF8String) == 0;
 }
 
 static inline NSString *codeHash(SecStaticCodeRef code) {

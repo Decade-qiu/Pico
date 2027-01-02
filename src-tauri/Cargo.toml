@@ -41,6 +41,9 @@ chrono = { version = "0.4", default-features = false, features = ["clock", "std"
 boa_engine = "0.22.0"
 
 [target.'cfg(target_os = "macos")'.dependencies]
+hyper = { version = "1", features = ["client", "http1"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+http-body-util = "0.1"
 window-vibrancy = "0.5"
 
 [profile.release]

@@ -347,7 +347,7 @@ pub async fn preflight(
 
 pub struct Running {
     #[cfg(target_os = "macos")]
-    pub tun: Option<super::tun::mac::Session>,
+    pub tun: Option<super::tun::Config>,
     pub endpoint: Endpoint,
     pub pid: u32,
     pub id: String,
@@ -557,6 +557,9 @@ fn read_owner_record(path: &Path) -> Result<(u32, serde_json::Value)> {
 }
 
 pub fn has_live_owner_record(root: &Path) -> bool {
+    if super::service::required() {
+        return false;
+    }
     let path = root.join("recovery/child.json");
     if !path.exists() {
         return false;
@@ -565,6 +568,9 @@ pub fn has_live_owner_record(root: &Path) -> bool {
 }
 
 pub fn check_owner(root: &Path) -> Result<()> {
+    if super::service::required() {
+        return Ok(());
+    }
     let path = root.join("recovery/child.json");
     if !path.exists() {
         return Ok(());
@@ -579,6 +585,9 @@ pub fn check_owner(root: &Path) -> Result<()> {
 }
 
 async fn verify_orphan_record(root: &Path) -> Option<(u32, String)> {
+    if super::service::required() {
+        return None;
+    }
     let path = root.join("recovery/child.json");
     if !path.exists() {
         return None;
@@ -719,6 +728,9 @@ pub async fn stop_verified_orphan(root: &Path) -> Result<()> {
 // Refuses to clear if the recorded private IPC still responds or the live PID
 // still matches the recorded pico-mihomo executable.
 pub async fn clear_owner_record(root: &Path) -> Result<()> {
+    if super::service::required() {
+        return Err("owner".into());
+    }
     let path = root.join("recovery/child.json");
     if !path.exists() {
         return Ok(());
@@ -774,15 +786,41 @@ pub async fn start(
     v: &Version,
     log: &Arc<Diagnostics>,
     exited: tokio::sync::mpsc::UnboundedSender<String>,
-    #[cfg(target_os = "macos")] tun: Option<(std::os::fd::OwnedFd, String)>,
+    #[cfg(target_os = "macos")] tun: Option<super::tun::Config>,
+    #[cfg(target_os = "macos")] bytes: &[u8],
 ) -> Result<Running> {
+    #[cfg(target_os = "macos")]
+    if super::service::required() {
+        let (session, pid) =
+            super::service::Session::launch(root, v, bytes, tun.clone(), log.as_ref().clone())
+                .await?;
+        let mut endpoint =
+            Endpoint::local(PathBuf::from("/private/var/run/com.qzj.pico.tun/m.sock"))?;
+        endpoint.client.service = Some(session.clone());
+        let (stop, rx) = oneshot::channel();
+        let id = unique_id();
+        let instance = id.clone();
+        let task = tokio::spawn(async move {
+            if session.supervise(pid, rx).await {
+                let _ = exited.send(instance);
+            }
+        });
+        return Ok(Running {
+            tun,
+            endpoint,
+            pid,
+            id,
+            stop,
+            task,
+        });
+    }
     check_owner(root)?;
     let home = root.join("mihomo");
     let ipc = private_ipc(&home)?;
     let endpoint = Endpoint::local(ipc.path.clone())?;
     let exe = binary()?;
     #[cfg(target_os = "macos")]
-    use std::os::fd::AsRawFd;
+    let yaml = tun.as_ref().map(|t| t.render(bytes)).transpose()?;
     let (mut child, _drains) = command(
         &exe,
         &home,
@@ -790,10 +828,10 @@ pub async fn start(
         Some(&ipc),
         log,
         #[cfg(target_os = "macos")]
-        tun.as_ref().map(|(fd, _)| fd.as_raw_fd()),
+        tun.as_ref().and_then(|t| t.packet_fd()),
     )?;
     #[cfg(target_os = "macos")]
-    if let Some((_socket, yaml)) = tun {
+    if let Some(yaml) = yaml {
         use tokio::io::AsyncWriteExt;
         let mut stdin = child.stdin.take().ok_or("launch")?;
         tokio::time::timeout(Duration::from_secs(5), stdin.write_all(yaml.as_bytes()))
@@ -839,7 +877,7 @@ pub async fn start(
     }
     Ok(Running {
         #[cfg(target_os = "macos")]
-        tun: None,
+        tun,
         endpoint,
         pid,
         id,

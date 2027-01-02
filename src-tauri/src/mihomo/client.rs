@@ -41,6 +41,8 @@ pub fn encode_path_segment(segment: &str) -> String {
 
 #[derive(Clone)]
 pub struct MihomoRestClient {
+    #[cfg(target_os = "macos")]
+    pub(crate) service: Option<std::sync::Arc<crate::core_manager::service::Session>>,
     http: reqwest::Client,
     action_http: reqwest::Client,
     geo_http: reqwest::Client,
@@ -52,16 +54,28 @@ pub struct RuleTarget {
 }
 
 impl MihomoRestClient {
+    async fn send(&self, request: reqwest::RequestBuilder) -> Result<reqwest::Response, String> {
+        #[cfg(target_os = "macos")]
+        if let Some(session) = &self.service {
+            return super::transport::service_request(session, request).await;
+        }
+        request.send().await.map_err(|e| {
+            if e.is_timeout() {
+                "connection_timeout".into()
+            } else {
+                e.to_string()
+            }
+        })
+    }
+
     pub async fn local_rules(&self) -> Result<Vec<RuleTarget>, String> {
         #[derive(serde::Deserialize)]
         struct Response {
             rules: Vec<RuleTarget>,
         }
-        self.http
-            .get("http://localhost/rules")
-            .send()
+        self.send(self.http.get("http://localhost/rules"))
             .await
-            .and_then(|r| r.error_for_status())
+            .and_then(|r| r.error_for_status().map_err(|e| e.to_string()))
             .map_err(|_| "ipc_unavailable")?
             .json::<Response>()
             .await
@@ -88,6 +102,8 @@ impl MihomoRestClient {
             builder.build().map_err(|_| "controller_client".to_string())
         };
         Ok(Self {
+            #[cfg(target_os = "macos")]
+            service: None,
             http: build(3)?,
             action_http: build(18)?,
             geo_http: build(120)?,
@@ -95,9 +111,7 @@ impl MihomoRestClient {
     }
 
     pub async fn update_geo(&self) -> Result<(), String> {
-        self.geo_http
-            .post("http://localhost/configs/geo")
-            .send()
+        self.send(self.geo_http.post("http://localhost/configs/geo"))
             .await
             .map_err(|_| "geo_update")?
             .error_for_status()
@@ -115,21 +129,20 @@ impl MihomoRestClient {
     }
 
     async fn reload_config(&self, body: serde_json::Value) -> Result<(), String> {
-        self.action_http
-            .put("http://localhost/configs?force=true")
-            .json(&body)
-            .send()
-            .await
-            .map_err(|_| "reload_unknown")?
-            .error_for_status()
-            .map_err(|_| "reload_rejected")?;
+        self.send(
+            self.action_http
+                .put("http://localhost/configs?force=true")
+                .json(&body),
+        )
+        .await
+        .map_err(|_| "reload_unknown")?
+        .error_for_status()
+        .map_err(|_| "reload_rejected")?;
         Ok(())
     }
 
     pub async fn local_json(&self, resource: &str) -> Result<serde_json::Value, String> {
-        self.http
-            .get(format!("http://localhost/{resource}"))
-            .send()
+        self.send(self.http.get(format!("http://localhost/{resource}")))
             .await
             .map_err(|_| "ipc_unavailable")?
             .error_for_status()
@@ -145,7 +158,7 @@ impl MihomoRestClient {
         if !secret.is_empty() {
             req = req.bearer_auth(secret);
         }
-        let resp = req.send().await.map_err(|e| e.to_string())?;
+        let resp = self.send(req).await?;
         if !resp.status().is_success() {
             return Err(format!("HTTP {}", resp.status()));
         }
@@ -167,7 +180,7 @@ impl MihomoRestClient {
         if !secret.is_empty() {
             req = req.bearer_auth(secret);
         }
-        let resp = req.send().await.map_err(|e| e.to_string())?;
+        let resp = self.send(req).await?;
         if !resp.status().is_success() {
             return Err(format!("HTTP {}", resp.status()));
         }
@@ -189,7 +202,7 @@ impl MihomoRestClient {
         if !secret.is_empty() {
             req = req.bearer_auth(secret);
         }
-        let resp = req.send().await.map_err(|e| e.to_string())?;
+        let resp = self.send(req).await?;
         if !resp.status().is_success() {
             let status = resp.status();
             return Err(format!("HTTP {status}"));
@@ -207,7 +220,7 @@ impl MihomoRestClient {
         if !secret.is_empty() {
             req = req.bearer_auth(secret);
         }
-        let resp = req.send().await.map_err(|e| e.to_string())?;
+        let resp = self.send(req).await?;
         if !resp.status().is_success() {
             return Err(format!("HTTP {}", resp.status()));
         }
@@ -233,7 +246,7 @@ impl MihomoRestClient {
         if !secret.is_empty() {
             req = req.bearer_auth(secret);
         }
-        let resp = req.send().await.map_err(|e| e.to_string())?;
+        let resp = self.send(req).await?;
         if !resp.status().is_success() {
             let status = resp.status();
             return Err(format!("HTTP {status}"));
@@ -267,10 +280,10 @@ impl MihomoRestClient {
         if !secret.is_empty() {
             req = req.bearer_auth(secret);
         }
-        let resp = match req.send().await {
+        let resp = match self.send(req).await {
             Ok(r) => r,
-            Err(e) if e.is_timeout() => return Ok(None),
-            Err(e) => return Err(e.to_string()),
+            Err(e) if e == "connection_timeout" => return Ok(None),
+            Err(e) => return Err(e),
         };
 
         let status = resp.status();
@@ -321,10 +334,10 @@ impl MihomoRestClient {
             req = req.bearer_auth(secret);
         }
 
-        let resp = match req.send().await {
+        let resp = match self.send(req).await {
             Ok(r) => r,
-            Err(e) if e.is_timeout() => return Ok(HashMap::new()),
-            Err(e) => return Err(e.to_string()),
+            Err(e) if e == "connection_timeout" => return Ok(HashMap::new()),
+            Err(e) => return Err(e),
         };
 
         let status = resp.status();
@@ -403,7 +416,7 @@ impl MihomoRestClient {
         if !secret.is_empty() {
             req = req.bearer_auth(secret);
         }
-        let resp = req.send().await.map_err(|e| e.to_string())?;
+        let resp = self.send(req).await?;
         if !resp.status().is_success() {
             return Err(format!("HTTP {}", resp.status()));
         }
@@ -428,7 +441,7 @@ impl MihomoRestClient {
         if !secret.is_empty() {
             req = req.bearer_auth(secret);
         }
-        let resp = req.send().await.map_err(|e| e.to_string())?;
+        let resp = self.send(req).await?;
         if !resp.status().is_success() {
             let status = resp.status();
             return Err(format!("HTTP {status}"));
@@ -450,7 +463,7 @@ impl MihomoRestClient {
                 if !secret.is_empty() {
                     req = req.bearer_auth(secret);
                 }
-                let resp = req.send().await.map_err(|e| e.to_string())?;
+                let resp = self.send(req).await?;
                 if !resp.status().is_success() {
                     return Err(format!("HTTP {}", resp.status()));
                 }
@@ -471,7 +484,7 @@ impl MihomoRestClient {
                             if !secret.is_empty() {
                                 req = req.bearer_auth(&secret);
                             }
-                            matches!(req.send().await, Ok(resp) if resp.status().is_success())
+                            matches!(self.send(req).await, Ok(resp) if resp.status().is_success())
                         }
                     })
                     .buffer_unordered(8)

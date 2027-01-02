@@ -11,6 +11,7 @@
     <string>@USER_ID@</string>
   </array>
   <key>MachServices</key><dict><key>com.qzj.pico.tun</key><true/></dict>
+  <key>AbandonProcessGroup</key><false/>
   <key>ProcessType</key><string>Interactive</string>
   <key>AssociatedBundleIdentifiers</key><array><string>com.qzj.pico</string></array>
 </dict>

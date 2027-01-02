@@ -16,6 +16,7 @@ import {
   Suspense,
   Switch,
 } from "solid-js";
+import { CoreServicePrompt } from "./components/settings/CoreServiceSettings";
 import { CommandPalette } from "./components/common/CommandPalette";
 import { SidebarToggleIcon } from "./components/common/Icons";
 import { PageActiveContext } from "./components/layout/pageLifecycle";
@@ -572,6 +573,7 @@ export function App(props: { generation?: number; revision?: number }) {
           <EntityProfileDrawer />
         </Suspense>
       </Show>
+      <CoreServicePrompt />
       <CommandPalette />
     </div>
   );

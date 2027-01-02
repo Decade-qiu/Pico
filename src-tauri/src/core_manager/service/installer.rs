@@ -1,11 +1,11 @@
 //! Explicit administrator authorization only for service lifecycle changes.
 //! No arbitrary paths, shell text, or payloads enter this module from IPC.
-use super::{mac::code, Action};
+use super::{code, Action};
 use crate::core_manager::{digest::digest, process};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use std::{fs, os::unix::fs::MetadataExt, process::Command};
 
-const HELPER: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/pico-tun"));
+const HELPER: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/pico-core-service"));
 const TEMPLATE: &str = include_str!("../../../tun/com.qzj.pico.tun.plist");
 const SCRIPT: &str = include_str!("../../../tun/install.sh");
 const BIN: &str = "/Library/PrivilegedHelperTools/com.qzj.pico.tun";
@@ -21,14 +21,15 @@ const AUTHORIZE: &str = r#"on run argv
 end run"#;
 
 extern "C" {
-    fn pico_tun_identity(verify: i32, app_hash: *mut u8, core_hash: *mut u8) -> i32;
-    fn pico_tun_probe() -> i32;
+    fn pico_core_service_identity(verify: i32, app_hash: *mut u8, core_hash: *mut u8) -> i32;
+    fn pico_core_service_probe() -> i32;
 }
 
 fn manifest(verify: bool) -> Result<String, &'static str> {
     let (mut app, mut core) = ([0; 41], [0; 41]);
     // SAFETY: both writable arrays have room for a 40-digit CDHash plus NUL.
-    let rc = unsafe { pico_tun_identity(verify.into(), app.as_mut_ptr(), core.as_mut_ptr()) };
+    let rc =
+        unsafe { pico_core_service_identity(verify.into(), app.as_mut_ptr(), core.as_mut_ptr()) };
     if rc != 0 {
         return Err(code(rc));
     }
@@ -115,7 +116,7 @@ fn manage(action: Action) -> Result<&'static str, &'static str> {
         return Ok("incompatible");
     }
     // SAFETY: synchronous authenticated XPC probe, no network changes.
-    Ok(code(unsafe { pico_tun_probe() }))
+    Ok(code(unsafe { pico_core_service_probe() }))
 }
 
 pub(super) fn service(action: Action) -> &'static str {

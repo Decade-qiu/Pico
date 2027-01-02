@@ -767,16 +767,24 @@ export interface ActiveRuntimeYaml {
   revision: string;
 }
 
-export type TunAction = "check" | "install" | "repair" | "uninstall" | "enable" | "disable";
+export type ServiceAction = "check" | "install" | "repair" | "uninstall";
+export type TunStack = "system" | "mixed" | "gvisor";
+export type TunAction = "enable" | "disable" | "check" | TunStack;
 
-export interface TunStatus {
-  service: "unchecked" | "unsupported" | "invalidBundle" | "missing" | "ready" | "unavailable" | "incompatible";
-  active: boolean;
+export interface CoreServiceStatus {
+  state: "unchecked" | "unsupported" | "invalidBundle" | "missing" | "ready" | "unavailable" | "incompatible";
   simulated: boolean;
   error: string | null;
 }
 
+export interface TunStatus {
+  stack: TunStack;
+  active: boolean;
+  error: string | null;
+}
+
 export interface CoreStatus {
+  service: CoreServiceStatus;
   tun: TunStatus;
   seq: number;
   generation: number;

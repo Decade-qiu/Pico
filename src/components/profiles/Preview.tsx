@@ -1,3 +1,4 @@
+import { withCoreService } from "../settings/CoreServiceSettings";
 import { createMemo, For, Show } from "solid-js";
 import { t } from "../../i18n";
 import type { PreviewRuntime, ProfileSummary } from "../../ipc/types";
@@ -34,7 +35,7 @@ export function profileError(e: unknown) {
 
 export async function confirmPreview(preview: PreviewRuntime) {
   try {
-    receiveCoreStatus(await activateSavedProfile(preview));
+    receiveCoreStatus(await withCoreService(() => activateSavedProfile(preview)));
     return false;
   } catch (e) {
     if (String(e) === "selection_partial") return true;
@@ -47,7 +48,7 @@ export async function confirmPreview(preview: PreviewRuntime) {
 
 export async function confirmWorkspacePreview(previewToken: string) {
   try {
-    receiveCoreStatus(await applyProfileWorkspace(previewToken));
+    receiveCoreStatus(await withCoreService(() => applyProfileWorkspace(previewToken)));
     return false;
   } catch (e) {
     if (String(e) === "selection_partial") return true;

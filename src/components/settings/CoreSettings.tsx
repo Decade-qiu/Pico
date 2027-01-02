@@ -26,12 +26,15 @@ import {
   updateAppSettingsPatch,
 } from "../../stores/appStore";
 import { privacyMode } from "../../stores/privacyStore";
+import { CoreServiceSettings, withCoreService } from "./CoreServiceSettings";
 import { TunSettings } from "./TunSettings";
 import { describeSysProxyError, SysProxySettings } from "./SysProxySettings";
 
 export function describeCoreError(code: string) {
   const [id, line] = code.split("@");
   const keys: Record<string, I18nKey> = {
+    service_missing: "tun.required", service_incompatible: "tun.incompatible", service_unavailable: "tun.unavailable",
+    service_invalidBundle: "tun.invalidBundle", denied: "tun.denied", installFailed: "tun.installFailed",
     yaml: "core.invalid", yaml_merge: "core.invalid", yaml_tag: "core.invalid", yaml_key: "core.invalid",
     host_access: "core.host", file_access: "core.files", no_rules: "core.rulesMissing",
     empty_group: "core.empty", missing_group: "core.empty", missing_member: "core.empty",
@@ -142,16 +145,17 @@ export function CoreSettings() {
   function applyCandidatePort(port: number) {
     const d = draft();
     if (lastDraftId() && d && d.id === lastDraftId() && !d.issue) {
-      void perform(() => activateProfile(d.id, port));
+      void perform(() => withCoreService(() => activateProfile(d.id, port)));
     } else if (coreStatus()?.active) {
-      void perform(() => restartCore(port));
+      void perform(() => withCoreService(() => restartCore(port)));
     } else if (d && !d.issue) {
-      void perform(() => activateProfile(d.id, port));
+      void perform(() => withCoreService(() => activateProfile(d.id, port)));
     }
   }
+  const minPort = () => coreStatus()?.service?.state === "ready" && !coreStatus()?.service.simulated ? 1 : 1024;
   function parsedPort() {
     const n = Number(portInput().trim());
-    return Number.isInteger(n) && n >= 1024 && n <= 65535 ? n : null;
+    return Number.isInteger(n) && n >= minPort() && n <= 65535 ? n : null;
   }
   async function runGeoUpdate() {
     if (pending() || !geo()?.canUpdate) return;
@@ -184,6 +188,9 @@ export function CoreSettings() {
   }
   return (
     <section class="space-y-5 text-control">
+      <Show when={coreStatus()?.service && coreStatus()?.service.state !== "unsupported"}>
+        <CoreServiceSettings />
+      </Show>
       <div class="space-y-2">
         <div class="px-1 flex items-center justify-between">
           <h2 class="text-section font-semibold">
@@ -245,7 +252,7 @@ export function CoreSettings() {
                     disabled={pending()}
                     onClick={() => {
                       setLastDraftId(null);
-                      void perform(() => restartCore());
+                      void perform(() => withCoreService(() => restartCore()));
                     }}
                   >
                     {managed() ? t("core.restart") : t("core.resume")}
@@ -290,14 +297,14 @@ export function CoreSettings() {
                     const next = parsedPort();
                     if (!next || pending() || next === coreStatus()?.port || sysproxyStatus()?.hasPendingRecovery) return;
                     setLastDraftId(null);
-                    void perform(() => restartCore(next));
+                    void perform(() => withCoreService(() => restartCore(next)));
                   }}
                 >
                   <input
                     type="text"
                     inputMode="numeric"
                     aria-label={t("core.portLabel")}
-                    placeholder="1024–65535"
+                    placeholder={`${minPort()}–65535`}
                     value={portInput()}
                     class="macos-input w-24 h-7 px-2.5 font-mono text-right tabular-nums"
                     onInput={(e) => setPortInput(e.currentTarget.value)}
@@ -411,7 +418,7 @@ export function CoreSettings() {
                       disabled={pending() || !!d().issue}
                       onClick={() => {
                         setLastDraftId(d().id);
-                        void perform(() => activateProfile(d().id));
+                        void perform(() => withCoreService(() => activateProfile(d().id)));
                       }}
                     >
                       {t("core.activate")}
@@ -520,7 +527,7 @@ export function CoreSettings() {
       <Show when={managed() || sysproxyStatus()?.hasPendingRecovery || sysproxyStatus()?.state === "externalModified"}>
         <SysProxySettings />
       </Show>
-      <Show when={coreStatus()?.tun}>
+      <Show when={coreStatus()?.tun && coreStatus()?.service?.state !== "unsupported"}>
         <TunSettings />
       </Show>
     </section>

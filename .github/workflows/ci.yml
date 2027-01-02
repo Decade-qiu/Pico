@@ -9,6 +9,9 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
+env:
+  MACOSX_DEPLOYMENT_TARGET: "14.4"
+
 jobs:
   frontend:
     name: Frontend Typecheck & Build
@@ -60,9 +63,9 @@ jobs:
         if: matrix.os == 'macos-latest'
         run: cargo fmt --manifest-path src-tauri/Cargo.toml -- --check
 
-      - name: Test unprivileged TUN relay and XPC descriptor transfer
+      - name: Test core service without privileges
         if: matrix.os == 'macos-latest'
-        run: make test-tun-relay
+        run: make test-core-service
       - name: Run Clippy
         run: cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
       - name: Test including private IPC isolation on Unix

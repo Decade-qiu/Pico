@@ -876,7 +876,7 @@ pub fn spawn_collector_loop(state: Arc<AppState>) {
 
                         if let Some(entries) = snapshot.connections {
                             let is_local_controller =
-                                target.ipc.is_some() || is_local_controller_url(&target.url);
+                                if target.ipc.is_some() { !crate::core_manager::service::required() } else { is_local_controller_url(&target.url) };
                             let mut new_entries: Vec<(ConnectionEntry<'_>, ConnectionMeta)> =
                                 Vec::new();
                             let mut needs_local_socket_snapshot = false;

@@ -3,6 +3,7 @@ export PATH := $(HOME)/Library/pnpm/bin:$(HOME)/.cargo/bin:/opt/homebrew/bin:$(P
 
 # Keep native helper compilation and linking on the selected Xcode toolchain.
 ifeq ($(shell uname -s),Darwin)
+export MACOSX_DEPLOYMENT_TARGET := 14.4
 export SDKROOT ?= $(shell xcrun --sdk macosx --show-sdk-path)
 endif
 
@@ -28,7 +29,7 @@ dev: dev-isolated ## Safe default alias for dev-isolated
 dev-shared: ## Shared debug runs are disabled for managed core isolation
 	@echo "Use make dev-isolated" && exit 1
 
-check: fetch-core ## Run all frontend & Rust quality gates (typecheck, build, fmt, clippy, test)
+check: fetch-core $(if $(filter Darwin,$(shell uname -s)),test-core-service) ## Run all frontend & Rust quality gates (typecheck, build, fmt, clippy, test)
 	$(PNPM) build
 	$(NODE) --test tests/overview.test.mjs
 	$(CARGO) fmt --manifest-path src-tauri/Cargo.toml -- --check
@@ -62,15 +63,17 @@ test-monitor: test-monitor-layout ## Run the opt-in read-only macOS hardware and
 
 test-monitor-layout: ## Check the macOS menu bar layout and click regions offscreen
 	@mkdir -p src-tauri/target
-	xcrun --sdk macosx clang -fobjc-arc -fblocks -framework AppKit -mmacosx-version-min=11.0 tests/monitor-layout.m -o src-tauri/target/monitor-layout
+	xcrun --sdk macosx clang -fobjc-arc -fblocks -framework AppKit -mmacosx-version-min=14.4 tests/monitor-layout.m -o src-tauri/target/monitor-layout
 	src-tauri/target/monitor-layout
 endif
 
-.PHONY: test-tun-relay
+.PHONY: test-core-service
 ifeq ($(shell uname -s),Darwin)
-test-tun-relay: ## Exercise TUN packet relay and XPC transfer without installing a service or changing routes
+test-core-service: fetch-core ## Exercise core service ownership and route checks without installing a service or changing routes
 	@mkdir -p src-tauri/target
-	xcrun --sdk macosx clang -fobjc-arc -fblocks -Wall -Werror -framework Foundation -framework SystemConfiguration -framework Security -mmacosx-version-min=11.0 tests/tun-relay.m -o src-tauri/target/tun-relay
-	codesign --force --sign - --options runtime src-tauri/target/tun-relay
-	src-tauri/target/tun-relay
+	xcrun --sdk macosx clang -fobjc-arc -fblocks -Wall -Werror -framework Foundation -framework SystemConfiguration -framework Security -mmacosx-version-min=14.4 tests/core-service.m -o src-tauri/target/core-service
+	codesign --force --sign - --options runtime src-tauri/target/core-service
+	cp "src-tauri/binaries/pico-mihomo-$(if $(filter arm64,$(shell uname -m)),aarch64,x86_64)-apple-darwin" src-tauri/target/core-service-mihomo
+	codesign --force --sign - --options runtime src-tauri/target/core-service-mihomo
+	src-tauri/target/core-service "$(CURDIR)/src-tauri/target/core-service-mihomo"
 endif
