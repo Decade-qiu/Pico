@@ -30,12 +30,42 @@ import {
   isLiveRingMode,
   livePaused,
 } from "./filterStore";
+import { createNavigationScheduler, preloadPage } from "../utils/pageLoader";
+
+export const KEEP_ALIVE_PAGES: readonly NavPage[] = [
+  "overview",
+  "connections",
+  "proxies",
+  "system",
+] as const;
+
+const KEEP_ALIVE_SET = new Set<NavPage>(KEEP_ALIVE_PAGES);
+
+export function isKeepAlivePage(page: NavPage): boolean {
+  return KEEP_ALIVE_SET.has(page);
+}
 
 const [activePage, _setActivePage] = createSignal<NavPage>("overview");
+const [committedPage, _setCommittedPage] = createSignal<NavPage>("overview");
+const [mountedKeepAlive, setMountedKeepAlive] = createSignal<ReadonlySet<NavPage>>(new Set());
 const [settingsTab, setSettingsTab] = createSignal<SettingsTab>("general");
 const [windowVisible, setWindowVisible] = createSignal<boolean>(true);
 const [commandPaletteOpen, setCommandPaletteOpen] = createSignal<boolean>(false);
 const [exportPreviewOpen, setExportPreviewOpen] = createSignal<boolean>(false);
+
+export function isKeepAliveMounted(page: NavPage): boolean {
+  return isKeepAlivePage(page) && mountedKeepAlive().has(page);
+}
+
+export function ensureKeepAliveMounted(page: NavPage): void {
+  if (!isKeepAlivePage(page)) return;
+  setMountedKeepAlive((prev) => {
+    if (prev.has(page)) return prev;
+    const next = new Set(prev);
+    next.add(page);
+    return next;
+  });
+}
 
 export function openCommandPalette() {
   setCommandPaletteOpen(true);
@@ -45,18 +75,38 @@ export function closeCommandPalette() {
   setCommandPaletteOpen(false);
 }
 
-function setActivePage(next: NavPage) {
-  const prev = activePage();
-  batch(() => {
-    if (next === "overview" && prev !== "overview") {
-      // Refresh open range before mounting OverviewPage so returning from another tab never
-      // fires a stale query that bypasses SecondRingBuffer; preserve fixed history or frozen paused cutoff.
-      if (!isFixedHistoryRange() && (!livePaused() || isLiveRingMode())) {
-        bumpRefresh();
-      }
+const navScheduler = createNavigationScheduler<NavPage>({
+  getActive: activePage,
+  getCommitted: committedPage,
+  isHot: isKeepAliveMounted,
+  isVisible: windowVisible,
+  onPreload: (next) => {
+    void preloadPage(next).catch(() => {});
+  },
+  onStart: (next, _prev, immediate) => {
+    if (!immediate) {
+      _setActivePage(next);
     }
-    _setActivePage(next);
-  });
+  },
+  onCommit: (next, prevCommitted) => {
+    batch(() => {
+      if (next === "overview" && prevCommitted !== "overview") {
+        // Refresh open range before activating OverviewPage so returning from another tab never
+        // fires a stale query that bypasses SecondRingBuffer; preserve fixed history or frozen paused cutoff.
+        if (!isFixedHistoryRange() && (!livePaused() || isLiveRingMode())) {
+          bumpRefresh();
+        }
+      }
+      _setActivePage(next);
+      _setCommittedPage(next);
+    });
+  },
+});
+
+import.meta.hot?.dispose(navScheduler.cancel);
+
+function setActivePage(next: NavPage, options?: { immediate?: boolean }) {
+  navScheduler.navigate(next, options);
 }
 
 const initialCollapsed =
@@ -230,8 +280,10 @@ export {
   activePage,
   appSettings,
   commandPaletteOpen,
+  committedPage,
   exportPreviewOpen,
   latestTick,
+  mountedKeepAlive,
   routingModeError,
   setActivePage,
   setAppSettings,

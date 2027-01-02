@@ -215,6 +215,38 @@ impl Lifecycle {
     }
 }
 
+const MAX_WINDOW_SESSION_BYTES: usize = 512 * 1024;
+
+struct SessionSizeCounter {
+    count: usize,
+    limit: usize,
+}
+
+impl std::io::Write for SessionSizeCounter {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.count = self.count.saturating_add(buf.len());
+        if self.count > self.limit {
+            return Err(std::io::Error::other("window session exceeds size limit"));
+        }
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+fn is_valid_window_controls(controls: Option<&serde_json::Value>) -> bool {
+    let Some(c) = controls.filter(|v| v.is_object()) else {
+        return false;
+    };
+    let mut counter = SessionSizeCounter {
+        count: 0,
+        limit: MAX_WINDOW_SESSION_BYTES,
+    };
+    serde_json::to_writer(&mut counter, c).is_ok()
+}
+
 impl MainWindow {
     pub fn can_receive_navigation(&self) -> bool {
         matches!(self.0.lock().phase, Phase::Loading | Phase::Open)
@@ -229,6 +261,8 @@ impl MainWindow {
     }
 
     pub fn save(&self, session: WindowSession) -> Result<(), String> {
+        // Validate structure and serialized byte size before taking the lifecycle mutex.
+        let valid_controls = is_valid_window_controls(session.controls.as_ref());
         let mut lifecycle = self.0.lock();
         if session.generation != lifecycle.session.generation
             || session.revision <= lifecycle.session.revision
@@ -236,11 +270,7 @@ impl MainWindow {
         {
             return Ok(());
         }
-        if !session
-            .controls
-            .as_ref()
-            .is_some_and(|c| c.is_object() && c.to_string().len() <= 512 * 1024)
-        {
+        if !valid_controls {
             return Err("invalid window session".into());
         }
         lifecycle.session = session;
@@ -589,5 +619,59 @@ mod tests {
         assert_eq!(next.controls, Some(controls));
         assert_eq!(next.revision, 0);
         assert_ne!(next.generation, generation);
+    }
+
+    #[test]
+    fn save_validates_payload_limits_and_handles_concurrent_revisions() {
+        let main = Arc::new(MainWindow::default());
+        let generation = main.0.lock().open().unwrap();
+
+        // Non-object and missing controls are rejected.
+        assert!(main
+            .save(WindowSession {
+                generation,
+                revision: 1,
+                controls: None,
+            })
+            .is_err());
+        assert!(main
+            .save(WindowSession {
+                generation,
+                revision: 1,
+                controls: Some(serde_json::json!(["not", "an", "object"])),
+            })
+            .is_err());
+
+        // Oversized (> 512KB) controls are rejected without mutating stored session.
+        let huge = "x".repeat(MAX_WINDOW_SESSION_BYTES + 16);
+        assert!(main
+            .save(WindowSession {
+                generation,
+                revision: 1,
+                controls: Some(serde_json::json!({ "blob": huge })),
+            })
+            .is_err());
+        assert_eq!(main.session().revision, 0);
+
+        // Concurrent saves converge strictly on the highest revision.
+        let handles: Vec<_> = (1u64..=16)
+            .map(|rev| {
+                let m = Arc::clone(&main);
+                std::thread::spawn(move || {
+                    m.save(WindowSession {
+                        generation,
+                        revision: rev,
+                        controls: Some(serde_json::json!({ "rev": rev })),
+                    })
+                    .unwrap();
+                })
+            })
+            .collect();
+        for h in handles {
+            h.join().unwrap();
+        }
+        let latest = main.session();
+        assert_eq!(latest.revision, 16);
+        assert_eq!(latest.controls, Some(serde_json::json!({ "rev": 16 })));
     }
 }

@@ -5,9 +5,8 @@ import {
   createSignal,
   For,
   Show,
-  onMount,
+  on,
   onCleanup,
-  untrack,
 } from "solid-js";
 import { t } from "../i18n";
 import {
@@ -22,18 +21,18 @@ import { ProxyToolbar } from "../components/proxies/ProxyToolbar";
 import { SwitchCheckPanel } from "../components/proxies/SwitchCheckPanel";
 import { Sheet } from "../components/common/ActionMenu";
 import {
-  activePage,
   appSettings,
   canControlCore,
   coreStatus,
   latestTick,
   openSettings,
   setActivePage,
-  windowVisible,
 } from "../stores/appStore";
+import { preservePageScroll, usePageVisible } from "../components/layout/pageLifecycle";
 import { watchProfiles } from "../stores/profilesStore";
 import { maskProxyNode } from "../stores/privacyStore";
 import {
+  clearProxyNotice,
   favoritesOnly,
   handleInspectSwitchConnections,
   isGroupExpanded,
@@ -47,59 +46,51 @@ import {
   switchCheckSummary,
 } from "../stores/proxiesStore";
 import { groupMatchesFilter, normalizeRoutingMode, resolveFinalNodeName } from "../utils/proxies";
+
 export function ProxiesPage() {
-  watchProfiles();
+  const pageVisible = usePageVisible();
+  let scrollRef: HTMLDivElement | undefined;
+  preservePageScroll(pageVisible, () => scrollRef);
+  watchProfiles("proxies");
   const configured = () => ["external", "managed"].includes(coreStatus()?.source ?? "");
+  const [detail, setDetail] = createSignal<string>();
   const [showSkeleton, setShowSkeleton] = createSignal(false);
   const [locatedCardKey, setLocatedCardKey] = createSignal<string | null>(null);
   const [locateRequest, setLocateRequest] = createSignal<LocateRequest | null>(null);
   let locateTimer: number | undefined;
   let locateSeq = 0;
 
-  onMount(() => {
-    if (configured()) void loadProxiesSnapshot();
-    void handleInspectSwitchConnections();
-  });
-
-  // Hide-on-Close preserves mounted WebView; refresh snapshot when window reopens on this page.
-  let prevVisible = windowVisible();
-  createEffect(() => {
-    const visible = windowVisible();
-    if (visible && !prevVisible && activePage() === "proxies" && configured()) {
-      void loadProxiesSnapshot();
-      if (switchCheckSummary()) {
-        void handleInspectSwitchConnections();
-      }
-    }
-    prevVisible = visible;
-  });
-
-  let wasConnected = latestTick().connected;
-  createEffect(() => {
-    const connected = latestTick().connected;
-    if (wasConnected && !connected && switchCheckSummary()) {
-      void handleInspectSwitchConnections();
-    }
-    wasConnected = connected;
-  });
-
-  // Reload policy groups when routing mode transitions (e.g. showing/hiding GLOBAL).
-  const liveRoutingMode = createMemo(() => normalizeRoutingMode(latestTick().backendMode));
   const isBackendConnected = createMemo(canControlCore);
-  createEffect(() => {
-    const liveMode = liveRoutingMode();
-    const connected = isBackendConnected();
-    const visible = windowVisible();
-    const onProxies = activePage() === "proxies";
-    const snap = untrack(proxiesSnapshot);
-    if (onProxies && visible && connected && snap && snap.mode !== liveMode) {
-      void loadProxiesSnapshot(true);
+  let firstVisit = true;
+  createEffect(on(pageVisible, (visible) => {
+    if (!visible) {
+      setDetail(undefined);
+      setLocateRequest(null);
+      setLocatedCardKey(null);
+      window.clearTimeout(locateTimer);
+      clearProxyNotice();
+      return;
     }
-  });
+
+    // Keep the last grid visible while refreshing. Mode and disconnect
+    // watchers are scoped to this visit, so activation cannot fetch twice.
+    if (configured()) void loadProxiesSnapshot();
+    if (firstVisit || switchCheckSummary()) void handleInspectSwitchConnections();
+    firstVisit = false;
+    const liveRoutingMode = createMemo(() => normalizeRoutingMode(latestTick().backendMode));
+    const connected = createMemo(() => latestTick().connected);
+    createEffect(on(connected, (online) => {
+      if (!online && switchCheckSummary()) void handleInspectSwitchConnections();
+    }, { defer: true }));
+    createEffect(on([liveRoutingMode, isBackendConnected], ([mode, online]) => {
+      const snap = proxiesSnapshot();
+      if (online && snap && snap.mode !== mode) void loadProxiesSnapshot(true);
+    }, { defer: true }));
+  }));
 
   // Delay skeleton reveal by 200ms so fast local fetches never flash.
   createEffect(() => {
-    if (loadingProxies() && !proxiesSnapshot()) {
+    if (pageVisible() && loadingProxies() && !proxiesSnapshot()) {
       const timer = window.setTimeout(() => setShowSkeleton(true), 200);
       onCleanup(() => window.clearTimeout(timer));
     } else {
@@ -196,14 +187,13 @@ export function ProxiesPage() {
     });
   });
 
-  const [detail, setDetail] = createSignal<string>();
-  const disabled = () => !canControlCore() || !!proxiesError() || !!coreStatus()?.busy;
+  const disabled = () => !isBackendConnected() || !!proxiesError() || !!coreStatus()?.busy;
   const issue = () =>
     coreStatus()?.busy
       ? t("proxies.switching")
       : coreStatus()?.source === "repair"
         ? t("proxies.repair")
-        : proxiesError() || (!canControlCore() && !loadingProxies())
+        : proxiesError() || (!isBackendConnected() && !loadingProxies())
           ? t("proxies.failed")
           : "";
   return (
@@ -215,7 +205,7 @@ export function ProxiesPage() {
         expanded={allExpanded()}
         anyExpanded={anyExpanded()}
       />
-      <div class="flex-1 overflow-y-auto min-h-0 px-5 py-4 space-y-3">
+      <div ref={scrollRef} class="flex-1 overflow-y-auto min-h-0 px-5 py-4 space-y-3">
         <Show
           when={coreStatus()?.source !== "unconfigured"}
           fallback={

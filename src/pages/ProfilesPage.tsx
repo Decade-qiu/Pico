@@ -83,7 +83,7 @@ type LastFailedOp =
   | { kind: "update"; uid: string };
 
 export function ProfilesPage() {
-  watchProfiles();
+  watchProfiles("profiles");
   const [url, setUrl] = createSignal("");
   const [route, setRoute] = createSignal<ProfileDownloadPolicy>("direct");
   const [busy, setBusy] = createSignal(false);
@@ -677,14 +677,16 @@ export function ProfilesPage() {
           }
           if (s.action === "editor") {
             return (
-              <ProfileEditor
-                scope={s.scope}
-                item={s.item}
-                initialTab={s.tab}
-                prefillRule={s.prefillRule}
-                close={close}
-                done={done}
-              />
+              <Suspense>
+                <ProfileEditor
+                  scope={s.scope}
+                  item={s.item}
+                  initialTab={s.tab}
+                  prefillRule={s.prefillRule}
+                  close={close}
+                  done={done}
+                />
+              </Suspense>
             );
           }
           const item = s.item;

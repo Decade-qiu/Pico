@@ -1,4 +1,4 @@
-import { createEffect, createMemo, createSignal, For, onCleanup, Show } from "solid-js";
+import { batch, createEffect, createMemo, createSignal, For, onCleanup, Show, untrack } from "solid-js";
 import { RealtimeWave } from "../components/charts/RealtimeWave";
 import { CloseIcon, PauseIcon, PlayIcon, SearchIcon } from "../components/common/Icons";
 import { TrafficSearchInput } from "../components/common/TrafficSearchInput";
@@ -7,8 +7,9 @@ import { VirtualConnTable } from "../components/tables/VirtualConnTable";
 import { locale, t, type I18nKey } from "../i18n";
 import { subscribeConnectionsView } from "../ipc/channels";
 import { closeConnections } from "../ipc/commands";
-import type { ConnViewQuery, LiveConnItem, ProtocolFilter } from "../ipc/types";
-import { latestTick, windowVisible } from "../stores/appStore";
+import type { ConnViewQuery, LiveConnItem, ProtocolFilter, RealtimeWaveTick } from "../ipc/types";
+import { usePageVisible } from "../components/layout/pageLifecycle";
+import { latestTick } from "../stores/appStore";
 import {
   connOnlyProxy,
   connPaused,
@@ -34,12 +35,15 @@ const SORT_OPTIONS: { id: ConnSortBy; labelKey: I18nKey }[] = [
 ];
 
 export function ConnectionsPage() {
+  const pageVisible = usePageVisible();
+  const counters = createMemo<RealtimeWaveTick>((prev) => pageVisible() ? latestTick() : prev, latestTick());
   const toolbarWidth = useToolbarWidth();
   const [debouncedSearch, setDebouncedSearch] = createSignal(connSearch());
   const [confirmCloseAll, setConfirmCloseAll] = createSignal(false);
   const [items, setItems] = createSignal<LiveConnItem[]>([]);
-  // A rebuilt paused view still needs one initial snapshot to display.
-  const [initialized, setInitialized] = createSignal(false);
+  // A paused view needs one frame for the current query, including searches
+  // sent from another page. Returning to an unchanged paused view needs none.
+  const [displayedQuery, setDisplayedQuery] = createSignal<ConnViewQuery>();
 
   const compactToolbar = createMemo(
     () => toolbarWidth() < (locale() === "en" ? 560 : 540)
@@ -47,12 +51,17 @@ export function ConnectionsPage() {
 
   createEffect(() => {
     const val = connSearch();
+    if (!pageVisible()) {
+      setDebouncedSearch(val);
+      return;
+    }
+    if (val === untrack(debouncedSearch)) return;
     const timer = window.setTimeout(() => setDebouncedSearch(val), 180);
     onCleanup(() => window.clearTimeout(timer));
   });
 
   createEffect(() => {
-    if (connTab() !== "active") {
+    if (!pageVisible() || connTab() !== "active") {
       setConfirmCloseAll(false);
       return;
     }
@@ -61,10 +70,9 @@ export function ConnectionsPage() {
     onCleanup(() => window.clearTimeout(timer));
   });
 
-  createEffect(() => {
-    if (!windowVisible() || (connPaused() && initialized())) return;
+  const query = createMemo<ConnViewQuery>(() => {
     const proto = connProtocol();
-    const query: ConnViewQuery = {
+    return {
       tab: connTab(),
       onlyProxy: connOnlyProxy(),
       protocol: proto === "all" ? undefined : proto,
@@ -73,14 +81,26 @@ export function ConnectionsPage() {
       desc: true,
       limit: 300,
     };
+  });
 
+  createEffect(() => {
+    if (!pageVisible()) return;
+    const current = query();
+    // Do not offer close actions for the previous tab or search results.
+    if (untrack(displayedQuery) !== current) {
+      setConfirmCloseAll(false);
+      setItems((prev) => prev.length ? [] : prev);
+    }
+    if (connPaused() && displayedQuery() === current) return;
     let unsub: (() => void) | undefined;
     let disposed = false;
 
-    void subscribeConnectionsView(query, (frame) => {
+    void subscribeConnectionsView(current, (frame) => {
       if (disposed) return;
-      setItems(frame);
-      setInitialized(true);
+      batch(() => {
+        setItems(frame);
+        setDisplayedQuery(current);
+      });
     }).then((fn) => {
       if (disposed) fn();
       else unsub = fn;
@@ -217,7 +237,7 @@ export function ConnectionsPage() {
                   style={{ background: "var(--metric-down)" }}
                 />
                 <span class="font-semibold" style={{ color: "var(--metric-down)" }}>
-                  ↓ {formatRate(latestTick().downRate)}
+                  ↓ {formatRate(counters().downRate)}
                 </span>
               </div>
               <div class="inline-flex items-center gap-1.5 min-w-[104px]">
@@ -226,7 +246,7 @@ export function ConnectionsPage() {
                   style={{ background: "var(--metric-up)" }}
                 />
                 <span class="font-semibold" style={{ color: "var(--metric-up)" }}>
-                  ↑ {formatRate(latestTick().upRate)}
+                  ↑ {formatRate(counters().upRate)}
                 </span>
               </div>
             </div>
@@ -245,14 +265,14 @@ export function ConnectionsPage() {
               <span>
                 {t("conn.activeConns")}:{" "}
                 <strong style={{ color: "var(--label-primary)" }}>
-                  {latestTick().activeConns}
+                  {counters().activeConns}
                 </strong>
               </span>
               <span style={{ color: "var(--label-tertiary)" }}>·</span>
               <span>
                 {t("conn.coreMemory")}:{" "}
                 <strong style={{ color: "var(--label-primary)" }}>
-                  {formatBytes(latestTick().coreMemoryBytes)}
+                  {formatBytes(counters().coreMemoryBytes)}
                 </strong>
               </span>
             </div>

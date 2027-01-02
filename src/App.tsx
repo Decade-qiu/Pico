@@ -1,11 +1,28 @@
-import { monitorMetrics, navPages, type Navigation } from "./ipc/types";
+import { monitorMetrics, navPages, type NavPage, type Navigation } from "./ipc/types";
 import { getWindowSession, mainWindowReady, saveWindowSession, takePendingNavigation } from "./ipc/commands";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { batch, createEffect, createMemo, createSignal, lazy, Match, on, onCleanup, onMount, Show, Switch } from "solid-js";
+import {
+  batch,
+  createEffect,
+  createMemo,
+  createSignal,
+  type JSX,
+  Match,
+  on,
+  onCleanup,
+  onMount,
+  Show,
+  Suspense,
+  Switch,
+} from "solid-js";
 import { CommandPalette } from "./components/common/CommandPalette";
 import { SidebarToggleIcon } from "./components/common/Icons";
-import { ToolbarHostContext, ToolbarWidthContext } from "./components/layout/UnifiedToolbar";
+import { PageActiveContext } from "./components/layout/pageLifecycle";
+import {
+  ToolbarHostContext,
+  ToolbarWidthContext,
+} from "./components/layout/UnifiedToolbar";
 import { VibrancySidebar } from "./components/layout/VibrancySidebar";
 import { t } from "./i18n";
 import { subscribeRealtimeWave } from "./ipc/channels";
@@ -14,15 +31,19 @@ import {
   activePage,
   closeCommandPalette,
   commandPaletteOpen,
+  committedPage,
+  ensureKeepAliveMounted,
+  isKeepAlivePage,
   loadInitialSettings,
+  mountedKeepAlive,
+  openCommandPalette,
   receiveCoreStatus,
   receiveSysProxyStatus,
   refreshCoreStatus,
   refreshSysProxyStatus,
-  openCommandPalette,
   setActivePage,
-  setSystemTarget,
   setLatestTick,
+  setSystemTarget,
   setWindowVisible,
   sidebarCollapsed,
   toggleSidebar,
@@ -33,70 +54,191 @@ import { bumpRefresh, isFixedHistoryRange, livePaused } from "./stores/filterSto
 import { privacyMode, togglePrivacyMode } from "./stores/privacyStore";
 import { captureWindowControls, resetProcessFilters, restoreWindowControls } from "./stores/windowSession";
 import { profileDrawerOpen } from "./stores/profileStore";
-
-const ConnectionsPage = lazy(() =>
-  import("./pages/ConnectionsPage").then((m) => ({ default: m.ConnectionsPage }))
-);
-const ProxiesPage = lazy(() =>
-  import("./pages/ProxiesPage").then((m) => ({ default: m.ProxiesPage }))
-);
-const ProfilesPage = lazy(() =>
-  import("./pages/ProfilesPage").then((m) => ({ default: m.ProfilesPage }))
-);
-const SettingsPage = lazy(() =>
-  import("./pages/SettingsPage").then((m) => ({ default: m.SettingsPage }))
-);
-const LogsPage = lazy(() => import("./pages/LogsPage"));
-const SystemResourcesPage = lazy(() => import("./pages/SystemResourcesPage"));
-const RoutingAuditPage = lazy(() =>
-  import("./pages/RoutingAuditPage").then((m) => ({ default: m.RoutingAuditPage }))
-);
-const EntityProfileDrawer = lazy(() =>
-  import("./components/overview/EntityProfileDrawer").then((m) => ({ default: m.EntityProfileDrawer }))
-);
+import {
+  ConnectionsPage,
+  createDebouncedFlusher,
+  createIdlePreloadQueue,
+  EntityProfileDrawer,
+  isPageLoaded,
+  isTargetLoaded,
+  LogsPage,
+  PRELOAD_PRIORITY,
+  preloadPage,
+  preloadTarget,
+  ProfilesPage,
+  ProxiesPage,
+  RoutingAuditPage,
+  SettingsPage,
+  SystemResourcesPage,
+} from "./utils/pageLoader";
 
 const isTauri = () => typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 
-function applyNavigation(target: Navigation) {
+let coreProxyListenerEpoch = 0;
+let coreProxyUnlisten: (() => void) | undefined;
+let coreProxyBoot: Promise<void> | undefined;
+
+function ensureCoreAndSysProxyListeners(): Promise<void> {
+  if (!isTauri()) return Promise.resolve();
+  if (coreProxyBoot) return coreProxyBoot;
+  const epoch = ++coreProxyListenerEpoch;
+  coreProxyBoot = Promise.allSettled([
+    listen<import("./ipc/types").CoreStatus>("pico://core-state", ({ payload }) => {
+      if (epoch === coreProxyListenerEpoch) receiveCoreStatus(payload);
+    }),
+    listen<import("./ipc/types").SysProxyStatus>("pico://sysproxy-state", ({ payload }) => {
+      if (epoch === coreProxyListenerEpoch) receiveSysProxyStatus(payload);
+    }),
+  ])
+    .then((results) => {
+      const release = () => {
+        for (const result of results) {
+          if (result.status === "fulfilled") result.value();
+        }
+      };
+      if (epoch !== coreProxyListenerEpoch) {
+        release();
+      } else if (results.some((result) => result.status === "rejected")) {
+        // A retry must not duplicate the listener that succeeded.
+        release();
+        coreProxyBoot = undefined;
+      } else {
+        coreProxyUnlisten = release;
+      }
+    });
+  return coreProxyBoot;
+}
+
+function releaseCoreAndSysProxyListeners() {
+  coreProxyListenerEpoch += 1;
+  coreProxyBoot = undefined;
+  const fn = coreProxyUnlisten;
+  coreProxyUnlisten = undefined;
+  fn?.();
+}
+
+function applyNavigation(target: Navigation, immediate = false) {
   batch(() => {
     if (target.page === "system") {
       setSystemTarget(target.metric && monitorMetrics.includes(target.metric) ? target.metric : undefined);
     }
-    setActivePage(target.page);
+    setActivePage(target.page, immediate ? { immediate: true } : undefined);
   });
 }
 
 // Restore before mounting any page. Explicit tray actions win over the saved page.
 export async function prepareMainWindow() {
+  // Attach event listeners before the sole initial status pull so no state change is missed
+  // and reveal() never triggers a duplicate SCPreferences sysproxy scan.
+  const coreAndSysProxyReady = isTauri()
+    ? ensureCoreAndSysProxyListeners().then(() =>
+        Promise.all([
+          refreshCoreStatus().catch(() => {}),
+          refreshSysProxyStatus().catch(() => {}),
+        ])
+      )
+    : null;
   const [session, target] = await Promise.all([
     isTauri() ? getWindowSession().catch(() => null) : null,
     isTauri() ? takePendingNavigation().catch(() => null) : null,
     loadInitialSettings(),
-    isTauri() ? refreshCoreStatus() : null,
-    isTauri() ? refreshSysProxyStatus().catch(() => {}) : null,
+    coreAndSysProxyReady,
   ]);
-  restoreWindowControls(session?.controls ?? null);
-  if (target && navPages.includes(target.page)) applyNavigation(target);
+  // A restored system page can start its monitor as soon as its chunk loads.
+  // Observe initial visibility before preloading any restored route.
+  setWindowVisible(!document.hidden);
+  const overrideTarget = target && navPages.includes(target.page) ? target : null;
+  const restoredControls =
+    session?.controls && overrideTarget
+      ? { ...session.controls, page: overrideTarget.page }
+      : session?.controls ?? null;
+  restoreWindowControls(restoredControls);
+  if (overrideTarget) applyNavigation(overrideTarget, true);
   const page = activePage();
-  const pages = {
-    overview: null, connections: ConnectionsPage, proxies: ProxiesPage, profiles: ProfilesPage,
-    audit: RoutingAuditPage, settings: SettingsPage, logs: LogsPage, system: SystemResourcesPage,
-  };
-  await pages[page]?.preload();
+  await preloadPage(page);
   return session;
 }
 
+function PageLoadingPlaceholder() {
+  return (
+    <div class="pico-page-placeholder" aria-busy="true">
+      <span class="pico-page-placeholder-label">Pico</span>
+    </div>
+  );
+}
+
+function KeepAliveSlot(props: {
+  page: NavPage;
+  useSuspense?: boolean;
+  children: JSX.Element;
+}) {
+  const isSlotActive = createMemo(
+    () => activePage() === props.page && committedPage() === props.page
+  );
+
+  return (
+    <Show when={isSlotActive() || mountedKeepAlive().has(props.page)}>
+      <PageActiveContext.Provider value={isSlotActive}>
+        <div
+          class={
+            isSlotActive()
+              ? "flex-1 h-full flex flex-col overflow-hidden min-w-0 min-h-0"
+              : "hidden"
+          }
+          data-page-hidden={isSlotActive() ? undefined : "true"}
+        >
+          {/* Overview drill-down resources must not suspend the entire page. */}
+          {props.useSuspense ? <Suspense>{props.children}</Suspense> : props.children}
+        </div>
+      </PageActiveContext.Provider>
+    </Show>
+  );
+}
+
 export function App(props: { generation?: number; revision?: number }) {
+  // A slow import abandoned mid-navigation must not mount a hidden page
+  // or turn a later visit into a false cache hit.
+  createEffect(() => {
+    const page = committedPage();
+    if (activePage() === page && isPageLoaded(page)) ensureKeepAliveMounted(page);
+  });
+
   let revision = props.revision ?? 0;
   createEffect(on(privacyMode, resetProcessFilters, { defer: true }));
+
+  // Debounce rapid control edits (search typing / quick tab clicks) and flush
+  // synchronously before window park, hide, pagehide, or cleanup.
+  const sessionSaver = createDebouncedFlusher<ReturnType<typeof captureWindowControls>>(
+    150,
+    (controls) => {
+      const generation = props.generation;
+      if (generation === undefined) return;
+      void saveWindowSession({ generation, revision: ++revision, controls }).catch(() => {});
+    }
+  );
   // A hidden WKWebView can suspend JS before a close event reaches the page.
   // Mirror only changed controls in native memory while it is still running.
   createEffect(() => {
     const generation = props.generation;
     if (generation === undefined) return;
     const controls = captureWindowControls();
-    void saveWindowSession({ generation, revision: ++revision, controls }).catch(() => {});
+    sessionSaver.schedule(controls);
   });
+
+  const preloadQueue = createIdlePreloadQueue(
+    PRELOAD_PRIORITY,
+    preloadTarget,
+    isTargetLoaded,
+    {
+      isVisible: windowVisible,
+      initialDelayMs: 300,
+    }
+  );
+  createEffect(() => {
+    if (windowVisible()) preloadQueue.resume();
+    else preloadQueue.pause();
+  });
+  onCleanup(() => preloadQueue.stop());
 
   onMount(() => {
     // Hidden WebViews can throttle animation frames. Keep a bounded fallback
@@ -108,25 +250,31 @@ export function App(props: { generation?: number; revision?: number }) {
         if (ready) return;
         ready = true;
         void mainWindowReady(generation).catch(() => {});
+        preloadQueue.start();
       };
       const timer = window.setTimeout(reveal, 120);
-      const frame = requestAnimationFrame(() => requestAnimationFrame(reveal));
+      let frame = requestAnimationFrame(() => { frame = requestAnimationFrame(reveal); });
       onCleanup(() => {
         ready = true;
         window.clearTimeout(timer);
         cancelAnimationFrame(frame);
       });
+    } else {
+      preloadQueue.start();
     }
 
     let nativeVisible = true;
     const syncVisibility = () => {
+      if (document.hidden) sessionSaver.flush();
       const visible = nativeVisible && !document.hidden;
       if (visible === windowVisible()) return;
-      setWindowVisible(visible);
-      if (visible && !isFixedHistoryRange() && !livePaused()) bumpRefresh();
+      batch(() => {
+        if (visible && !isFixedHistoryRange() && !livePaused()) bumpRefresh();
+        setWindowVisible(visible);
+      });
     };
-    let unlistenCore: (() => void) | undefined;
-    let unlistenSysProxy: (() => void) | undefined;
+    const flushOnPageHide = () => sessionSaver.flush();
+
     let unlistenVis: (() => void) | undefined;
     let unlistenPark: (() => void) | undefined;
     let unlistenNav: (() => void) | undefined;
@@ -138,20 +286,7 @@ export function App(props: { generation?: number; revision?: number }) {
     };
 
     if (isTauri()) {
-      void listen<import("./ipc/types").CoreStatus>("pico://core-state", ({payload}) => {
-        if (!disposed) receiveCoreStatus(payload);
-      }).then((fn) => {
-        if (disposed) return fn();
-        unlistenCore = fn;
-        void refreshCoreStatus();
-      });
-      void listen<import("./ipc/types").SysProxyStatus>("pico://sysproxy-state", ({ payload }) => {
-        if (!disposed) receiveSysProxyStatus(payload);
-      }).then((fn) => {
-        if (disposed) return fn();
-        unlistenSysProxy = fn;
-        void refreshSysProxyStatus().catch(() => {});
-      });
+      void ensureCoreAndSysProxyListeners();
       void getCurrentWindow()
         .isFullscreen()
         .then((fs) => {
@@ -168,6 +303,9 @@ export function App(props: { generation?: number; revision?: number }) {
 
       void listen("pico://window-park", () => {
         if (disposed) return;
+        sessionSaver.flush();
+        nativeVisible = false;
+        syncVisibility();
         document.documentElement.dataset.parked = "true";
         // Commit the style change even when the hidden page gets no more frames.
         void document.body.offsetHeight;
@@ -178,6 +316,7 @@ export function App(props: { generation?: number; revision?: number }) {
       void listen<boolean>("pico://window-visible", (ev) => {
         if (disposed) return;
         nativeVisible = Boolean(ev.payload);
+        if (!nativeVisible) sessionSaver.flush();
         if (nativeVisible) delete document.documentElement.dataset.parked;
         syncVisibility();
       }).then((fn) => {
@@ -205,6 +344,8 @@ export function App(props: { generation?: number; revision?: number }) {
     }
 
     document.addEventListener("visibilitychange", syncVisibility);
+    syncVisibility();
+    window.addEventListener("pagehide", flushOnPageHide);
 
     const onKeyDown = (e: KeyboardEvent) => {
       const mod = e.metaKey || e.ctrlKey;
@@ -247,14 +388,15 @@ export function App(props: { generation?: number; revision?: number }) {
 
     onCleanup(() => {
       disposed = true;
-      unlistenCore?.();
-      unlistenSysProxy?.();
+      sessionSaver.flush();
+      releaseCoreAndSysProxyListeners();
       unlistenVis?.();
       unlistenPark?.();
       delete document.documentElement.dataset.parked;
       unlistenNav?.();
       unlistenFullscreen?.();
       document.removeEventListener("visibilitychange", syncVisibility);
+      window.removeEventListener("pagehide", flushOnPageHide);
       window.removeEventListener("keydown", onKeyDown);
     });
   });
@@ -270,7 +412,7 @@ export function App(props: { generation?: number; revision?: number }) {
 
   // The sidebar needs the live counters on every page. Only the connections
   // chart needs the preceding minute and rolling arrays.
-  const needsWave = createMemo(() => activePage() === "connections");
+  const needsWave = createMemo(() => committedPage() === "connections");
   createEffect(() => {
     if (!windowVisible()) return;
 
@@ -320,7 +462,6 @@ export function App(props: { generation?: number; revision?: number }) {
     const update = (w: number) => {
       if (w > 0) setToolbarWidth(Math.floor(w));
     };
-    update(el.getBoundingClientRect().width);
     const ro = new ResizeObserver((entries) => {
       const w = entries[0]?.contentRect.width;
       if (w) update(w);
@@ -328,6 +469,17 @@ export function App(props: { generation?: number; revision?: number }) {
     ro.observe(el);
     onCleanup(() => ro.disconnect());
   });
+
+  const transientPage = createMemo(() => {
+    const page = committedPage();
+    return isKeepAlivePage(page) ? undefined : page;
+  });
+  const nonKeepAliveActive = createMemo(() => activePage() === transientPage());
+  // Track only the requested chunk. A pending import for an abandoned page
+  // must never cover its replacement, or restart the 90 ms fade on commit.
+  const showPlaceholder = createMemo(
+    () => activePage() !== committedPage() || !isPageLoaded(committedPage())
+  );
 
   return (
     <div class="w-screen h-screen flex flex-col overflow-hidden">
@@ -370,41 +522,55 @@ export function App(props: { generation?: number; revision?: number }) {
           <ToolbarWidthContext.Provider value={toolbarWidth}>
             <main
               style={{ background: "var(--surface-canvas)" }}
-              class="flex-1 h-full flex flex-col overflow-hidden min-w-0"
+              class="relative flex-1 h-full flex flex-col overflow-hidden min-w-0"
             >
-              <Switch>
-                <Match when={activePage() === "overview"}>
-                  <OverviewPage />
-                </Match>
-                <Match when={activePage() === "connections"}>
-                  <ConnectionsPage />
-                </Match>
-                <Match when={activePage() === "proxies"}>
-                  <ProxiesPage />
-                </Match>
-                <Match when={activePage() === "profiles"}>
-                  <ProfilesPage />
-                </Match>
-                <Match when={activePage() === "audit"}>
-                  <RoutingAuditPage />
-                </Match>
-                <Match when={activePage() === "system"}>
-                  <SystemResourcesPage />
-                </Match>
-                <Match when={activePage() === "logs"}>
-                  <LogsPage />
-                </Match>
-                <Match when={activePage() === "settings"}>
-                  <SettingsPage />
-                </Match>
-              </Switch>
+              {/* Tier 1 + Tier 2 lazily mounted Keep-Alive pages */}
+              <KeepAliveSlot page="overview">
+                <OverviewPage />
+              </KeepAliveSlot>
+              <KeepAliveSlot page="connections" useSuspense>
+                <ConnectionsPage />
+              </KeepAliveSlot>
+              <KeepAliveSlot page="proxies" useSuspense>
+                <ProxiesPage />
+              </KeepAliveSlot>
+              <KeepAliveSlot page="system" useSuspense>
+                <SystemResourcesPage />
+              </KeepAliveSlot>
+
+              {/* Destroy-on-leave pages */}
+              <Show when={transientPage()} keyed>
+                {(page) => (
+                  <PageActiveContext.Provider value={nonKeepAliveActive}>
+                    <div
+                      class={nonKeepAliveActive() ? "flex-1 h-full flex flex-col overflow-hidden min-w-0 min-h-0" : "hidden"}
+                      data-page-hidden={nonKeepAliveActive() ? undefined : "true"}
+                    >
+                      <Suspense>
+                        <Switch>
+                          <Match when={page === "profiles"}><ProfilesPage /></Match>
+                          <Match when={page === "audit"}><RoutingAuditPage /></Match>
+                          <Match when={page === "logs"}><LogsPage /></Match>
+                          <Match when={page === "settings"}><SettingsPage /></Match>
+                        </Switch>
+                      </Suspense>
+                    </div>
+                  </PageActiveContext.Provider>
+                )}
+              </Show>
+
+              <Show when={showPlaceholder()}>
+                <PageLoadingPlaceholder />
+              </Show>
             </main>
           </ToolbarWidthContext.Provider>
         </ToolbarHostContext.Provider>
       </div>
 
       <Show when={profileDrawerOpen()}>
-        <EntityProfileDrawer />
+        <Suspense>
+          <EntityProfileDrawer />
+        </Suspense>
       </Show>
       <CommandPalette />
     </div>

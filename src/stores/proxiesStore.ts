@@ -18,7 +18,7 @@ import type {
   SwitchCheckSummaryDto,
 } from "../ipc/types";
 import { createThrottledBatcher, DELAY_BATCH_MS, isBuiltinNode } from "../utils/proxies";
-import { appSettings, updateAppSettingsPatch, coreStatus, activePage } from "./appStore";
+import { appSettings, updateAppSettingsPatch, coreStatus, activePage, committedPage, windowVisible } from "./appStore";
 import { maskProxyGroup, maskSubscriptionName, privacyMode } from "./privacyStore";
 
 const COLLAPSE_STORAGE_KEY = "pico.proxyGroupCollapsed";
@@ -93,6 +93,9 @@ const [switchCheckReport, setSwitchCheckReport] = createSignal<SwitchCheckReport
 const [switchCheckOpen, setSwitchCheckOpen] = createSignal(false);
 const [switchCheckLoading, setSwitchCheckLoading] = createSignal(false);
 
+const proxiesVisible = () =>
+  activePage() === "proxies" && committedPage() === "proxies" && windowVisible();
+
 let noticeTimer: number | undefined;
 let snapshotReqSeq = 0;
 let switchInspectSeq = 0;
@@ -130,7 +133,7 @@ createRoot(() => createEffect(on(() => coreStatus()?.generation, () => {
   setSwitchingGroups(reconcile({}));
   setNodeDelays(reconcile({}));
   setTimedOutNodes(reconcile({}));
-  if (activePage() === "proxies" && ["managed","external"].includes(coreStatus()?.source ?? "")) void loadProxiesSnapshot(true);
+  if (proxiesVisible() && ["managed", "external"].includes(coreStatus()?.source ?? "")) void loadProxiesSnapshot(true);
 }, { defer: true })));
 
 function applyFreshSnapshot(snap: ProxiesSnapshotDto) {
@@ -155,7 +158,14 @@ function flashProxyError(error: unknown) {
   flashProxyNotice(false, () => privacyMode() ? t("privacy.error") : String(error));
 }
 
+export function clearProxyNotice() {
+  window.clearTimeout(noticeTimer);
+  noticeTimer = undefined;
+  setProxyNotice(null);
+}
+
 export function flashProxyNotice(ok: boolean, msg: string | (() => string)) {
+  if (!proxiesVisible()) return;
   setProxyNotice({ ok, msg: typeof msg === "string" ? () => msg : msg });
   if (noticeTimer) window.clearTimeout(noticeTimer);
   noticeTimer = window.setTimeout(() => setProxyNotice(null), 3200);
@@ -236,13 +246,13 @@ export function setAllGroupsExpanded(expanded: boolean, groupNames?: string[]) {
 }
 
 export async function loadProxiesSnapshot(force = false) {
-  if (!force && loadingProxies()) return;
+  if (!proxiesVisible() || (!force && loadingProxies())) return;
   const reqId = ++snapshotReqSeq;
   setLoadingProxies(true);
   setProxiesError(null);
   try {
     const snap = await getProxiesSnapshot();
-    if (reqId === snapshotReqSeq) {
+    if (reqId === snapshotReqSeq && proxiesVisible()) {
       applyFreshSnapshot(snap);
     }
   } catch (e) {
@@ -292,7 +302,7 @@ export async function handleSelectProxyNode(groupName: string, nodeName: string)
       setSwitchCheckSummary(summary);
       setSwitchCheckReport(null);
       // Immediately inspect once so the user gets live stale-connection count without auto-closing anything
-      void handleInspectSwitchConnections();
+      if (proxiesVisible()) void handleInspectSwitchConnections();
     } else {
       setSwitchCheckSummary(null);
       setSwitchCheckReport(null);
@@ -339,7 +349,7 @@ export async function handleCloseSwitchConnections(
 ): Promise<number> {
   if (ids.length === 0 || check.id !== switchCheckSummary()?.id) return 0;
   if (Date.now() >= check.expiresAt * 1000) {
-    await handleInspectSwitchConnections();
+    if (proxiesVisible()) await handleInspectSwitchConnections();
     return 0;
   }
   try {
@@ -351,12 +361,12 @@ export async function handleCloseSwitchConnections(
         .replace("{n}", String(closed))
         .replace("{group}", grp ? maskProxyGroup(grp) : "")
     );
-    await handleInspectSwitchConnections();
+    if (proxiesVisible()) await handleInspectSwitchConnections();
     return closed;
   } catch (e) {
     if (String(e) === "switch_check_invalid") {
       flashProxyNotice(false, t("proxies.switchCheck.invalid"));
-      await handleInspectSwitchConnections();
+      if (proxiesVisible()) await handleInspectSwitchConnections();
     } else {
       flashProxyError(e);
     }

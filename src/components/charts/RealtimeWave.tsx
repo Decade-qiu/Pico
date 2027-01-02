@@ -1,6 +1,4 @@
-import { createEffect, onCleanup, onMount } from "solid-js";
-import uPlot from "uplot";
-import { appearanceEpoch } from "../../stores/appearanceStore";
+import type uPlot from "uplot";
 import {
   computeSymlogTop,
   createMonotoneSplinePaths,
@@ -9,7 +7,8 @@ import {
   symlogSplits,
   toSymlog,
 } from "../../utils/chartScale";
-import { readChartTheme } from "../../utils/chartTheme";
+import type { ChartTheme } from "../../utils/chartTheme";
+import { usePlot } from "./usePlot";
 
 interface RealtimeWaveProps {
   history: [number[], number[], number[]];
@@ -20,9 +19,7 @@ function pad2(n: number): string {
 }
 
 export function RealtimeWave(props: RealtimeWaveProps) {
-  let containerRef: HTMLDivElement | undefined;
-  let plot: uPlot | undefined;
-  let latestRaw = props.history;
+  let containerRef!: HTMLDivElement;
   let downBuf = new Float64Array(0);
   let upBuf = new Float64Array(0);
 
@@ -39,27 +36,7 @@ export function RealtimeWave(props: RealtimeWaveProps) {
     return [raw[0], downBuf, upBuf];
   };
 
-  onMount(() => {
-    const ro = new ResizeObserver((entries) => {
-      const w = entries[0]?.contentRect.width;
-      if (w && plot) plot.setSize({ width: Math.floor(w), height: 132 });
-    });
-    if (containerRef) ro.observe(containerRef);
-
-    onCleanup(() => {
-      ro.disconnect();
-      plot?.destroy();
-      plot = undefined;
-    });
-  });
-
-  createEffect(() => {
-    void appearanceEpoch();
-    if (!containerRef) return;
-
-    plot?.destroy();
-
-    const theme = readChartTheme();
+  const options = (width: number, theme: ChartTheme): uPlot.Options => {
     const downStroke = theme.downStroke;
     const upStroke = theme.upStroke;
     const leftAxisLabel = theme.downAxis;
@@ -71,8 +48,8 @@ export function RealtimeWave(props: RealtimeWaveProps) {
 
     const spline = createMonotoneSplinePaths();
 
-    const opts: uPlot.Options = {
-      width: containerRef.clientWidth || 640,
+    return {
+      width,
       height: 132,
       // Generous top & bottom padding prevents "0 B/s" or top tick clipping
       padding: [10, 8, 6, 4],
@@ -145,16 +122,12 @@ export function RealtimeWave(props: RealtimeWaveProps) {
         },
       ],
     };
+  };
 
-    plot = new uPlot(opts, mapData(latestRaw), containerRef);
-  });
-
-  createEffect(() => {
-    const d = props.history;
-    latestRaw = d;
-    if (plot && d[0].length > 1) {
-      plot.setData(mapData(d));
-    }
+  usePlot({
+    host: () => containerRef,
+    options,
+    data: () => mapData(props.history),
   });
 
   return <div ref={containerRef} class="w-full h-[132px]" />;

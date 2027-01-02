@@ -1372,10 +1372,9 @@ html[data-parked] #root {
   display: none;
 }
 
-/* Show a placeholder only while the lazy page has no DOM of its own. */
+/* Show a full-window brand placeholder only while booting or parked. */
 #root:empty::before,
-html[data-parked] body::before,
-#root main:empty::before {
+html[data-parked] body::before {
   content: "Pico";
   display: grid;
   place-content: center;
@@ -1385,4 +1384,39 @@ html[data-parked] body::before,
   color: var(--label-tertiary);
   font-size: var(--text-title);
   font-weight: var(--font-weight-semibold);
+}
+
+@keyframes pico-placeholder-fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+/* Delayed page-level placeholder inside <main> so fast switches never flash. */
+.pico-page-placeholder {
+  position: absolute;
+  inset: 0;
+  z-index: 10;
+  display: grid;
+  place-content: center;
+  background: var(--surface-canvas);
+  user-select: none;
+}
+
+.pico-page-placeholder-label {
+  color: var(--label-tertiary);
+  font-size: var(--text-title);
+  font-weight: var(--font-weight-semibold);
+  letter-spacing: -0.01em;
+  opacity: 0;
+  animation: pico-placeholder-fade-in 160ms ease-out 90ms forwards;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pico-page-placeholder-label {
+    animation: pico-placeholder-fade-in 1ms linear 90ms forwards;
+  }
 }

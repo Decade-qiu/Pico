@@ -1,5 +1,5 @@
 import { CoreSettings, formatSettingsError } from "../components/settings/CoreSettings";
-import { lazy, createSignal, For, Match, onMount, Show, Switch } from "solid-js";
+import { createEffect, lazy, on, createSignal, For, Match, onMount, Show, Suspense, Switch } from "solid-js";
 import "../styles/profileControls.css";
 import {
   CompactIcon,
@@ -10,6 +10,7 @@ import {
   TrashIcon,
 } from "../components/common/Icons";
 import { AppearanceSettings } from "../components/settings/AppearanceSettings";
+import { usePageVisible } from "../components/layout/pageLifecycle";
 import { UnifiedToolbar } from "../components/layout/UnifiedToolbar";
 import { t, type I18nKey, type Locale } from "../i18n";
 import {
@@ -78,16 +79,18 @@ export function SettingsPage() {
   };
 
   const loadStorage = async () => {
+    if (loadingStorage()) return;
     setLoadingStorage(true);
     try {
       setStorage(await getStorageStats());
+    } catch (err) {
+      setSaveError(formatSettingsError(err));
     } finally {
       setLoadingStorage(false);
     }
   };
 
   onMount(async () => {
-    void loadStorage();
     try {
       const current = await getSettings();
       setForm(current);
@@ -96,6 +99,12 @@ export function SettingsPage() {
       // ignore
     }
   });
+
+  // Load disk/WAL/icon stats lazily only when entering the Storage tab.
+  const pageVisible = usePageVisible();
+  createEffect(on([pageVisible, settingsTab], ([visible, tab]) => {
+    if (visible && tab === "storage" && !storage()) void loadStorage();
+  }));
 
   const handleScan = async () => {
     setScanning(true);
@@ -255,7 +264,6 @@ export function SettingsPage() {
                   data-active={settingsTab() === tab.id}
                   onClick={() => {
                     setSettingsTab(tab.id);
-                    if (tab.id === "storage") void loadStorage();
                   }}
                   class="macos-segmented-btn lg:!px-3.5"
                 >
@@ -676,7 +684,9 @@ export function SettingsPage() {
 
             {/* TAB 3: MENU BAR */}
             <Match when={settingsTab() === "menubar"}>
-              <MonitorPreferences />
+              <Suspense>
+                <MonitorPreferences />
+              </Suspense>
             </Match>
 
             {/* TAB 4: APPEARANCE */}

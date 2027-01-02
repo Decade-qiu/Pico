@@ -1,16 +1,13 @@
 import {
-  createEffect,
   createMemo,
   createSignal,
   For,
-  onCleanup,
-  onMount,
   Show,
   untrack,
 } from "solid-js";
-import { appearanceEpoch } from "../../stores/appearanceStore";
-import { readChartTheme } from "../../utils/chartTheme";
-import uPlot from "uplot";
+import type { ChartTheme } from "../../utils/chartTheme";
+import { usePlot } from "./usePlot";
+import type uPlot from "uplot";
 import { locale, t, type I18nKey } from "../../i18n";
 import type {
   BucketCoverageState,
@@ -133,8 +130,7 @@ function stateLabelKey(st: BucketCoverageState | BinaryBarState): I18nKey {
 }
 
 export function TimeSeriesChart(props: TimeSeriesChartProps) {
-  let containerRef: HTMLDivElement | undefined;
-  let plot: uPlot | undefined;
+  let containerRef!: HTMLDivElement;
   let latestRawData: [number[], number[], number[]] = props.data;
   let latestBucketSec = props.bucketSec;
   let latestBucketStates: BucketCoverageState[] | undefined = props.bucketStates;
@@ -257,33 +253,11 @@ export function TimeSeriesChart(props: TimeSeriesChartProps) {
     return cmp ? [raw[0], down, up, sparse[2], sparse[3]] : [raw[0], down, up];
   });
 
-  onMount(() => {
-    const ro = new ResizeObserver((entries) => {
-      const w = entries[0]?.contentRect.width;
-      if (w && plot) {
-        plot.setSize({ width: Math.floor(w), height: 186 });
-      }
-    });
-    if (containerRef) ro.observe(containerRef);
-
-    onCleanup(() => {
-      ro.disconnect();
-      plot?.destroy();
-      plot = undefined;
-    });
-  });
-
-  // Rebuild uPlot instance ONLY when visual structure (theme / scaleMode / unitSuffix / overlayEnabled) changes
-  createEffect(() => {
-    void appearanceEpoch();
+  const options = (width: number, theme: ChartTheme): uPlot.Options => {
     const mode = props.scaleMode;
     const suffix = unitSuffix();
     const hasOverlay = overlayEnabled();
-    if (!containerRef) return;
-
-    plot?.destroy();
-
-    const theme = readChartTheme();
+    setHoverInfo(null);
     const downStroke = theme.downStroke;
     const upStroke = theme.upStroke;
     const cmpDownStroke = theme.downCmp;
@@ -341,8 +315,8 @@ export function TimeSeriesChart(props: TimeSeriesChartProps) {
       );
     }
 
-    const opts: uPlot.Options = {
-      width: containerRef.clientWidth || 680,
+    return {
+      width,
       height: 186,
       padding: [12, PLOT_RIGHT_PADDING, 4, PLOT_LEFT_PADDING],
       legend: { show: false },
@@ -523,32 +497,30 @@ export function TimeSeriesChart(props: TimeSeriesChartProps) {
         ],
       },
     };
+  };
 
-    latestRawData = untrack(() => props.data);
-    latestBucketSec = untrack(() => props.bucketSec);
-    latestBucketStates = untrack(() => props.bucketStates);
-    latestCompare = untrack(() => props.compareSeries);
-    lastHoverIdx = undefined;
-    setHoverInfo(null);
-    plot = new uPlot(opts, untrack(plotData), containerRef);
-  });
-
-  // Fast in-place data update without destroying the canvas
-  createEffect(() => {
-    latestRawData = props.data;
-    latestBucketSec = props.bucketSec;
-    latestBucketStates = props.bucketStates;
-    latestCompare = props.compareSeries;
-    if (plot && latestRawData[0].length > 0) {
+  usePlot({
+    host: () => containerRef,
+    options,
+    structure: () => {
+      void props.scaleMode;
+      unitSuffix();
+      overlayEnabled();
+    },
+    data: () => {
+      latestRawData = props.data;
+      latestBucketSec = props.bucketSec;
+      latestBucketStates = props.bucketStates;
+      latestCompare = props.compareSeries;
       lastHoverIdx = undefined;
-      plot.setData(plotData());
-    }
-  });
-
-  // Redraw highlight band whenever lockedIndex changes (manual lock/unlock or shift)
-  createEffect(() => {
-    void props.lockedIndex;
-    plot?.redraw(false, true);
+      return plotData();
+    },
+    highlight: () => props.lockedIndex,
+    onHide: () => {
+      pointerDownPos = null;
+      lastHoverIdx = undefined;
+      setHoverInfo(null);
+    },
   });
 
   const formatMetric = (v: number) => (isPerSecond() ? formatRate(v) : formatBytes(v));

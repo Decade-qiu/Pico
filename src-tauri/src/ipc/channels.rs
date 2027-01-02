@@ -28,11 +28,11 @@ fn compute_wave_history_end_ts(initial: &RealtimeWaveTick, paused: bool, now_ts:
 }
 
 #[tauri::command]
-pub fn subscribe_realtime_wave(
+pub async fn subscribe_realtime_wave(
     state: State<'_, Arc<AppState>>,
     on_event: Channel<RealtimeWaveTick>,
     include_history: Option<bool>,
-) -> WaveSubInit {
+) -> Result<WaveSubInit, String> {
     let id = state.next_sub_id.fetch_add(1, Ordering::Relaxed);
     // Register before reading runtime state so no live tick can be missed between snapshotting
     // `second_ring` and attaching the channel (the two locks are never held simultaneously).
@@ -50,19 +50,19 @@ pub fn subscribe_realtime_wave(
             .then(|| ring.recent_rate_series(end_ts, 60));
         (initial, history)
     };
-    WaveSubInit {
+    Ok(WaveSubInit {
         sub_id: id,
         initial,
         history,
-    }
+    })
 }
 
 #[tauri::command]
-pub fn subscribe_connections_view(
+pub async fn subscribe_connections_view(
     state: State<'_, Arc<AppState>>,
     query: ConnViewQuery,
     on_event: Channel<Vec<LiveConnItem>>,
-) -> u64 {
+) -> Result<u64, String> {
     let id = state.next_sub_id.fetch_add(1, Ordering::Relaxed);
     let can_serve_immediately = {
         let rt = state.runtime.read();
@@ -89,19 +89,21 @@ pub fn subscribe_connections_view(
         );
         state.conn_snapshot_notify.notify_one();
     }
-    id
+    Ok(id)
 }
 
 #[tauri::command]
-pub fn subscribe_system_monitor(
+pub async fn subscribe_system_monitor(
     window: tauri::WebviewWindow,
     state: State<'_, Arc<AppState>>,
     on_event: Channel<serde_json::Value>,
 ) -> Result<serde_json::Value, String> {
     super::commands::require_main(&window)?;
+    // Read loading state and release MainWindow's mutex before querying native window properties.
+    let is_loading = window.state::<MainWindow>().is_loading();
     // The restored system page subscribes during preload, before reveal().
     // Monitor::subscribe still requires a foreground panel.
-    if (!window.is_visible().unwrap_or(false) && !window.state::<MainWindow>().is_loading())
+    if (!is_loading && !window.is_visible().unwrap_or(false))
         || window.is_minimized().unwrap_or(true)
     {
         return Err("hidden".into());
@@ -111,17 +113,18 @@ pub fn subscribe_system_monitor(
         .subscribe(state.next_sub_id.fetch_add(1, Ordering::Relaxed), on_event)
 }
 #[tauri::command]
-pub fn unsubscribe_stream(
+pub async fn unsubscribe_stream(
     window: tauri::WebviewWindow,
     state: State<'_, Arc<AppState>>,
     sub_id: u64,
-) {
+) -> Result<(), String> {
     if super::commands::require_main(&window).is_err() {
-        return;
+        return Ok(());
     }
     state.monitor.unsubscribe(sub_id);
     state.wave_subs.write().remove(&sub_id);
     state.conn_subs.write().remove(&sub_id);
+    Ok(())
 }
 
 #[cfg(test)]

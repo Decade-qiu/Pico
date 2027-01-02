@@ -1,4 +1,5 @@
 import { createContext, type Accessor, type JSX, Show, useContext } from "solid-js";
+import { usePageActive } from "./pageLifecycle";
 import { Portal } from "solid-js/web";
 
 export const ToolbarHostContext = createContext<Accessor<HTMLDivElement | undefined>>(
@@ -20,6 +21,7 @@ interface UnifiedToolbarProps {
 
 export function UnifiedToolbar(props: UnifiedToolbarProps) {
   const host = useContext(ToolbarHostContext);
+  const isPageActive = usePageActive();
 
   const renderHeader = () => (
     <header data-tauri-drag-region class="macos-toolbar">
@@ -32,12 +34,12 @@ export function UnifiedToolbar(props: UnifiedToolbarProps) {
         >
           {props.title}
         </h1>
-        <Show when={props.leftExtra}>{props.leftExtra}</Show>
+        {props.leftExtra}
       </div>
 
       {/* Optional centered slot (e.g. native macOS Preferences segmented bar) */}
       <Show when={props.center}>
-        <div class="flex items-center justify-center shrink-0">{props.center}</div>
+        {(center) => <div class="flex items-center justify-center shrink-0">{center()}</div>}
       </Show>
 
       {/* Right contextual controls */}
@@ -46,8 +48,10 @@ export function UnifiedToolbar(props: UnifiedToolbarProps) {
   );
 
   return (
-    <Show when={host()} fallback={renderHeader()}>
-      {(mount) => <Portal mount={mount()}>{renderHeader()}</Portal>}
+    <Show when={isPageActive()}>
+      <Show when={host()} fallback={renderHeader()}>
+        {(mount) => <Portal mount={mount()}>{renderHeader()}</Portal>}
+      </Show>
     </Show>
   );
 }

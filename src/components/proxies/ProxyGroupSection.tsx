@@ -1,4 +1,5 @@
 import { createEffect, createMemo, createSignal, For, Show, onCleanup, untrack } from "solid-js";
+import { usePageVisible } from "../layout/pageLifecycle";
 import { t } from "../../i18n";
 import type { ProxyNodeDto } from "../../ipc/types";
 import { maskProxyNode, maskProxyGroup } from "../../stores/privacyStore";
@@ -169,6 +170,11 @@ export function ProxyGroupSection(props: ProxyGroupSectionProps) {
     props.hideUnavailable();
     setRevealed(undefined);
     setVisibleLimit(GROUP_PAGE_SIZE);
+  });
+
+  const pageVisible = usePageVisible();
+  createEffect(() => {
+    if (!pageVisible()) cancelLocateFrames();
   });
 
   // Auto-expand pagination and scroll once per explicit locate request.

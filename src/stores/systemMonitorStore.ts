@@ -9,7 +9,7 @@ import {
   PROCESS_GRACE_MS,
   type Point,
 } from "../utils/systemMonitor";
-import { activePage, windowVisible } from "./appStore";
+import { activePage, committedPage, windowVisible } from "./appStore";
 import { networkInterface as key, setNetworkInterface as setKey } from "./windowSession";
 import { privacyMode } from "./privacyStore";
 
@@ -40,7 +40,7 @@ export const systemMonitor = createRoot((dispose) => {
   let lastQuery: Omit<ProcessQuery, "revision"> | undefined;
   let graceDeadline = 0;
   const grace = createExclusiveTimeout();
-  const visible = () => activePage() === "system" && windowVisible();
+  const visible = () => activePage() === "system" && committedPage() === "system" && windowVisible();
   const subscribed = createMemo(visible);
 
   function clearGrace() {

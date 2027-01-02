@@ -6,7 +6,11 @@ import {
   historyCoverageRuns,
   mergeUncollectedSegments,
 } from "../src/utils/coverage.ts";
-import { readAxisFont, readChartTheme } from "../src/utils/chartTheme.ts";
+import {
+  ConnectionsPage, ProxiesPage, PRELOAD_PRIORITY, createDebouncedFlusher, createIdlePreloadQueue,
+  createNavigationScheduler, isPageLoaded, preloadPage, preloadTarget, scheduleAfterPaint, scheduleIdle,
+} from "../src/utils/pageLoader.ts";
+import { readAxisFont, readCachedChartTheme, readChartTheme, resetChartThemeCache } from "../src/utils/chartTheme.ts";
 import { formatTrafficShare } from "../src/utils/format.ts";
 import { csvCell } from "../src/utils/csv.ts";
 import { appendPoint, cpuTime, createExclusiveTimeout, interfaceRates, memoryPercent, networkSeries, nextSort, processRows, reorder, sortInterfaces } from "../src/utils/systemMonitor.ts";
@@ -37,6 +41,218 @@ import {
   normalizeRoutingMode,
   pageLimitForIndex,
 } from "../src/utils/proxies.ts";
+
+test("navigation commits after paint, cancels either frame stage and bounds throttled rAF", (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const frames = new Map();
+  let id = 0;
+  globalThis.requestAnimationFrame = (fn) => { frames.set(++id, fn); return id; };
+  globalThis.cancelAnimationFrame = (key) => frames.delete(key);
+  t.after(() => {
+    delete globalThis.requestAnimationFrame;
+    delete globalThis.cancelAnimationFrame;
+  });
+  const paint = () => {
+    const current = [...frames.values()];
+    frames.clear();
+    for (const fn of current) fn();
+  };
+  let commits = 0;
+  const start = () => scheduleAfterPaint(() => commits++);
+  start()();
+  assert.equal(frames.size, 0);
+  const cancel = start();
+  paint();
+  cancel();
+  t.mock.timers.tick(100);
+  assert.equal(commits, 0);
+
+  start();
+  paint();
+  assert.equal(commits, 0);
+  t.mock.timers.tick(0);
+  assert.equal(commits, 1);
+  start();
+  t.mock.timers.tick(47);
+  assert.equal(commits, 1);
+  t.mock.timers.tick(1);
+  assert.equal(commits, 2);
+  assert.equal(frames.size, 0);
+  t.mock.timers.tick(100);
+  assert.equal(commits, 2);
+});
+
+test("the WebKit idle fallback waits beyond the next frame and can be paused", (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  let frame;
+  globalThis.requestAnimationFrame = (fn) => { frame = fn; return 1; };
+  globalThis.cancelAnimationFrame = () => { frame = undefined; };
+  t.after(() => {
+    delete globalThis.requestAnimationFrame;
+    delete globalThis.cancelAnimationFrame;
+  });
+  let calls = 0;
+  const load = () => calls++;
+  scheduleIdle(load)();
+  assert.equal(frame, undefined);
+  const pause = scheduleIdle(load);
+  frame();
+  pause();
+  t.mock.timers.tick(200);
+  assert.equal(calls, 0);
+  scheduleIdle(load);
+  t.mock.timers.tick(200);
+  assert.equal(calls, 0);
+  frame();
+  t.mock.timers.tick(119);
+  assert.equal(calls, 0);
+  t.mock.timers.tick(1);
+  assert.equal(calls, 1);
+});
+
+test("only the latest navigation commits, with direct hot, restored and hidden routes", () => {
+  let active = "overview", committed = "overview", visible = true;
+  const preloads = [], commits = [], frames = [];
+  const scheduler = createNavigationScheduler({
+    getActive: () => active,
+    getCommitted: () => committed,
+    isHot: page => page === "overview",
+    isVisible: () => visible,
+    onPreload: page => preloads.push(page),
+    onStart: (page, _prev, immediate) => { if (!immediate) active = page; },
+    onCommit: (page, prev) => { commits.push([prev, page]); active = committed = page; },
+    scheduleAfterPaintFn: run => {
+      const frame = { run, cancelled: false };
+      frames.push(frame);
+      return () => { frame.cancelled = true; };
+    },
+  });
+  scheduler.navigate("audit");
+  assert.deepEqual([active, committed], ["audit", "overview"]);
+  scheduler.navigate("logs");
+  assert.ok(frames[0].cancelled);
+  frames[0].run(); // Even a stale callback already dispatched by the host is harmless.
+  assert.deepEqual([active, committed], ["logs", "overview"]);
+  scheduler.navigate("overview");
+  assert.ok(frames[1].cancelled);
+  frames[1].run();
+  assert.deepEqual(commits, [["overview", "overview"]]);
+  scheduler.navigate("profiles");
+  frames[2].run();
+  assert.equal(committed, "profiles");
+  scheduler.navigate("settings", { immediate: true });
+  assert.equal(committed, "settings");
+  visible = false;
+  scheduler.navigate("system");
+  scheduler.navigate("system");
+  assert.equal(committed, "system");
+  assert.equal(frames.length, 3);
+  assert.deepEqual(preloads, ["audit", "logs", "overview", "profiles", "settings", "system"]);
+});
+
+test("idle preload and direct navigation share in-flight imports and can retry failures", async (t) => {
+  let finish;
+  const preload = t.mock.method(ConnectionsPage, "preload", () =>
+    new Promise(resolve => { finish = resolve; })
+  );
+  assert.equal(isPageLoaded("overview"), true);
+  const queued = preloadTarget("connections");
+  assert.equal(isPageLoaded("connections"), false);
+  assert.equal(preloadPage("connections"), queued);
+  finish({});
+  await queued;
+  await preloadPage("connections");
+  assert.equal(isPageLoaded("connections"), true);
+  assert.equal(preload.mock.callCount(), 1);
+
+  const retry = t.mock.method(ProxiesPage, "preload", async () => ({}));
+  retry.mock.mockImplementationOnce(async () => { throw new Error("unavailable"); });
+  await assert.rejects(preloadPage("proxies"), /unavailable/);
+  assert.equal(isPageLoaded("proxies"), false);
+  await preloadPage("proxies");
+  assert.equal(retry.mock.callCount(), 2);
+  assert.equal(isPageLoaded("proxies"), true);
+});
+
+test("preloading is serial, pauses across in-flight work and skips manually loaded pages", async () => {
+  assert.deepEqual(PRELOAD_PRIORITY, [
+    "connections", "proxies", "audit", "profiles", "system", "logs", "settings", "entityProfileDrawer",
+  ]);
+  const loaded = new Set(["connections"]);
+  const calls = [];
+  let idle, finish, visible = true;
+  const queue = createIdlePreloadQueue(PRELOAD_PRIORITY, key => {
+    calls.push(key);
+    return new Promise(resolve => { finish = resolve; });
+  }, key => loaded.has(key), {
+    initialDelayMs: 0,
+    isVisible: () => visible,
+    scheduleIdleFn(fn) {
+      assert.equal(idle, undefined);
+      idle = () => { idle = undefined; fn(); };
+      return () => { idle = undefined; };
+    },
+  });
+  queue.resume(); // Visibility alone must not start the reveal queue.
+  assert.equal(idle, undefined);
+  queue.start();
+  loaded.add("proxies");
+  idle();
+  assert.deepEqual(calls, ["audit"]);
+  queue.resume();
+  assert.equal(idle, undefined);
+  visible = false;
+  queue.pause();
+  finish();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(idle, undefined);
+  visible = true;
+  queue.resume();
+  queue.pause();
+  assert.equal(idle, undefined);
+  queue.resume();
+  idle();
+  assert.deepEqual(calls, ["audit", "profiles"]);
+  queue.stop();
+  finish();
+  await new Promise(resolve => setImmediate(resolve));
+  queue.resume();
+  assert.equal(idle, undefined);
+});
+
+test("session writes coalesce edits and park flushes exactly the latest controls once", (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const saved = [];
+  const saver = createDebouncedFlusher(150, value => saved.push(value));
+  saver.schedule("audit");
+  t.mock.timers.tick(100);
+  saver.schedule("logs");
+  t.mock.timers.tick(149);
+  assert.deepEqual(saved, []);
+  t.mock.timers.tick(1);
+  assert.deepEqual(saved, ["logs"]);
+  saver.schedule("overview");
+  saver.schedule("connections");
+  saver.flush();
+  saver.flush();
+  assert.equal(saver.pending(), false);
+  assert.deepEqual(saved, ["logs", "connections"]);
+  saver.schedule("settings");
+  saver.cancel();
+  t.mock.timers.tick(200);
+  assert.deepEqual(saved, ["logs", "connections"]);
+});
+
+test("chart themes share one CSS read per appearance epoch and document root", () => {
+  const root = {};
+  let reads = 0;
+  const read = () => ({ ...readChartTheme(null), axisFont: String(++reads) });
+  const first = readCachedChartTheme(1, root, read);
+  assert.equal(readCachedChartTheme(1, root, read), first);
+  assert.notEqual(readCachedChartTheme(2, root, read), first);
+  assert.equal(readCachedChartTheme(2, {}, read).axisFont, "3");
+  resetChartThemeCache();
+});
 
 test("canvas axes use the resolved typography tokens and preserve quoted font names", () => {
   const values = { "--text-micro": " 12px ", "--font-sans": ' "Test Sans", system-ui ' };
@@ -418,10 +634,11 @@ test("appearance prefs fall back to system native defaults and resolve constrain
 
 test("applyAppearanceToDom batches non-destructive button restyles and skips identical updates", () => {
   let layoutReads = 0;
-  const makeButton = (initialTransform = "") => {
+  const makeButton = (initialTransform = "", hidden = false) => {
     const writes = [];
     return {
       isConnected: true,
+      closest: (selector) => hidden && selector === '[data-page-hidden="true"]' ? {} : null,
       writes,
       style: {
         _transform: initialTransform,
@@ -436,7 +653,7 @@ test("applyAppearanceToDom batches non-destructive button restyles and skips ide
       },
     };
   };
-  const buttons = [makeButton(), makeButton("translateZ(0)")];
+  const buttons = [makeButton(), makeButton("translateZ(0)"), makeButton("", true)];
   const root = {
     dataset: {},
     style: { colorScheme: "" },
@@ -462,6 +679,7 @@ test("applyAppearanceToDom batches non-destructive button restyles and skips ide
   assert.equal(layoutReads, 1);
   assert.deepEqual(buttons[0].writes, ["translateZ(0)", ""]);
   assert.deepEqual(buttons[1].writes, ["scale(1)", "translateZ(0)"]);
+  assert.deepEqual(buttons[2].writes, []);
   assert.equal(buttons[0].style.display, "inline-flex");
   assert.equal(buttons[1].style.display, "inline-flex");
 

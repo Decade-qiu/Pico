@@ -1,4 +1,4 @@
-import { createSignal, For, Show } from "solid-js";
+import { createEffect, createSignal, For, Show } from "solid-js";
 import { locale, t } from "../../i18n";
 import { coreStatus, appSettings, openSettings, updateAppSettingsPatch } from "../../stores/appStore";
 import { maskSubscriptionName } from "../../stores/privacyStore";
@@ -28,6 +28,7 @@ import {
   StarIcon,
 } from "../common/Icons";
 import { TrafficSearchInput } from "../common/TrafficSearchInput";
+import { usePageVisible } from "../layout/pageLifecycle";
 import { UnifiedToolbar, useToolbarWidth } from "../layout/UnifiedToolbar";
 
 export function ProxyToolbar(props: {
@@ -42,6 +43,13 @@ export function ProxyToolbar(props: {
   const compact = () => width() < (locale() === "en" ? 820 : 750);
   const [menu, setMenu] = createSignal(false);
   const [providersOpen, setProvidersOpen] = createSignal(false);
+  const pageVisible = usePageVisible();
+  createEffect(() => {
+    if (!pageVisible()) {
+      setMenu(false);
+      setProvidersOpen(false);
+    }
+  });
   let more!: HTMLButtonElement;
   const bound = () => profiles()?.find((p) => p.uid === currentUid());
   const providers = () => proxiesSnapshot()?.subscriptions ?? [];

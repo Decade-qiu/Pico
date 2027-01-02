@@ -3,6 +3,7 @@ import {
   proxySort, setProxySort, ruleSort, setRuleSort,
 } from "../stores/windowSession";
 import {
+  batch,
   createEffect,
   createMemo,
   createResource,
@@ -11,7 +12,6 @@ import {
   Index,
   type JSX,
   onCleanup,
-  onMount,
   Show,
   untrack,
 } from "solid-js";
@@ -36,6 +36,7 @@ import {
 } from "../components/common/Icons";
 import { scopeLabel, TrafficFilterPopover } from "../components/common/TrafficFilterPopover";
 import { TimeRangePicker } from "../components/common/TimeRangePicker";
+import { preservePageScroll, usePageVisible } from "../components/layout/pageLifecycle";
 import { UnifiedToolbar, useToolbarWidth } from "../components/layout/UnifiedToolbar";
 import { BucketInspectionBar } from "../components/overview/BucketInspectionBar";
 import { CoverageDetailsPanel } from "../components/overview/CoverageDetailsPanel";
@@ -64,7 +65,6 @@ import type {
   TrafficFilter,
 } from "../ipc/types";
 import {
-  activePage,
   appSettings,
   commandPaletteOpen,
   exportPreviewOpen,
@@ -72,7 +72,6 @@ import {
   latestTick,
   openCommandPalette,
   setExportPreviewOpen,
-  windowVisible,
 } from "../stores/appStore";
 import {
   activeDimensionFilter,
@@ -527,6 +526,7 @@ function SortToggle(props: {
 }
 
 export function OverviewPage() {
+  const pageVisible = usePageVisible();
   let rootRef: HTMLDivElement | undefined;
   let mainScrollRef: HTMLDivElement | undefined;
   const [contentWidth, setContentWidth] = createSignal(900);
@@ -565,7 +565,7 @@ export function OverviewPage() {
   let inspectReqSeq = 0;
   let lastInspectedIdentity = "";
   let lastInspectedBytes = "";
-  let pendingRefreshOnShow = false;
+  let resuming = false;
   const dimReqSeq: Record<DimensionKind, number> = { app: 0, domain: 0, proxy: 0, rule: 0 };
 
   const toolbarWidth = useToolbarWidth();
@@ -577,7 +577,17 @@ export function OverviewPage() {
   );
   const compactChips = createMemo(() => contentWidth() < 740);
 
-  onMount(() => {
+  preservePageScroll(pageVisible, () => mainScrollRef);
+  createEffect(() => {
+    if (!pageVisible()) {
+      setCtxMenu(null);
+      setTimePopoverOpen(false);
+      setFilterPopoverOpen(false);
+      setMoreChipsOpen(false);
+      setCoverageOpen(false);
+      setExportPreviewOpen(false);
+      return;
+    }
     const closeMenu = () => {
       setCtxMenu(null);
       setMoreChipsOpen(false);
@@ -593,7 +603,7 @@ export function OverviewPage() {
 
     // Unified Esc priority hierarchy: modals -> popovers -> locked bucket -> zoom -> dimension chips
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key !== "Escape" || activePage() !== "overview") return;
+      if (e.key !== "Escape") return;
       if (commandPaletteOpen() || exportPreviewOpen()) return;
       const tag = (e.target as HTMLElement | null)?.tagName;
       const editingInput = tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT";
@@ -671,16 +681,6 @@ export function OverviewPage() {
   let latestDrill: (DrillContext & { selection: ReturnType<typeof drillSelection> }) | undefined;
   let lastDrillUpdate = 0;
   const [drillTick, setDrillTick] = createSignal(0);
-  createEffect(() => {
-    if (!windowVisible()) {
-      // On show, wait for the new rolling bounds before restarting open drill-downs.
-      if (!isFixedHistoryRange() && !livePaused()) latestDrill = undefined;
-    } else if (activePage() === "overview" && pendingRefreshOnShow) {
-      pendingRefreshOnShow = false;
-      if (isFixedHistoryRange() || livePaused()) bumpRefresh();
-    }
-  });
-
   function acceptDrillSnapshot(selection: ReturnType<typeof drillSelection>, ctx: DrillContext) {
     const now = performance.now();
     const refresh = latestDrill?.selection !== selection || latestDrill.day !== ctx.day ||
@@ -693,40 +693,48 @@ export function OverviewPage() {
   }
   function drilldownContext() {
     drillTick();
-    return windowVisible() && latestDrill?.selection === drillSelection() ? latestDrill : undefined;
+    return pageVisible() && latestDrill?.selection === drillSelection() ? latestDrill : undefined;
   }
 
   // Primary data fetch effect (strictly discards stale or hidden-window responses)
   createEffect(() => {
+    // A hidden page tracks only visibility. On return, issue one query for
+    // the latest controls and let its accepted bounds restart open drills.
+    const seq = ++mainReqSeq;
+    if (!pageVisible()) {
+      latestDrill = undefined;
+      resuming = true;
+      setLoading(false);
+      setIsAutoTicking(false);
+      return;
+    }
     const liveMode = isLiveRingMode();
     const pMode = proxyMode();
     refreshTick();
     const selection = drillSelection();
+    const automatic = untrack(isAutoTicking);
+    if (resuming) {
+      resuming = false;
+      setIsAutoTicking(Boolean(untrack(() => liveMode ? liveSnap() : historySnap())));
+    }
+    setLoading(true);
+    setQueryError(null);
 
     if (liveMode) {
       const filter = {
         ...activeLiveTrafficFilter(),
         sorts: { app: appSort(), domain: domainSort(), proxy: proxySort(), rule: ruleSort() },
       };
-      const seq = ++mainReqSeq;
-      setLoading(true);
-      setQueryError(null);
-
-      void getOverviewSnapshot(filter, "root", pMode, untrack(isAutoTicking))
+      void getOverviewSnapshot(filter, "root", pMode, automatic)
         .then((snap) => {
           if (seq !== mainReqSeq) return;
-          if (!windowVisible() || activePage() !== "overview") {
+          batch(() => {
+            setLiveSnap(snap);
+            acceptDrillSnapshot(selection, { filter, halfOpen: false, day: false });
+            setQueryError(null);
             setLoading(false);
             setIsAutoTicking(false);
-            pendingRefreshOnShow = true;
-            return;
-          }
-          pendingRefreshOnShow = false;
-          setLiveSnap(snap);
-          acceptDrillSnapshot(selection, { filter, halfOpen: false, day: false });
-          setQueryError(null);
-          setLoading(false);
-          setIsAutoTicking(false);
+          });
         })
         .catch((err) => {
           if (seq !== mainReqSeq) return;
@@ -747,10 +755,6 @@ export function OverviewPage() {
     const prSort = untrack(proxySort);
     const rSort = untrack(ruleSort);
 
-    const seq = ++mainReqSeq;
-    setLoading(true);
-    setQueryError(null);
-
     void getHistoryOverview({
       intent,
       zoom,
@@ -767,47 +771,42 @@ export function OverviewPage() {
     })
       .then((snap) => {
         if (seq !== mainReqSeq) return;
-        if (!windowVisible() || activePage() !== "overview") {
+        batch(() => {
+          setHistorySnap(snap);
+          const range = snap.range;
+          acceptDrillSnapshot(selection, {
+            filter: {
+              ...filter,
+              startTs: range.effectiveStartTs,
+              endTs: range.isFixedHistory ? range.effectiveEndTs : range.cutoffTs + 1,
+            },
+            halfOpen: true,
+            day: range.dataTier === "day",
+          });
+
+          const syncDim = (
+            dim: DimensionKind,
+            page: RankedDimensionPage,
+            sentSort: RankSortMode,
+            curSort: RankSortMode,
+            setDim: typeof setAppDim
+          ) => {
+            // Even if the sort changed mid-flight, never keep rows from the previous filter.
+            setDim(pageToDimState(page, sentSort));
+            if (curSort !== sentSort) {
+              fetchSortedDimension(dim, curSort, snap.range.cutoffTs);
+            }
+          };
+
+          syncDim("app", snap.apps, aSort, untrack(appSort), setAppDim);
+          syncDim("domain", snap.domains, dSort, untrack(domainSort), setDomainDim);
+          syncDim("proxy", snap.proxies, prSort, untrack(proxySort), setProxyDim);
+          syncDim("rule", snap.rules, rSort, untrack(ruleSort), setRuleDim);
+
+          setQueryError(null);
           setLoading(false);
           setIsAutoTicking(false);
-          pendingRefreshOnShow = true;
-          return;
-        }
-        pendingRefreshOnShow = false;
-        setHistorySnap(snap);
-        const range = snap.range;
-        acceptDrillSnapshot(selection, {
-          filter: {
-            ...filter,
-            startTs: range.effectiveStartTs,
-            endTs: range.isFixedHistory ? range.effectiveEndTs : range.cutoffTs + 1,
-          },
-          halfOpen: true,
-          day: range.dataTier === "day",
         });
-
-        const syncDim = (
-          dim: DimensionKind,
-          page: RankedDimensionPage,
-          sentSort: RankSortMode,
-          curSort: RankSortMode,
-          setDim: typeof setAppDim
-        ) => {
-          // Even if the sort changed mid-flight, never keep rows from the previous filter.
-          setDim(pageToDimState(page, sentSort));
-          if (curSort !== sentSort) {
-            fetchSortedDimension(dim, curSort, snap.range.cutoffTs);
-          }
-        };
-
-        syncDim("app", snap.apps, aSort, untrack(appSort), setAppDim);
-        syncDim("domain", snap.domains, dSort, untrack(domainSort), setDomainDim);
-        syncDim("proxy", snap.proxies, prSort, untrack(proxySort), setProxyDim);
-        syncDim("rule", snap.rules, rSort, untrack(ruleSort), setRuleDim);
-
-        setQueryError(null);
-        setLoading(false);
-        setIsAutoTicking(false);
       })
       .catch((err) => {
         if (seq !== mainReqSeq) return;
@@ -820,6 +819,7 @@ export function OverviewPage() {
 
   // Re-sort one dimension against the same cutoff as the current totals.
   const fetchSortedDimension = (dim: DimensionKind, sort: RankSortMode, anchorTs?: number) => {
+    if (!pageVisible()) return;
     const snap = historySnap();
     const parentSeq = mainReqSeq;
     const seq = ++dimReqSeq[dim];
@@ -848,7 +848,7 @@ export function OverviewPage() {
       limit: RANK_LIMIT,
     })
       .then((page) => {
-        if (!isCurrent() || !windowVisible() || activePage() !== "overview") return;
+        if (!isCurrent()) return;
         setDim(pageToDimState(page, sort));
       })
       .catch((err) => {
@@ -900,12 +900,13 @@ export function OverviewPage() {
   });
 
   createEffect(() => {
+    if (!pageVisible() || livePaused() || isFixedMode()) return;
     const effectiveSec = refreshSeconds();
-    if (livePaused() || !windowVisible() || isFixedMode() || effectiveSec <= 0) return;
+    if (effectiveSec <= 0) return;
 
     let lastDateStr = formatLocalDateInput(new Date());
     const timer = window.setInterval(() => {
-      if (document.hidden || !windowVisible() || loading()) return;
+      if (document.hidden || loading()) return;
       const todayStr = formatLocalDateInput(new Date());
       if (isOpenCalendarRange() && todayStr !== lastDateStr) {
         lastDateStr = todayStr;
@@ -1014,6 +1015,13 @@ export function OverviewPage() {
 
   // Inspect locked bucket without redundant IPCs or flickering across background live ticks
   createEffect(() => {
+    if (!pageVisible()) {
+      inspectReqSeq++;
+      // A result discarded while hidden must remain eligible for a retry.
+      lastInspectedBytes = "";
+      setBucketLoading(false);
+      return;
+    }
     const preview = lockedBucketPreview();
     const filter = activeDimensionFilter();
     const pMode = proxyMode();
@@ -1084,10 +1092,6 @@ export function OverviewPage() {
     })
       .then((detail) => {
         if (seq !== inspectReqSeq) return;
-        if (!windowVisible() || activePage() !== "overview") {
-          setBucketLoading(false);
-          return;
-        }
         setBucketDetail(detail);
         setBucketError(null);
         setBucketLoading(false);
@@ -1285,7 +1289,7 @@ export function OverviewPage() {
   const isLiveActive = () =>
     !isFixedMode() &&
     !livePaused() &&
-    latestTick().connected &&
+    pageVisible() && latestTick().connected &&
     refreshSeconds() > 0;
 
   // Always show the context strip on historical ranges (time span, Compare, coverage);
@@ -1309,7 +1313,7 @@ export function OverviewPage() {
   });
 
   const canExport = createMemo(() => {
-    if (loading() || queryError() || pendingRefreshOnShow) return false;
+    if (!pageVisible() || loading() || queryError()) return false;
     if (isLiveRingMode()) return !!liveSnap();
     return !!historySnap() && appDim().sort === appSort() && domainDim().sort === domainSort()
       && proxyDim().sort === proxySort() && ruleDim().sort === ruleSort();
@@ -1864,7 +1868,7 @@ export function OverviewPage() {
         <div class="space-y-4">
 
         {/* Warning / Error Banners */}
-        <Show when={latestTick().findProcessOff}>
+        <Show when={pageVisible() && latestTick().findProcessOff}>
           <div
             class="px-3.5 py-2 rounded-lg text-control border"
             style={{

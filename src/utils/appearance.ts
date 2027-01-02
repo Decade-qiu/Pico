@@ -268,7 +268,7 @@ function restyleButtonList(root: HTMLElement, buttons: Iterable<HTMLElement>) {
   // without layout thrashing, focus loss, or breaking CSS transitions.
   const entries: Array<[HTMLElement, string]> = [];
   for (const btn of buttons) {
-    if (!btn.isConnected) continue;
+    if (!btn.isConnected || btn.closest('[data-page-hidden="true"]')) continue;
     const previous = btn.style.transform;
     entries.push([btn, previous]);
     btn.style.transform = previous === "translateZ(0)" ? "scale(1)" : "translateZ(0)";

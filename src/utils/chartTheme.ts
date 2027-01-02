@@ -2,6 +2,11 @@ export interface ChartTheme {
   axisFont: string;
   downStroke: string;
   upStroke: string;
+  downSoft: string;
+  statusOk: string;
+  statusOkSoft: string;
+  labelTertiary: string;
+  separator: string;
   downCmp: string;
   upCmp: string;
   downFill: string;
@@ -36,6 +41,11 @@ export function readChartTheme(
     axisFont: readAxisFont(css),
     downStroke: read("--metric-down", "#218ce0"),
     upStroke: read("--metric-up", "#df3f67"),
+    downSoft: read("--metric-down-soft", "rgba(33, 140, 224, 0.14)"),
+    statusOk: read("--status-ok", "#22a06b"),
+    statusOkSoft: read("--status-ok-soft", "rgba(34, 160, 107, 0.14)"),
+    labelTertiary: read("--label-tertiary", "rgba(60, 60, 67, 0.58)"),
+    separator: read("--separator", "rgba(0, 0, 0, 0.08)"),
     downCmp: read("--metric-down-cmp", "rgba(33, 140, 224, 0.52)"),
     upCmp: read("--metric-up-cmp", "rgba(223, 63, 103, 0.48)"),
     downFill: read("--metric-down-fill", "rgba(33, 140, 224, 0.22)"),
@@ -51,4 +61,29 @@ export function readChartTheme(
     lockLine: read("--chart-lock-line", "rgba(0, 122, 255, 0.8)"),
     lockBand: read("--chart-lock-band", "rgba(0, 122, 255, 0.1)"),
   };
+}
+
+let cachedEpoch: number | null = null;
+let cachedRoot: Element | null = null;
+let cachedTheme: ChartTheme | null = null;
+
+export function readCachedChartTheme(
+  epoch: number,
+  root: Element | null = typeof document !== "undefined" ? document.documentElement : null,
+  reader: (el: Element | null) => ChartTheme = readChartTheme
+): ChartTheme {
+  if (cachedTheme !== null && cachedEpoch === epoch && cachedRoot === root) {
+    return cachedTheme;
+  }
+  const theme = reader(root);
+  cachedEpoch = epoch;
+  cachedRoot = root;
+  cachedTheme = theme;
+  return theme;
+}
+
+export function resetChartThemeCache(): void {
+  cachedEpoch = null;
+  cachedRoot = null;
+  cachedTheme = null;
 }

@@ -1,4 +1,5 @@
 import { createEffect, createMemo, createSignal, For, onCleanup, Show } from "solid-js";
+import { usePageVisible } from "../layout/pageLifecycle";
 import { t } from "../../i18n";
 import type { LiveConnItem } from "../../ipc/types";
 import {
@@ -38,8 +39,14 @@ export function SwitchCheckPanel() {
 
   const summary = () => switchCheckReport()?.summary ?? switchCheckSummary();
   const report = () => switchCheckReport();
+  const pageVisible = usePageVisible();
   const [remainingMin, setRemainingMin] = createSignal(0);
   createEffect(() => {
+    if (!pageVisible()) {
+      setConfirmingClose(false);
+      setSelectedIds([]);
+      return;
+    }
     const expiresAt = summary()?.expiresAt;
     if (!expiresAt) return;
     let timer: number;

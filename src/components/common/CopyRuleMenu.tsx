@@ -11,6 +11,7 @@ import {
   buildPolicyTargetChoices,
   type ClashRuleSpec,
 } from "../../utils/clashRule";
+import { usePageVisible } from "../layout/pageLifecycle";
 import { CheckIcon, CopyIcon, PlusIcon } from "./Icons";
 
 interface CopyRuleMenuProps {
@@ -34,9 +35,18 @@ export function CopyRuleMenu(props: CopyRuleMenuProps) {
     buildPolicyTargetChoices(proxiesSnapshot()?.groups, props.extraTargets)
   );
 
+  const pageVisible = usePageVisible();
   const closeMenu = () => setOpen(false);
   let feedbackTimer: number | undefined;
-  onCleanup(() => window.clearTimeout(feedbackTimer));
+  createEffect(() => {
+    if (pageVisible()) {
+      onCleanup(() => window.clearTimeout(feedbackTimer));
+      return;
+    }
+    closeMenu();
+    setPrivacyNotice(false);
+    setCopiedText(null);
+  });
 
   const openMenu = (e: MouseEvent) => {
     e.stopPropagation();

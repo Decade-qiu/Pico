@@ -1,4 +1,4 @@
-import { createEffect, createMemo, createRoot, createSignal, onCleanup, untrack } from "solid-js";
+import { createEffect, createMemo, createRoot, createSignal, onCleanup } from "solid-js";
 import { listen } from "@tauri-apps/api/event";
 import { listProfiles, updateProfile } from "../ipc/commands";
 import type {
@@ -7,7 +7,7 @@ import type {
   ProfileList,
   ProfileSummary,
 } from "../ipc/types";
-import { activePage, coreStatus, refreshCoreStatus, setActivePage, windowVisible } from "./appStore";
+import { activePage, committedPage, coreStatus, refreshCoreStatus, setActivePage, windowVisible } from "./appStore";
 import { profileNames } from "../utils/profiles";
 import { maskSubscriptionName } from "./privacyStore";
 
@@ -50,15 +50,15 @@ export async function reloadProfiles() {
   }
 }
 
-export function watchProfiles() {
+export function watchProfiles(owner: "profiles" | "proxies") {
   const source = createMemo(() => coreStatus()?.source);
   createEffect(() => {
-    const visible = windowVisible();
-    const page = activePage();
-    if (!visible || (page !== "profiles" && !(page === "proxies" && source() === "managed"))) return;
+    if (activePage() !== owner || committedPage() !== owner || !windowVisible()) return;
+    if (owner === "proxies" && source() !== "managed") return;
     let disposed = false;
     let timer: number | undefined;
     const schedule = () => {
+      if (disposed) return;
       window.clearTimeout(timer);
       timer = window.setTimeout(reloadProfiles, 50);
     };
@@ -66,12 +66,13 @@ export function watchProfiles() {
       "pico://profiles-updated",
       schedule,
     )
-      .then((stop) => {
-        if (!disposed) void reloadProfiles();
-        return stop;
-      })
       .catch(() => undefined);
-    untrack(() => void reloadProfiles());
+    // Listen before reading so no update is missed during the initial request.
+    void subscription.then(() => {
+      if (disposed) return;
+      window.clearTimeout(timer);
+      void reloadProfiles();
+    });
     onCleanup(() => {
       disposed = true;
       window.clearTimeout(timer);

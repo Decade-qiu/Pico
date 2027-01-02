@@ -52,7 +52,7 @@ use tauri_plugin_autostart::ManagerExt;
 use url::Url;
 
 #[tauri::command]
-pub fn open_log_view(
+pub async fn open_log_view(
     window: tauri::WebviewWindow,
     state: State<'_, Arc<AppState>>,
 ) -> Result<Option<LogBatch>, String> {
@@ -61,7 +61,7 @@ pub fn open_log_view(
 }
 
 #[tauri::command]
-pub fn detach_log_view(
+pub async fn detach_log_view(
     window: tauri::WebviewWindow,
     state: State<'_, Arc<AppState>>,
     view: u64,
@@ -72,7 +72,7 @@ pub fn detach_log_view(
 }
 
 #[tauri::command]
-pub fn control_logs(
+pub async fn control_logs(
     window: tauri::WebviewWindow,
     state: State<'_, Arc<AppState>>,
     cursor: LogCursor,
@@ -160,7 +160,7 @@ pub async fn get_overview_snapshot(
 
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
-pub fn validate_custom_range(
+pub async fn validate_custom_range(
     start_date: String,
     start_time: Option<String>,
     start_utc_offset_sec: Option<i32>,
@@ -505,7 +505,7 @@ pub async fn manage_tun(
 }
 
 #[tauri::command]
-pub fn get_core_status(
+pub async fn get_core_status(
     window: tauri::WebviewWindow,
     state: State<'_, Arc<AppState>>,
 ) -> Result<Status, String> {
@@ -913,12 +913,15 @@ pub async fn activate_saved_profile(
     crate::profiles::confirm(&state, &uid, &preview_token, &revision, generation).await
 }
 #[tauri::command]
-pub fn get_geo_status(
+pub async fn get_geo_status(
     window: tauri::WebviewWindow,
     state: State<'_, Arc<AppState>>,
 ) -> Result<crate::core_manager::geo::GeoStatus, String> {
     require_main(&window)?;
-    Ok(state.geo_status())
+    let state = Arc::clone(state.inner());
+    tokio::task::spawn_blocking(move || state.geo_status())
+        .await
+        .map_err(|e| e.to_string())
 }
 #[tauri::command]
 pub async fn update_geo(
@@ -1215,7 +1218,7 @@ fn public_settings(mut cfg: AppSettings) -> AppSettings {
 }
 
 #[tauri::command]
-pub fn get_settings(
+pub async fn get_settings(
     window: tauri::WebviewWindow,
     state: State<'_, Arc<AppState>>,
 ) -> Result<AppSettings, String> {
@@ -1875,8 +1878,9 @@ pub async fn inspect_switch_connections(
 }
 
 #[tauri::command]
-pub fn dismiss_switch_check(state: State<'_, Arc<AppState>>) {
+pub async fn dismiss_switch_check(state: State<'_, Arc<AppState>>) -> Result<(), String> {
     state.switch_check.write().take();
+    Ok(())
 }
 
 #[tauri::command]
@@ -2017,7 +2021,7 @@ pub async fn update_proxy_provider(
 }
 
 #[tauri::command]
-pub fn get_window_session(
+pub async fn get_window_session(
     window: tauri::WebviewWindow,
     main: State<'_, MainWindow>,
 ) -> Result<WindowSession, String> {
@@ -2026,7 +2030,7 @@ pub fn get_window_session(
 }
 
 #[tauri::command]
-pub fn save_window_session(
+pub async fn save_window_session(
     window: tauri::WebviewWindow,
     main: State<'_, MainWindow>,
     session: WindowSession,
@@ -2054,7 +2058,7 @@ pub(super) fn require_main(window: &tauri::WebviewWindow) -> Result<(), String> 
     }
 }
 #[tauri::command]
-pub fn set_process_monitor(
+pub async fn set_process_monitor(
     window: tauri::WebviewWindow,
     state: State<'_, Arc<AppState>>,
     sub_id: u64,
@@ -2075,7 +2079,7 @@ pub fn set_process_monitor(
 }
 
 #[tauri::command]
-pub fn set_process_query(
+pub async fn set_process_query(
     window: tauri::WebviewWindow,
     state: State<'_, Arc<AppState>>,
     sub_id: u64,
@@ -2112,7 +2116,7 @@ pub async fn get_system_capabilities(
     Ok(caps)
 }
 #[tauri::command]
-pub fn take_pending_navigation(
+pub async fn take_pending_navigation(
     window: tauri::WebviewWindow,
     state: State<'_, Arc<AppState>>,
 ) -> Result<Option<serde_json::Value>, String> {

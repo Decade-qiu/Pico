@@ -109,6 +109,6 @@ export function restoreWindowControls(controls: WindowSession["controls"]) {
     setProcessMode(s.mode);
     setProcessOrder(s.processOrder);
     app.setSettingsTab(controls.settingsTab);
-    app.setActivePage(controls.page);
+    app.setActivePage(controls.page, { immediate: true });
   });
 }

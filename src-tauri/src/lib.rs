@@ -43,7 +43,7 @@ pub fn run() {
             MacosLauncher::LaunchAgent,
             Some(vec!["--silent"]),
         ))
-        .register_uri_scheme_protocol("pico-icon", handle_pico_icon_request)
+        .register_asynchronous_uri_scheme_protocol("pico-icon", handle_pico_icon_request)
         .setup(|app| {
             let (app_data_dir, lock) = match core_manager::storage::lock_root(
                 &app.path().app_data_dir()?,

@@ -13,7 +13,7 @@ import type {
   RoutingAuditResponse,
   RoutingAuditTab,
 } from "../ipc/types";
-import { windowVisible } from "../stores/appStore";
+import { usePageVisible } from "../components/layout/pageLifecycle";
 import {
   auditContext, auditIntent, auditMinBytes, auditMinMixPercent, auditProtocol, auditSearch,
   groupByNetwork, hidePrivateIps, refreshAudit, setAuditIntent, setAuditMinBytes,
@@ -76,6 +76,7 @@ function AuditPagination(props: {
 }
 
 export function RoutingAuditPage() {
+  const pageVisible = usePageVisible();
   const [timeOpen, setTimeOpen] = createSignal(false);
   const [filtersOpen, setFiltersOpen] = createSignal(false);
   const toolbarWidth = useToolbarWidth();
@@ -155,7 +156,7 @@ export function RoutingAuditPage() {
   }
 
   createEffect(() => {
-    if (!windowVisible()) {
+    if (!pageVisible()) {
       sequence++;
       return;
     }

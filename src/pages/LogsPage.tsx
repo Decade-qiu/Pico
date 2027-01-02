@@ -14,7 +14,7 @@ import { UnifiedToolbar } from "../components/layout/UnifiedToolbar";
 import { t } from "../i18n";
 import { controlLogs, detachLogView, nextLogBatch, openLogView } from "../ipc/commands";
 import { logLevels, type LogAction, type LogBatch, type LogLevel } from "../ipc/types";
-import { windowVisible } from "../stores/appStore";
+import { usePageVisible } from "../components/layout/pageLifecycle";
 import { privacyMode } from "../stores/privacyStore";
 import { filterLogs, formatLogsForCopy, formatLogTime, mergeLogBatch } from "../utils/logs";
 import "../styles/profileControls.css";
@@ -27,6 +27,7 @@ const rowHeight = 32;
 const columns = "grid grid-cols-[104px_80px_minmax(0,1fr)] gap-3 px-5";
 
 function useLogView() {
+  const pageVisible = usePageVisible();
   const [batch, setBatch] = createSignal<LogBatch>();
   const [pending, setPending] = createSignal(false);
   const [failed, setFailed] = createSignal(false);
@@ -34,7 +35,7 @@ function useLogView() {
   const retry = () => refresh((n) => n + 1);
   let control = (_action: LogAction) => {};
 
-  createEffect(on([windowVisible, privacyMode, revision], ([visible]) => {
+  createEffect(on([pageVisible, privacyMode, revision], ([visible]) => {
     setBatch(undefined);
     setPending(false);
     setFailed(false);

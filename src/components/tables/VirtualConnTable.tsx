@@ -1,5 +1,5 @@
-import { createVirtualizer } from "@tanstack/solid-virtual";
-import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
+import { createVirtualizer, observeElementOffset, observeElementRect } from "@tanstack/solid-virtual";
+import { createEffect, createMemo, createSignal, For, onCleanup, Show } from "solid-js";
 import { createStore, reconcile } from "solid-js/store";
 import { t } from "../../i18n";
 import type { LiveConnItem } from "../../ipc/types";
@@ -17,6 +17,7 @@ import {
   formatDuration,
   formatRate,
 } from "../../utils/format";
+import { preservePageScroll, usePageVisible } from "../layout/pageLifecycle";
 import { AppIcon } from "../common/AppIcon";
 import { CopyRuleMenu } from "../common/CopyRuleMenu";
 import { CloseIcon, CopyIcon, RouteIcon } from "../common/Icons";
@@ -32,6 +33,8 @@ interface VirtualConnTableProps {
 
 export function VirtualConnTable(props: VirtualConnTableProps) {
   let scrollParentRef: HTMLDivElement | undefined;
+  const pageVisible = usePageVisible();
+  preservePageScroll(pageVisible, () => scrollParentRef);
   const [selectedId, setSelectedId] = createSignal<string | null>(null);
 
   const rowVirtualizer = createVirtualizer({
@@ -39,9 +42,29 @@ export function VirtualConnTable(props: VirtualConnTableProps) {
       return props.items.length;
     },
     getScrollElement: () => scrollParentRef ?? null,
+    // Ignore display:none observations so virtual rows and their icons
+    // stay mounted until the next real viewport measurement.
+    observeElementRect: (instance, update) => observeElementRect(instance, (rect) => {
+      if (rect.height > 0 && rect.width > 0) update(rect);
+    }),
+    // A pending scroll-end callback can run after the page is hidden.
+    // Keep its cached offset instead of reading a false zero from WebKit.
+    observeElementOffset: (instance, update) => observeElementOffset(instance, (offset, scrolling) => {
+      if (pageVisible()) update(offset, scrolling);
+      else update(instance.scrollOffset ?? 0, false);
+    }),
     estimateSize: () => 48,
     overscan: 8,
     getItemKey: (index) => props.items[index]?.id ?? index,
+  });
+
+  createEffect(() => {
+    if (!pageVisible()) return;
+    const frame = requestAnimationFrame(() => {
+      const height = scrollParentRef?.clientHeight;
+      if (height && height !== rowVirtualizer.scrollRect?.height) rowVirtualizer.measure();
+    });
+    onCleanup(() => cancelAnimationFrame(frame));
   });
 
   // Key the visible slice by connection, so a reorder moves its DOM and
