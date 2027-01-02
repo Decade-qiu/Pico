@@ -466,7 +466,7 @@ impl SysProxyManager {
 
     pub fn status(&self) -> SysProxyStatus {
         let m = self.meta.read();
-        build_status(&m, self.backend.supported(), self.backend.simulated())
+        build_status(&m, self.supported(), self.simulated())
     }
 
     fn emit_change(&self) {

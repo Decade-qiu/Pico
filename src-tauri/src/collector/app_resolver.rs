@@ -360,7 +360,6 @@ pub fn normalize_tun_ip(raw: &str) -> Option<std::net::IpAddr> {
     normalize_ip_addr(raw).filter(|ip| is_tun_ip(*ip))
 }
 
-#[cfg(any(target_os = "macos", test))]
 fn normalize_local_socket_ip(raw: &str) -> Option<std::net::IpAddr> {
     normalize_ip_addr(raw).filter(|ip| ip.is_loopback() || is_tun_ip(*ip))
 }
@@ -374,7 +373,7 @@ pub fn is_tun_source_ip(raw: &str) -> bool {
 }
 
 pub fn is_local_socket_source_ip(raw: &str) -> bool {
-    normalize_ip_addr(raw).is_some_and(|ip| ip.is_loopback() || is_tun_ip(ip))
+    normalize_local_socket_ip(raw).is_some()
 }
 
 /// Returns `true` only when the controller URL targets the local host (`localhost`, `127.0.0.0/8`, `::1`).

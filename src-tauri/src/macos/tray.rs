@@ -521,6 +521,7 @@ enum Exit {
     Quit,
     Restart,
     Update,
+    #[cfg(unix)]
     Signal,
 }
 
@@ -544,7 +545,8 @@ fn exit(app_handle: &AppHandle, state: &Arc<AppState>, intent: Exit) {
         // 1. Wait for any in-flight config commit or port migration before tearing down.
         let _guard = state.mode_switch_lock.lock().await;
         // Only a voluntary quit or the explicit updater button can install.
-        let installing = matches!(intent, Exit::Quit | Exit::Update) && updater::begin(&app);
+        let voluntary = matches!(intent, Exit::Quit | Exit::Update);
+        let installing = voluntary && updater::begin(&app);
         if intent == Exit::Update && !installing {
             state.explicit_quit.store(false, Ordering::SeqCst);
             return;
@@ -567,7 +569,7 @@ fn exit(app_handle: &AppHandle, state: &Arc<AppState>, intent: Exit) {
         };
         // 2. Drain Guard and restore Pico-owned OS settings while Mihomo is still running.
         let restored = state.sysproxy.begin_shutdown_and_restore().await.is_ok();
-        if (!restored && !matches!(intent, Exit::Signal | Exit::Restart))
+        if (!restored && voluntary)
             || (installing
                 && (state.sysproxy.has_pending_recovery()
                     || state.core.status().service.error.as_deref() == Some("cleanup")))

@@ -97,13 +97,14 @@ fn private_acl(path: &Path) -> Result<()> {
 }
 
 pub fn private_dir(path: &Path) -> Result<()> {
-    let mut builder = fs::DirBuilder::new();
     #[cfg(unix)]
-    {
+    let created = {
         use std::os::unix::fs::DirBuilderExt;
-        builder.mode(0o700);
-    }
-    if let Err(e) = builder.create(path) {
+        fs::DirBuilder::new().mode(0o700).create(path)
+    };
+    #[cfg(not(unix))]
+    let created = fs::create_dir(path);
+    if let Err(e) = created {
         if e.kind() != std::io::ErrorKind::AlreadyExists {
             return Err("storage".into());
         }
