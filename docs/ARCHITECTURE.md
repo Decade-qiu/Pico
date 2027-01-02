@@ -69,6 +69,12 @@ Longer or historical ranges read SQLite. Foreground queries wait briefly for a W
 
 Entity profiles, routing audit pages, and `⌘K` search load on demand. Audit lists are paginated.
 
+### Bundled Mihomo on macOS
+
+The production app on macOS 14.4+ requires a [privileged LaunchDaemon](TUN.md) for the bundled core. Pico stays in the login session and performs profile validation, downloads and static checks there. The service checks the console user and pinned build identities. It verifies a private copy of the core, spawns it as root, checks TCP and UDP ownership, and reaps it when the owning XPC connection closes.
+
+The controller socket stays in a root-only directory. Each REST or WebSocket connection uses a connected descriptor passed back over authenticated XPC after checking the peer PID. Mihomo manages TUN directly. Pico verifies hot reloads against the running configuration and the service’s read-only route checks. The external controller path remains independent.
+
 ### App attribution and icons (`collector/app_resolver.rs`)
 
 Helper binaries collapse into the host `.app` bundle. The raw process name is kept for drill-down. Common macOS daemons map to readable labels. Icons are extracted off the hot path, cached under `icons/`, and served through `pico-icon://`.
@@ -81,7 +87,7 @@ On macOS, selecting text in an editor can cause Writing Tools to retain the deta
 
 While the app runs, Rust keeps an in-memory copy of the selected page, filters, and sort controls. Each window generation numbers its updates so late messages cannot replace newer state. On recreation, the UI restores the controls, applies any explicit menu destination, and loads the selected page before showing the window. Results are fetched again. Process monitoring requires a fresh opt-in. Quitting Pico discards the window session.
 
-The Mihomo WebSocket reconnects only when the controller URL or secret changes. UI preferences do not tear down the stream. On quit, the collector flushes remaining buckets.
+Changing the controller, its credentials or the managed instance reconnects the Mihomo WebSocket. UI preferences do not tear down the stream. On quit, the collector flushes remaining buckets.
 
 The system monitor in `system_monitor/` is independent of Mihomo. CPU, memory, and interface rates stay in memory for five minutes and never enter the traffic database. See [SYSTEM_MONITOR_SUPPORT.md](SYSTEM_MONITOR_SUPPORT.md) for sampling and hardware details.
 

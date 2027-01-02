@@ -45,10 +45,11 @@ Use **Overview** (`⌘1`) for totals, traffic curves, and cross-dimensional dril
 
 ## Using the built-in core
 
-1. In **Profiles**, paste a subscription URL and choose **Direct**, **System proxy** or **Pico proxy**. Import saves a private copy. You can also load a local Mihomo YAML file in **Settings → Connection**.
+1. In **Profiles**, paste a subscription URL and choose **Direct**, **System proxy** or **Pico proxy**. Import saves a private copy. You can also load a local Mihomo YAML file in **Settings → Core & Proxy**.
 2. Select the profile and review its configuration before choosing **Activate**. Use **Rules** for individual routes, **Merge** for YAML overrides and **Script** for dynamic changes. Script versions require explicit authorization. Activation downloads supported HTTP providers directly. Profile-controlled TUN, extra listeners and local file dependencies require an external client.
-3. Point an application at the displayed loopback **Mixed** port using HTTP or SOCKS5, or on macOS optionally enable **System Proxy** from **Settings → Connection**, the sidebar, or the menu bar. System proxy takeover stays off by default, supports custom bypass rules and Proxy Guard, and restores the original OS proxy settings when turned off or when Pico quits. On macOS 14.4 or later, choose **Install service** under [TUN](docs/TUN.md) and approve the macOS administrator prompt to capture traffic from apps that ignore the system proxy. Local release builds use ad hoc signing and work without a Developer ID.
-4. Use **Proxies** to change the mode or selection. Use **Settings → Connection** to stop the child or switch back to the saved external controller.
+3. On macOS 14.4 or later, approve installation of the [privileged core service](docs/TUN.md) on first activation. The bundled Mihomo runs as root even with TUN off. Pico runs as your login user. After an update changes a pinned build fingerprint, choose **Repair service** and authorize the new build. External controllers work without this service.
+4. Point an application at the loopback **Mixed** port using HTTP or SOCKS5. On macOS, you can also enable **System Proxy** or **TUN** under **Settings → Core & Proxy**. Both start off. TUN uses Mihomo’s native network stack and can capture traffic from apps that ignore the system proxy.
+5. Use **Proxies** to change the mode or selection. Use **Settings → Core & Proxy** to stop the core, switch back to a saved external controller, or uninstall the service before deleting Pico.
 
 With **Auto update** enabled, Pico checks for updates on the server’s schedule or at your custom interval. If the server provides no schedule, set a custom interval in **Profile info**. Pico validates and applies updates to the running profile automatically. Other profiles update quietly in the background. If you have the editor open, Pico holds the latest download until you close it. A **Conflict** means the downloaded file and your local file have both changed. Choose which version to keep in **Edit file**. Rules, Merge and Script drafts are stored separately.
 
@@ -66,6 +67,8 @@ See [docs/DATA_AND_COUNTING.md](docs/DATA_AND_COUNTING.md) for capture boundarie
 
 ## Build & Run
 
+The minimum macOS version for Pico is **14.4**, including external mode.
+
 ### Requirements
 
 - **Node.js 22+** and **pnpm**
@@ -80,18 +83,20 @@ The first build, test or development run prepares the pinned [Mihomo and Geo ass
 make fetch-core    # Preload and verify the target binary and offline Geo resources
 make dev-isolated  # Start dev mode with an isolated DB (safe while Pico.app is running)
 make check         # Run all gates: tsc, vite build, node tests, cargo fmt --check, cargo clippy, cargo test
+make test-core-service  # macOS only, run the signed XPC and Mihomo checks as a regular user
 make test          # Run frontend Node and Rust unit tests
 make fmt           # Format Rust source files
 make build         # Build production bundle for the current OS (.dmg/.app, .msi/.exe, .deb/.AppImage)
 make install-mac   # Build macOS Release and install to /Applications/Pico.app
 ```
 
-- **Custom Data Dir**: Override the default data directory (`~/Library/Application Support/com.qzj.pico/` on macOS) via `PICO_DATA_DIR`.
+- **Custom Data Dir**: Override the default data directory (`~/Library/Application Support/com.qzj.pico/` on macOS) via `PICO_DATA_DIR`. On macOS, this selects the isolated runtime with simulated service and system proxy controls.
 - **Cross-Platform Releases**: Push a `v*` tag (or dispatch the GitHub Actions `Release` workflow manually) to build macOS, Windows, and Linux installers.
 
 ## Documentation
 
 - [Architecture Overview](docs/ARCHITECTURE.md)
+- [macOS privileged core service and TUN](docs/TUN.md)
 - [Data Model & Counting Semantics](docs/DATA_AND_COUNTING.md)
 - [System Resources & Menu Bar (中文)](docs/SYSTEM_MONITOR_SUPPORT.md)
 - [Agent & Developer Guide](AGENTS.md)

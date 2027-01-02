@@ -72,13 +72,15 @@ Mihomo pushes 1 Hz snapshots of live connections, so connections shorter than on
 
 ### Local proxy loops and subscription probes
 
-Controller HTTP clients use `.no_proxy()` so requests to the local External Controller do not loop through the system proxy. Profile downloads follow the configured route and read quota data from `subscription-userinfo`. If the selected proxy is unavailable, the download fails. An unchanged subscription refreshes its metadata without reloading the core. Provider updates operate on the connected controller independently of saved subscriptions.
+Controller HTTP clients use `.no_proxy()` so requests to the local External Controller do not loop through the system proxy. Profile downloads follow the configured route and read quota data from `subscription-userinfo`. If the selected proxy is unavailable, the download fails. An unchanged subscription refreshes its metadata without reloading the core. For the macOS privileged core, Pico downloads and validates HTTP providers as the login user and stages file snapshots for Mihomo. Other controllers handle provider updates themselves.
 
 ### App attribution and `System / Unknown`
 
-If Mihomo omits both process name and path, Pico records `System / Unknown`. Common causes:
+On macOS the privileged core looks up processes at routing time. Pico uses the reported metadata directly and skips the per-frame socket scan. External local controllers and isolated runs retain the socket fallback. Process rules can match connections that never appear in a 1 Hz snapshot.
 
-- `find-process-mode: strict` skips process lookup when an earlier domain or IP rule already matched. Set `find-process-mode: always` for complete attribution.
+When no process can be resolved, Pico records `System / Unknown`. Common causes include the following.
+
+- `find-process-mode: strict` skips process lookup when an earlier domain or IP rule already matched. Set `find-process-mode: always` to request process lookup on every connection.
 - Mihomo internal connections (`type: Inner`) have no client process.
 
 ### Privacy Mode and export
