@@ -1,0 +1,22 @@
+[package]
+name = "pico-ffi"
+description = "In-process C ABI static library bridge between SwiftUI/AppKit and pico-core"
+version.workspace = true
+authors.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "pico_ffi"
+crate-type = ["staticlib", "rlib"]
+
+[dependencies]
+pico-core = { path = "../pico-core" }
+parking_lot = "0.12"
+rustc-hash = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync", "signal"] }
+
+[dev-dependencies]
+tempfile = "3"

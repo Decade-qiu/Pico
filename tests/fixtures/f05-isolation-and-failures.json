@@ -1,0 +1,27 @@
+{
+  "id": "F05",
+  "description": "Runtime isolation, lock contention, offline core, port conflict, simulated PAC confirmation, sysproxy restore failure, and simulated TUN.",
+  "isolationMatrix": [
+    { "case": "debug_without_dir", "expect": "reject:use_make_dev_isolated" },
+    { "case": "test_temp_root", "expect": "isolated_simulated" },
+    { "case": "release_with_env_override", "expect": "isolated_simulated" },
+    { "case": "release_with_ffi_override", "expect": "isolated_simulated" },
+    { "case": "conflicting_env_and_ffi_override", "expect": "reject:unsafe_data_directory" },
+    { "case": "relative_or_parent_traversal", "expect": "reject:unsafe_data_directory" },
+    { "case": "symlink_pointing_at_production", "expect": "reject:unsafe_data_directory" },
+    { "case": "second_instance_same_dir", "expect": "reject:instance_busy" }
+  ],
+  "invariants": {
+    "realOsProxyWritesInIsolatedMode": 0,
+    "realTunServiceInstallsInIsolatedMode": 0,
+    "realLoginItemMutationsInIsolatedMode": 0,
+    "restartVetoedOnSysproxyRestoreFailure": true,
+    "quitVetoedOnTunCleanupFailureAfterSysproxyRestored": true
+  },
+  "targetTests": [
+    "runtime::policy::tests",
+    "runtime::shutdown::tests",
+    "sysproxy_mgr::tests",
+    "core_manager::tun::tests"
+  ]
+}

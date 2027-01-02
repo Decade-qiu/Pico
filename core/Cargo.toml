@@ -1,0 +1,21 @@
+[workspace]
+resolver = "2"
+members = [
+    "pico-core",
+    "pico-ffi",
+]
+
+[workspace.package]
+version = "26.1228.1"
+authors = ["qzj"]
+edition = "2021"
+license = "GPL-3.0-only"
+
+[profile.release]
+# Phase 1 exception boundary contract: catch_unwind protects every extern "C"
+# entry and spawned task so panics never unwind across FFI or abruptly abort.
+panic = "unwind"
+codegen-units = 1
+lto = true
+opt-level = 3
+strip = false

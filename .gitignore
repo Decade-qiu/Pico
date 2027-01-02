@@ -1,14 +1,14 @@
-# Dependencies
-node_modules/
+# Rust workspace build artifacts
+core/target/
 
-# Frontend build
+# Xcode / Swift build artifacts & assembled app bundles
+app/build/
 dist/
-dist-ssr/
-*.local
-
-# Rust / Tauri build
-src-tauri/target/
-src-tauri/gen/
+app/*.xcworkspace/xcuserdata/
+app/Pico.xcodeproj/xcuserdata/
+app/Pico.xcodeproj/project.xcworkspace/xcuserdata/
+*.xcuserstate
+DerivedData/
 
 # Local SQLite databases
 *.db
@@ -25,7 +25,10 @@ src-tauri/gen/
 docs/dev/
 .pico-dev-data/
 
-# Verified upstream assets (make fetch-core)
-src-tauri/.core-cache/
-src-tauri/binaries/pico-mihomo-*
-src-tauri/resources/geo/
+# Legacy Tauri build output (if a pre-refactor release bundle is still running locally)
+src-tauri/target/
+
+# Verified upstream macOS assets (make fetch-core)
+core/.core-cache/
+core/binaries/pico-mihomo-*
+core/resources/geo/

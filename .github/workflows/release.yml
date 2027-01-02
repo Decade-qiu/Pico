@@ -1,68 +1,16 @@
 name: Release
 
+# Release publishing stays disabled until Phase 5 notarization, Sparkle 2 dual-arch
+# appcast verification, and physical arm64/x86_64 hardware sign-off are complete.
 on:
-  push:
-    tags:
-      - "v*"
   workflow_dispatch:
 
-permissions:
-  contents: write
-
 jobs:
-  publish-tauri:
-    name: Build ${{ matrix.platform }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - platform: macos-arm64
-            os: macos-latest
-            args: --target aarch64-apple-darwin
-          - platform: macos-x64
-            os: macos-latest
-            args: --target x86_64-apple-darwin
-          - platform: windows-x64
-            os: windows-latest
-            args: ""
-          - platform: linux-x64
-            os: ubuntu-22.04
-            args: ""
-
-    runs-on: ${{ matrix.os }}
+  release-gated:
+    name: Release Pipeline (Pending Phase 5 Verification)
+    runs-on: macos-15
     steps:
-      - uses: actions/checkout@v4
-
-      - name: Install Linux Tauri system libraries
-        if: matrix.os == 'ubuntu-22.04'
+      - name: Block premature release publishing
         run: |
-          sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
-
-      - uses: pnpm/action-setup@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: pnpm
-      - run: pnpm install --frozen-lockfile
-
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: ${{ matrix.platform == 'macos-x64' && 'x86_64-apple-darwin' || '' }}
-      - uses: swatinem/rust-cache@v2
-        with:
-          workspaces: src-tauri
-
-      - run: node scripts/fetch-mihomo.mjs ${{ matrix.platform == 'macos-x64' && 'x86_64-apple-darwin' || '' }}
-      - uses: tauri-apps/tauri-action@v0
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          # Ad-hoc sign macOS bundles when no Apple certificate is configured.
-          APPLE_SIGNING_IDENTITY: "-"
-        with:
-          tagName: v__VERSION__
-          releaseName: "Pico v__VERSION__"
-          releaseBody: "Cross-platform desktop installers for macOS (Apple Silicon & Intel), Windows, and Linux."
-          releaseDraft: true
-          prerelease: false
-          args: ${{ matrix.args }}
+          echo "Release publishing is intentionally gated until Phase 5 packaging, Developer ID notarization, and dual-arch physical verification are completed."
+          exit 1

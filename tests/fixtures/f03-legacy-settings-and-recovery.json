@@ -1,0 +1,33 @@
+{
+  "id": "F03",
+  "description": "Legacy v0 settings migration, invalid settings repair fallback, and WAL/catalog/recovery preservation.",
+  "v0SettingsInput": {
+    "controllerUrl": "http://127.0.0.1:9090",
+    "secret": "test-secret-only",
+    "showTraySpeed": true,
+    "appearanceMode": "sepia",
+    "themeId": "nord",
+    "accentId": "gold",
+    "chartPaletteId": "rainbow",
+    "vibrancy": "maybe"
+  },
+  "expectedAfterMigration": {
+    "schemaVersion": 1,
+    "source": "external",
+    "appearanceMode": "system",
+    "themeId": "native",
+    "accentId": "blue",
+    "chartPaletteId": "classic",
+    "vibrancy": "auto",
+    "showTraySpeed": true,
+    "publicRedactedSecret": "",
+    "publicRedactedSocketPath": null
+  },
+  "corruptSettingsInput": "{invalid-json",
+  "expectedCorruptSource": "repair",
+  "targetTests": [
+    "config::tests",
+    "db::migrations::tests",
+    "runtime::tests::statistics_offline_does_not_block_core"
+  ]
+}

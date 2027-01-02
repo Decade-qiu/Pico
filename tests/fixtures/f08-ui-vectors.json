@@ -1,0 +1,73 @@
+{
+  "id": "F08",
+  "description": "Extracted test vectors from legacy tests/overview.test.mjs for M1–M4 native Swift & Rust validation.",
+  "routingMode": [
+    { "input": "Rule", "normalized": "rule", "display": "Rule", "nextQuickToggle": "direct" },
+    { "input": "  DIRECT ", "normalized": "direct", "display": "Direct", "nextQuickToggle": "rule" },
+    { "input": "GLOBAL", "normalized": "global", "display": "Global", "nextQuickToggle": "rule" },
+    { "input": "", "normalized": "rule", "display": "Rule", "nextQuickToggle": "direct" },
+    { "input": "unknown", "normalized": "rule", "display": "Rule", "nextQuickToggle": "direct" }
+  ],
+  "trafficShare": [
+    { "part": 0, "total": 0, "expected": "0%" },
+    { "part": 0, "total": 100, "expected": "0%" },
+    { "part": 1, "total": 5000, "expected": "<0.1%" },
+    { "part": 4999, "total": 5000, "expected": ">99.9%" },
+    { "part": 985, "total": 1000, "expected": "98.5%" },
+    { "part": 1000, "total": 1000, "expected": "100%" }
+  ],
+  "coveragePercent": [
+    { "covered": 42, "total": 86400, "expected": "<0.1%" },
+    { "covered": 86358, "total": 86400, "expected": ">99.9%" },
+    { "covered": 1, "total": 1000, "expected": "0.1%" },
+    { "covered": 999, "total": 1000, "expected": "99.9%" },
+    { "covered": 0, "total": 86400, "expected": "0.0%" },
+    { "covered": 86400, "total": 86400, "expected": "100.0%" },
+    { "covered": 0, "total": 0, "expected": "0.0%" }
+  ],
+  "csvProtection": [
+    { "input": "=1+1", "expected": "'=1+1" },
+    { "input": "+1", "expected": "'+1" },
+    { "input": "-1", "expected": "'-1" },
+    { "input": "@node", "expected": "'@node" },
+    { "input": " =1", "expected": "' =1" },
+    { "input": "\tname", "expected": "'\tname" },
+    { "input": "=SUM(1,2)", "expected": "\"'=SUM(1,2)\"" },
+    { "input": "a,\"b\"\nc", "expected": "\"a,\"\"b\"\"\nc\"" },
+    { "input": "example.org", "expected": "example.org" }
+  ],
+  "clashRuleLines": [
+    { "kind": "domain_suffix", "value": "example.net", "target": "DIRECT", "format": "yaml", "expected": "- DOMAIN-SUFFIX,example.net,DIRECT" },
+    { "kind": "domain", "value": "cdn.example.net", "target": "PROXY", "format": "plain", "expected": "DOMAIN,cdn.example.net,PROXY" },
+    { "kind": "ip_single", "value": "1.1.1.1", "target": "DIRECT", "format": "yaml", "expected": "- IP-CIDR,1.1.1.1/32,DIRECT,no-resolve" },
+    { "kind": "ip_single", "value": "2606:4700::1111", "target": "DIRECT", "format": "yaml", "expected": "- IP-CIDR6,2606:4700::1111/128,DIRECT,no-resolve" },
+    { "kind": "ip_cidr", "value": "2606:4700:4700::/48", "target": "Proxy", "format": "plain", "expected": "IP-CIDR6,2606:4700:4700::/48,Proxy,no-resolve" }
+  ],
+  "appearanceResolution": [
+    { "mode": "sepia", "themeId": "nord", "expected": { "mode": "system", "themeId": "native", "accentId": "blue", "chartPaletteId": "classic", "vibrancy": "auto" } },
+    { "themeId": "oled", "appearance": "light", "effectiveTheme": "native" },
+    { "themeId": "paper", "appearance": "dark", "effectiveTheme": "native" },
+    { "vibrancy": "auto", "themeId": "oled", "appearance": "dark", "expectedVibrancyOn": false },
+    { "vibrancy": "on", "themeId": "oled", "appearance": "dark", "expectedVibrancyOn": true },
+    { "vibrancy": "auto", "themeId": "native", "appearance": "dark", "expectedVibrancyOn": true }
+  ],
+  "startupDiagnostics": {
+    "validCodes": ["port_conflict", "mixed_ready", "ipc", "warning", "error", "fatal"],
+    "maxRetained": 12,
+    "invalidRejected": ["1 error secret", "2 unknown", "raw", "3 constructor"]
+  },
+  "profileUrls": {
+    "valid": ["https://example.test/sub?token=one", " HTTP://example.test/two "],
+    "invalid": ["file:///sub", "https://", "https:///test", "https://user@example.test", "sub://install?url=https://example.test", "https://bad link"]
+  },
+  "discardedWebOnlyTests": [
+    {
+      "test": "applyAppearanceToDom batches non-destructive button restyles and skips identical updates",
+      "reason": "WebKit/DOM button transform workaround; not applicable to native SwiftUI/AppKit"
+    },
+    {
+      "test": "canvas axes use the resolved typography tokens and preserve quoted font names",
+      "reason": "CSS computed style string parsing for uPlot; replaced by native NSFont/SwiftUI Font tokens in M2"
+    }
+  ]
+}

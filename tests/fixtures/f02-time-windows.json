@@ -1,0 +1,19 @@
+{
+  "id": "F02",
+  "description": "Time windows: 1m/5m live ring, partial windows, hour/midnight boundaries, half-open SQLite buckets, and DST validation cases.",
+  "liveWindowCases": [
+    { "preset": "1m", "spanSec": 60, "expectedBucketSec": 1 },
+    { "preset": "5m", "spanSec": 300, "expectedBucketSec": 5 }
+  ],
+  "customRangeCases": [
+    { "name": "future_start", "startDate": "2099-01-01", "endDate": "2099-01-02", "anchorTs": 1798308000, "expectOk": false, "expectError": "future_start" },
+    { "name": "inverted_range", "startDate": "2026-12-25", "startTime": "15:00", "endDate": "2026-12-25", "endTime": "14:00", "anchorTs": 1798308000, "expectOk": false, "expectError": "inverted_or_empty_range" },
+    { "name": "clipped_to_now", "startDate": "2026-12-25", "endDate": "2026-12-31", "anchorTs": 1798308000, "expectOk": true, "expectClipped": true }
+  ],
+  "targetTests": [
+    "db::time_range::tests",
+    "db::history::tests",
+    "db::coverage::tests",
+    "db::routing::tests"
+  ]
+}

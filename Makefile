@@ -1,76 +1,132 @@
+# Pico — Native macOS 14.4+ SwiftUI + Rust Core Workspace Makefile (Phase 0 + Phase 1)
+
 SHELL := /bin/zsh
-export PATH := $(HOME)/Library/pnpm/bin:$(HOME)/.cargo/bin:/opt/homebrew/bin:$(PATH)
+export PATH := $(HOME)/.cargo/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:$(PATH)
+export MACOSX_DEPLOYMENT_TARGET := 14.4
 
-# Keep native helper compilation and linking on the selected Xcode toolchain.
-ifeq ($(shell uname -s),Darwin)
-export SDKROOT ?= $(shell xcrun --sdk macosx --show-sdk-path)
+HOST_ARCH := $(shell uname -m)
+ifeq ($(HOST_ARCH),arm64)
+  DEFAULT_TARGET := aarch64-apple-darwin
+  DEFAULT_XCODE_ARCH := arm64
+else
+  DEFAULT_TARGET := x86_64-apple-darwin
+  DEFAULT_XCODE_ARCH := x86_64
 endif
 
-PNPM  := $(shell command -v pnpm 2>/dev/null || echo "$(HOME)/Library/pnpm/bin/pnpm")
-CARGO := $(shell command -v cargo 2>/dev/null || echo "$(HOME)/.cargo/bin/cargo")
-NODE  := $(shell command -v node 2>/dev/null || echo "/opt/homebrew/bin/node")
-
-.PHONY: help dev dev-isolated dev-shared check lint test fmt build install-mac clean
-
-help: ## Show available Pico development & build commands
-	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-15s\033[0m %s\n", $$1, $$2}'
-
-PICO_DEV_DIR ?= $(CURDIR)/.pico-dev-data
-.PHONY: fetch-core
-fetch-core: ## Prepare the pinned Mihomo and Geo files (optional TARGET=Rust triple)
-	$(NODE) scripts/fetch-mihomo.mjs $(TARGET)
-
-dev-isolated: fetch-core ## Start dev mode with isolated DB (safe while production Pico.app is running)
-	PICO_DATA_DIR="$(PICO_DEV_DIR)" $(PNPM) tauri dev
-
-dev: dev-isolated ## Safe default alias for dev-isolated
-
-dev-shared: ## Shared debug runs are disabled for managed core isolation
-	@echo "Use make dev-isolated" && exit 1
-
-check: fetch-core ## Run all frontend & Rust quality gates (typecheck, build, fmt, clippy, test)
-	$(PNPM) build
-	$(NODE) --test tests/overview.test.mjs
-	$(CARGO) fmt --manifest-path src-tauri/Cargo.toml -- --check
-	$(CARGO) clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
-	$(CARGO) test --manifest-path src-tauri/Cargo.toml
-
-lint: check ## Alias for check
-
-test: fetch-core ## Run frontend Node and Rust unit tests
-	$(NODE) --test tests/overview.test.mjs
-	$(CARGO) test --manifest-path src-tauri/Cargo.toml
-
-fmt: ## Auto-format Rust source files
-	$(CARGO) fmt --manifest-path src-tauri/Cargo.toml
-
-build: fetch-core ## Build production installer bundle for the current OS (.dmg/.app, .msi/.exe, or .deb/.AppImage)
-	$(PNPM) tauri build
-
-install-mac: build ## Build macOS Release bundle and install to /Applications/Pico.app
-	rm -rf /Applications/Pico.app
-	cp -R src-tauri/target/release/bundle/macos/Pico.app /Applications/Pico.app
-	@echo "Installed /Applications/Pico.app"
-
-clean: ## Remove frontend dist, Rust target, and isolated dev data
-	rm -rf dist src-tauri/target .pico-dev-data
-
-.PHONY: test-monitor test-monitor-layout
-ifeq ($(shell uname -s),Darwin)
-test-monitor: test-monitor-layout ## Run the opt-in read-only macOS hardware and layout tests
-	$(CARGO) test --manifest-path src-tauri/Cargo.toml --lib system_monitor::tests::native_sources -- --ignored --nocapture
-
-test-monitor-layout: ## Check the macOS menu bar layout and click regions offscreen
-	@mkdir -p src-tauri/target
-	xcrun --sdk macosx clang -fobjc-arc -fblocks -framework AppKit -mmacosx-version-min=11.0 tests/monitor-layout.m -o src-tauri/target/monitor-layout
-	src-tauri/target/monitor-layout
+TARGET ?= $(DEFAULT_TARGET)
+ifeq ($(TARGET),aarch64-apple-darwin)
+  XCODE_ARCH := arm64
+else
+  XCODE_ARCH := x86_64
 endif
 
-.PHONY: test-tun-relay
-ifeq ($(shell uname -s),Darwin)
-test-tun-relay: ## Exercise TUN packet relay and XPC transfer without installing a service or changing routes
-	@mkdir -p src-tauri/target
-	xcrun --sdk macosx clang -fobjc-arc -fblocks -Wall -Werror -framework Foundation -framework SystemConfiguration -framework Security -mmacosx-version-min=11.0 tests/tun-relay.m -o src-tauri/target/tun-relay
-	codesign --force --sign - --options runtime src-tauri/target/tun-relay
-	src-tauri/target/tun-relay
-endif
+PICO_APP_CONFIG ?= Debug
+DEV_DATA_DIR ?= $(CURDIR)/.pico-dev-data/swift
+
+.PHONY: help fetch-core verify-assets fmt check check-core check-core-all \
+        test test-tun-relay test-monitor-layout test-native test-ffi-sanitize \
+        build-app dev-isolated dev dev-shared clean
+
+help:
+	@echo "Pico Native macOS 14.4+ Targets:"
+	@echo "  make fetch-core [TARGET=...]   Fetch & verify pinned Mihomo + Geo assets"
+	@echo "  make fmt                       Format Rust workspace (core/)"
+	@echo "  make check                     Full gate: assets + Rust tests/clippy/fmt + dual-arch C probes + Swift 6 build + layout + tun-relay"
+	@echo "  make build-app [TARGET=...]    Build, assemble, sign & verify dist/<TARGET>/Pico.app (supports PICO_APP_CONFIG=Debug|Release)"
+	@echo "  make dev-isolated              Build & launch host-arch Pico.app against isolated $(DEV_DATA_DIR)"
+	@echo "  make test                      Run Rust core + FFI unit tests"
+	@echo "  make test-native               Run bundle negative checks, PicoAppTests, real Mihomo loopback E2E, and --silent SIGTERM test"
+	@echo "  make test-monitor-layout       Run Swift F07 menu bar offscreen rendering & hit-testing tests"
+	@echo "  make test-tun-relay            Run unprivileged macOS TUN helper XPC packet relay test"
+	@echo "  make test-ffi-sanitize         Run ASan (Swift/C FFI) + 8-thread concurrent race stress suite"
+	@echo "  make clean                     Remove build artifacts (keeps .core-cache & .pico-dev-data)"
+
+fetch-core:
+	python3 scripts/fetch-mihomo.py $(TARGET)
+
+verify-assets:
+	python3 scripts/fetch-mihomo.py aarch64-apple-darwin --verify
+	python3 scripts/fetch-mihomo.py x86_64-apple-darwin --verify
+	python3 scripts/test-assets-negative.py
+
+fmt:
+	cargo fmt --manifest-path core/Cargo.toml
+
+check-core:
+	./scripts/check-core.sh $(TARGET)
+
+check-core-all:
+	./scripts/check-core.sh aarch64-apple-darwin
+	./scripts/check-core.sh x86_64-apple-darwin
+
+test:
+	cargo test --manifest-path core/Cargo.toml
+
+test-tun-relay:
+	@mkdir -p core/target
+	xcrun --sdk macosx clang -arch $(DEFAULT_XCODE_ARCH) -mmacosx-version-min=14.4 \
+		-fobjc-arc -fblocks -Wall -Werror -O2 \
+		-framework Foundation -framework SystemConfiguration -framework Security \
+		tests/tun-relay.m -o core/target/tun-relay
+	codesign --force --sign - --identifier com.qzj.pico.tun.test core/target/tun-relay
+	./core/target/tun-relay
+
+test-monitor-layout:
+	@./scripts/check-core.sh $(DEFAULT_TARGET) >/dev/null
+	xcodebuild \
+		-project app/Pico.xcodeproj \
+		-scheme Pico \
+		-configuration Debug \
+		-arch $(DEFAULT_XCODE_ARCH) \
+		-derivedDataPath app/build/$(DEFAULT_TARGET) \
+		PICO_RUST_TARGET="$(DEFAULT_TARGET)" \
+		PICO_RUST_PROFILE="debug" \
+		PICO_FFI_LIB_DIR="$(CURDIR)/core/target/$(DEFAULT_TARGET)/debug" \
+		build-for-testing >/dev/null
+	PICO_REPO_ROOT="$(CURDIR)" xcrun xctest \
+		-XCTest WindowAndMenuBarTests/testF07MenuBarOffscreenRenderingAndHitTestingMatchesFixture \
+		app/build/$(DEFAULT_TARGET)/Build/Products/Debug/PicoAppTests.xctest
+
+build-app:
+	./scripts/build-app.sh $(TARGET) $(PICO_APP_CONFIG)
+
+test-native:
+	PICO_APP_CONFIG="$(PICO_APP_CONFIG)" ./scripts/test-native.sh
+
+test-ffi-sanitize:
+	./scripts/test-ffi-sanitize.sh
+
+check: verify-assets
+	cargo fmt --manifest-path core/Cargo.toml --check
+	cargo clippy --manifest-path core/Cargo.toml --all-targets -- -D warnings
+	cargo test --manifest-path core/Cargo.toml
+	./scripts/check-core.sh aarch64-apple-darwin
+	./scripts/check-core.sh x86_64-apple-darwin
+	xcodebuild \
+		-project app/Pico.xcodeproj \
+		-scheme Pico \
+		-configuration Debug \
+		-arch $(DEFAULT_XCODE_ARCH) \
+		-derivedDataPath app/build/$(DEFAULT_TARGET) \
+		PICO_RUST_TARGET="$(DEFAULT_TARGET)" \
+		PICO_RUST_PROFILE="debug" \
+		PICO_FFI_LIB_DIR="$(CURDIR)/core/target/$(DEFAULT_TARGET)/debug" \
+		build-for-testing
+	$(MAKE) test-monitor-layout
+	$(MAKE) test-tun-relay
+
+dev-isolated:
+	./scripts/build-app.sh $(DEFAULT_TARGET) Debug
+	@mkdir -p "$(DEV_DATA_DIR)"
+	@echo "==> Launching isolated Pico.app ($(DEFAULT_TARGET)) with PICO_DATA_DIR=$(DEV_DATA_DIR)"
+	PICO_DATA_DIR="$(DEV_DATA_DIR)" ./dist/$(DEFAULT_TARGET)/Pico.app/Contents/MacOS/Pico
+
+dev: dev-isolated
+
+dev-shared:
+	@echo "ERROR: make dev-shared is disabled to protect production ~/Library/Application Support/com.qzj.pico." >&2
+	@echo "Use 'make dev-isolated' instead." >&2
+	@exit 1
+
+clean:
+	rm -rf core/target app/build dist

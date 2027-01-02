@@ -1,0 +1,106 @@
+{
+  "id": "F07",
+  "description": "macOS menu bar layout, narrow-screen compaction, icon toggle, hit regions, 1x/2x scale, and privacy/language parity.",
+  "columnSpecs": {
+    "network": { "index": 0, "width": 72, "shortWidth": 56 },
+    "cpu": { "index": 1, "width": 36, "shortWidth": 31 },
+    "memoryPercent": { "index": 2, "width": 36, "shortWidth": 31 },
+    "memoryUsed": { "index": 2, "width": 56, "shortWidth": 48 },
+    "temperature": { "index": 3, "width": 39, "shortWidth": 34 },
+    "disk": { "index": 4, "width": 36, "shortWidth": 31 }
+  },
+  "edgeTrimPt": 3,
+  "iconLeadingPt": 22,
+  "heightPt": 22,
+  "layoutCases": [
+    {
+      "name": "plain_screen_3_cols_no_icon",
+      "screenWidth": 1920,
+      "auxiliaryTopRightWidth": 0,
+      "showIcon": false,
+      "parts": [
+        { "index": 1, "caption": "CPU", "value": "20%", "width": 36, "shortWidth": 31 },
+        { "index": 2, "caption": "MEM", "value": "76%", "width": 36, "shortWidth": 31 },
+        { "index": 3, "caption": "SEN", "value": "43°C", "width": 39, "shortWidth": 34 }
+      ],
+      "expectedCount": 3,
+      "expectedCompact": false,
+      "expectedTotalWidth": 105
+    },
+    {
+      "name": "plain_screen_1_col_no_icon",
+      "screenWidth": 1920,
+      "auxiliaryTopRightWidth": 0,
+      "showIcon": false,
+      "parts": [
+        { "index": 1, "caption": "CPU", "value": "20%", "width": 36, "shortWidth": 31 }
+      ],
+      "expectedCount": 1,
+      "expectedCompact": false,
+      "expectedTotalWidth": 30
+    },
+    {
+      "name": "plain_screen_3_cols_with_icon",
+      "screenWidth": 1920,
+      "auxiliaryTopRightWidth": 0,
+      "showIcon": true,
+      "parts": [
+        { "index": 1, "caption": "CPU", "value": "20%", "width": 36, "shortWidth": 31 },
+        { "index": 2, "caption": "MEM", "value": "76%", "width": 36, "shortWidth": 31 },
+        { "index": 3, "caption": "SEN", "value": "43°C", "width": 39, "shortWidth": 34 }
+      ],
+      "expectedCount": 3,
+      "expectedCompact": false,
+      "expectedTotalWidth": 130
+    },
+    {
+      "name": "narrow_screen_all_6_cols_with_icon",
+      "screenWidth": 1920,
+      "auxiliaryTopRightWidth": 310,
+      "showIcon": true,
+      "parts": [
+        { "index": 0, "caption": "DOWN", "value": "1023.9 MB/s", "width": 72, "shortWidth": 56 },
+        { "index": 0, "caption": "UP", "value": "256.5 KB/s", "width": 72, "shortWidth": 56 },
+        { "index": 1, "caption": "CPU", "value": "20%", "width": 36, "shortWidth": 31 },
+        { "index": 2, "caption": "MEM", "value": "17.8 GB", "width": 56, "shortWidth": 48 },
+        { "index": 3, "caption": "SEN", "value": "43°C", "width": 39, "shortWidth": 34 },
+        { "index": 4, "caption": "DISK", "value": "100%", "width": 36, "shortWidth": 31 }
+      ],
+      "expectedCount": 3,
+      "expectedCompact": true,
+      "expectedTotalWidth": 165
+    },
+    {
+      "name": "narrow_screen_all_6_cols_no_icon",
+      "screenWidth": 1920,
+      "auxiliaryTopRightWidth": 310,
+      "showIcon": false,
+      "parts": [
+        { "index": 0, "caption": "DOWN", "value": "1023.9 MB/s", "width": 72, "shortWidth": 56 },
+        { "index": 0, "caption": "UP", "value": "256.5 KB/s", "width": 72, "shortWidth": 56 },
+        { "index": 1, "caption": "CPU", "value": "20%", "width": 36, "shortWidth": 31 },
+        { "index": 2, "caption": "MEM", "value": "17.8 GB", "width": 56, "shortWidth": 48 },
+        { "index": 3, "caption": "SEN", "value": "43°C", "width": 39, "shortWidth": 34 },
+        { "index": 4, "caption": "DISK", "value": "100%", "width": 36, "shortWidth": 31 }
+      ],
+      "expectedCount": 3,
+      "expectedCompact": true,
+      "expectedTotalWidth": 143
+    },
+    {
+      "name": "empty_metrics_icon_only",
+      "screenWidth": 1920,
+      "auxiliaryTopRightWidth": 0,
+      "showIcon": false,
+      "parts": [],
+      "expectedCount": 0,
+      "expectedCompact": false,
+      "expectedTotalWidth": 0
+    }
+  ],
+  "privacyChecks": [
+    "status_hides_port_when_privacy_mode_on",
+    "top_apps_masked_to_App_01_or_应用_01",
+    "sysproxy_label_hides_port_when_privacy_mode_on"
+  ]
+}

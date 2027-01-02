@@ -1,0 +1,22 @@
+{
+  "id": "F06",
+  "description": "Logs pull+ACK lifecycle, slow consumer caps, window hide/blur/close/reopen state matrix.",
+  "logLimits": {
+    "maxRows": 1000,
+    "maxBytes": 524288,
+    "maxLineBytes": 4096,
+    "batchIntervalMs": 100
+  },
+  "windowLifecycleMatrix": [
+    { "action": "blur", "processGraceSec": 60, "logsAction": "continue", "streamsAction": "keep" },
+    { "action": "hide_or_minimize", "logsAction": "detach_keep_capture", "streamsAction": "clear_page_streams", "readersVisible": false },
+    { "action": "reveal", "logsAction": "reopen_cursor_if_on_logs_page", "streamsAction": "resubscribe_on_demand", "readersVisible": true },
+    { "action": "close_window", "logsAction": "close_and_clear", "streamsAction": "clear_all_page_streams", "editSession": "clear", "coreRunning": true },
+    { "action": "reopen_after_close", "logsEnabled": false, "restoreControlsOnly": true }
+  ],
+  "targetTests": [
+    "mihomo::logs::tests",
+    "runtime::panel::tests",
+    "system_monitor::tests"
+  ]
+}

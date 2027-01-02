@@ -1,0 +1,76 @@
+{
+  "baselineCommit": "639dbf9",
+  "recordedAt": "2027-01-02",
+  "host": {
+    "os": "macOS 27.3.1 (26C91)",
+    "arch": "arm64",
+    "cpu": "Apple M3",
+    "rustc": "rustc 1.101.0 (4fe83d837 2026-12-22)",
+    "cargo": "cargo 1.101.0 (6b5fa4792 2026-12-16)",
+    "swift": "Apple Swift 6.2.3",
+    "xcode": "Xcode 26.2 (17C52)",
+    "rustTargetsInstalled": [
+      "aarch64-apple-darwin",
+      "x86_64-apple-darwin"
+    ]
+  },
+  "deploymentTarget": {
+    "macosMin": "14.4",
+    "architectures": [
+      "aarch64-apple-darwin",
+      "x86_64-apple-darwin"
+    ]
+  },
+  "pinnedAssets": {
+    "mihomoVersion": "v1.19.36",
+    "geoDate": "2026-12-30",
+    "geoCommit": "7f362b4db618e9dc94229d68b685e116ca8da380",
+    "targets": {
+      "aarch64-apple-darwin": {
+        "file": "mihomo-darwin-arm64-v1.19.36.gz",
+        "sha256": "49ef7ee8877093f645c1c3b233af7846411591fca2c02c95e9626ae558536acb"
+      },
+      "x86_64-apple-darwin": {
+        "file": "mihomo-darwin-amd64-v1-v1.19.36.gz",
+        "sha256": "727873a0c8d978bee015dfd2c14d89dac65b8b8e64b4e9af269566d50800d527"
+      }
+    }
+  },
+  "preCutoverTests": {
+    "frontendNodeTests": {
+      "passed": 37,
+      "failed": 0,
+      "skipped": 0
+    },
+    "rustUnitTests": {
+      "passed": 222,
+      "failed": 0,
+      "ignored": 3,
+      "ignoredNotes": [
+        "audit timing",
+        "read-only system proxy inspection",
+        "hardware sensor sampling"
+      ]
+    },
+    "monitorLayoutOffscreen": "passed",
+    "tunRelaySimulatedXpc20Cycles": "passed"
+  },
+  "preservedAssets": [
+    "app/PicoApp/Resources/Assets/icon.icns",
+    "app/PicoApp/Resources/Assets/icon.png",
+    "app/PicoApp/Resources/Assets/128x128@2x.png",
+    "app/PicoApp/Resources/Assets/tray-template.png",
+    "app/PicoApp/Resources/Assets/tray-template@2x.png",
+    "app/PicoApp/Resources/Assets/pico-logo.png",
+    "LICENSE",
+    "THIRD_PARTY_NOTICES.md"
+  ],
+  "performanceBaseline": {
+    "status": "pending",
+    "notes": "Not yet measured under 3-round Release workload; M1 native runtime benchmark and Intel physical hardware verification remain pending until dedicated Release runs."
+  },
+  "intelHardwareVerification": {
+    "status": "pending",
+    "notes": "Current host is Apple M3 (arm64); x86_64-apple-darwin is cross-compiled and linked locally, native Intel runtime verification requires Intel Mac."
+  }
+}

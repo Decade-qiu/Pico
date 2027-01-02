@@ -10,62 +10,69 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  frontend:
-    name: Frontend Typecheck & Build
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: pnpm/action-setup@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: pnpm
-      - run: pnpm install --frozen-lockfile
-      - run: pnpm build
-      - run: node --test tests/overview.test.mjs
-
-  rust:
-    name: Rust Check & Clippy (${{ matrix.os }})
+  native-macos:
+    name: macOS Native Core & Pico.app (${{ matrix.target }})
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-latest, ubuntu-22.04, windows-latest]
-    runs-on: ${{ matrix.os }}
+        target: [aarch64-apple-darwin, x86_64-apple-darwin]
+    runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
-
-      - name: Install Linux Tauri system libraries
-        if: matrix.os == 'ubuntu-22.04'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
-
-      - uses: pnpm/action-setup@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: pnpm
-      - run: pnpm install --frozen-lockfile
-      - run: pnpm build
 
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
+          targets: ${{ matrix.target }}
+
       - uses: swatinem/rust-cache@v2
         with:
-          workspaces: src-tauri
+          workspaces: core
 
-      - run: node scripts/fetch-mihomo.mjs
+      - name: Prepare pinned macOS Mihomo & Geo assets (both architectures for cross-checks)
+        run: |
+          make fetch-core TARGET=aarch64-apple-darwin
+          make fetch-core TARGET=x86_64-apple-darwin
+
       - name: Check Rust formatting
-        if: matrix.os == 'macos-latest'
-        run: cargo fmt --manifest-path src-tauri/Cargo.toml -- --check
+        if: matrix.target == 'aarch64-apple-darwin'
+        run: cargo fmt --manifest-path core/Cargo.toml -- --check
 
-      - name: Test unprivileged TUN relay and XPC descriptor transfer
-        if: matrix.os == 'macos-latest'
-        run: make test-tun-relay
-      - name: Run Clippy
-        run: cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
-      - name: Test including private IPC isolation on Unix
-        run: cargo test --manifest-path src-tauri/Cargo.toml
+      - name: Run Clippy (-D warnings)
+        run: cargo clippy --manifest-path core/Cargo.toml --target ${{ matrix.target }} --all-targets -- -D warnings
+
+      - name: Verify negative asset cases
+        if: matrix.target == 'aarch64-apple-darwin'
+        run: python3 scripts/test-assets-negative.py
+
+      - name: Build staticlib, embedded helper, and C link probe
+        run: make check-core TARGET=${{ matrix.target }}
+
+      - name: Run headless Rust core & FFI unit tests
+        if: matrix.target == 'aarch64-apple-darwin'
+        run: cargo test --manifest-path core/Cargo.toml
         env:
           PICO_CI_CHECK_OTHER_UID: "1"
+
+      - name: Build, sign & verify Pico.app bundle (Debug)
+        run: make build-app TARGET=${{ matrix.target }} PICO_APP_CONFIG=Debug
+
+      - name: Build, sign & verify Pico.app bundle (Release)
+        run: make build-app TARGET=${{ matrix.target }} PICO_APP_CONFIG=Release
+
+      - name: Run negative bundle verification
+        run: |
+          python3 scripts/verify-bundle.py \
+            --app "dist/${{ matrix.target }}/Pico.app" \
+            --target "${{ matrix.target }}" \
+            --helper-build-dir "core/target/${{ matrix.target }}/release/build" \
+            --expected-bundle-id com.qzj.pico \
+            --run-negative
+
+      - name: Run native Swift XCTest, E2E, menu layout & TUN relay (arm64 host)
+        if: matrix.target == 'aarch64-apple-darwin'
+        run: |
+          make test-monitor-layout
+          make test-tun-relay
+          make test-native
+          make test-ffi-sanitize

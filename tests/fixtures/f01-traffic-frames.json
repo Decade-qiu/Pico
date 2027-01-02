@@ -1,0 +1,56 @@
+{
+  "id": "F01",
+  "description": "Synthetic traffic frame sequences: initial baseline frame, reconnect, pause/resume, counter rollback, and connection close.",
+  "frames": [
+    {
+      "ts": 1700000000,
+      "label": "initial_baseline",
+      "paused": false,
+      "connections": [
+        { "id": "c1", "upload": 1000, "download": 5000, "host": "alpha.example.test", "process": "Safari", "chains": ["HK-01", "Proxy"], "rule": "DOMAIN-SUFFIX", "rulePayload": "example.test" }
+      ],
+      "expectedDelta": { "proxyUp": 0, "proxyDown": 0, "directUp": 0, "directDown": 0 }
+    },
+    {
+      "ts": 1700000001,
+      "label": "normal_increment",
+      "paused": false,
+      "connections": [
+        { "id": "c1", "upload": 1400, "download": 7500, "host": "alpha.example.test", "process": "Safari", "chains": ["HK-01", "Proxy"], "rule": "DOMAIN-SUFFIX", "rulePayload": "example.test" },
+        { "id": "c2", "upload": 200, "download": 800, "host": "direct.example.test", "process": "curl", "chains": ["DIRECT"], "rule": "MATCH", "rulePayload": "" }
+      ],
+      "expectedDelta": { "proxyUp": 400, "proxyDown": 2500, "directUp": 200, "directDown": 800 }
+    },
+    {
+      "ts": 1700000002,
+      "label": "counter_rollback_and_close_c2",
+      "paused": false,
+      "connections": [
+        { "id": "c1", "upload": 300, "download": 600, "host": "alpha.example.test", "process": "Safari", "chains": ["HK-01", "Proxy"], "rule": "DOMAIN-SUFFIX", "rulePayload": "example.test" }
+      ],
+      "expectedDelta": { "proxyUp": 0, "proxyDown": 0, "directUp": 0, "directDown": 0 }
+    },
+    {
+      "ts": 1700000003,
+      "label": "paused_does_not_inflate_on_resume",
+      "paused": true,
+      "connections": [
+        { "id": "c1", "upload": 900, "download": 2000, "host": "alpha.example.test", "process": "Safari", "chains": ["HK-01", "Proxy"], "rule": "DOMAIN-SUFFIX", "rulePayload": "example.test" }
+      ],
+      "expectedDelta": { "proxyUp": 0, "proxyDown": 0, "directUp": 0, "directDown": 0 }
+    },
+    {
+      "ts": 1700000004,
+      "label": "resume_increment",
+      "paused": false,
+      "connections": [
+        { "id": "c1", "upload": 1100, "download": 2600, "host": "alpha.example.test", "process": "Safari", "chains": ["HK-01", "Proxy"], "rule": "DOMAIN-SUFFIX", "rulePayload": "example.test" }
+      ],
+      "expectedDelta": { "proxyUp": 200, "proxyDown": 600, "directUp": 0, "directDown": 0 }
+    }
+  ],
+  "targetTests": [
+    "collector::accumulator::tests",
+    "collector::engine::tests"
+  ]
+}

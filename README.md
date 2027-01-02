@@ -1,64 +1,38 @@
 <div align="center">
 
-<img src="src-tauri/icons/128x128@2x.png" width="112" height="112" alt="Pico Logo" />
+<img src="app/PicoApp/Resources/Assets/128x128@2x.png" width="112" height="112" alt="Pico Logo" />
 
 # Pico
 
 **See what connects. See where it goes. See why.**
 
-[![Platform](https://img.shields.io/badge/platform-macOS%20%7C%20Windows%20%7C%20Linux-000000?logo=apple&logoColor=white)](#build--run)
-[![Tauri](https://img.shields.io/badge/Tauri-v2-24C8D8?logo=tauri&logoColor=white)](https://v2.tauri.app/)
-[![Rust](https://img.shields.io/badge/Rust-stable-F74C00?logo=rust&logoColor=white)](https://www.rust-lang.org/)
-[![SolidJS](https://img.shields.io/badge/SolidJS-1.9-2C4F7C?logo=solid&logoColor=white)](https://www.solidjs.com/)
+[![Platform](https://img.shields.io/badge/platform-macOS%2014.4%2B%20(arm64%20%7C%20x86__64)-000000?logo=apple&logoColor=white)](#build--run)
+[![Swift](https://img.shields.io/badge/Swift-6%20SwiftUI%20%2B%20AppKit-F05138?logo=swift&logoColor=white)](#build--run)
+[![Rust](https://img.shields.io/badge/Rust-in--process%20core-F74C00?logo=rust&logoColor=white)](#build--run)
 
 [Why Pico](#why-pico) · [Supported Clients](#supported-clients) · [Build & Run](#build--run) · [Documentation](#documentation)
 
-</div>
-
-<br />
-
-<div align="center">
-<table>
-  <tr>
-    <td align="center"><img src="docs/assets/overview-dark.png" width="210" alt="Overview (Dark)" /><br /><sub><b>Overview</b> (Dark)</sub></td>
-    <td align="center"><img src="docs/assets/audit-dark.png" width="210" alt="Routing Audit (Dark)" /><br /><sub><b>Routing Audit</b> (Dark)</sub></td>
-    <td align="center"><img src="docs/assets/connections-light.png" width="210" alt="Connections (Light)" /><br /><sub><b>Connections</b> (Light)</sub></td>
-    <td align="center"><img src="docs/assets/storage-light.png" width="210" alt="Data & Storage (Light)" /><br /><sub><b>Data & Storage</b> (Light)</sub></td>
-  </tr>
-</table>
 </div>
 
 ---
 
 ## What is Pico?
 
-Pico is a local-first desktop companion for **Mihomo / Clash** traffic analytics. It can run the bundled Mihomo core or connect to an existing controller. A single collector records traffic in the background and shows which apps, domains, routing rules, and proxy nodes use your bandwidth.
+Pico is a local-first native macOS (14.4+) companion for **Mihomo / Clash** traffic analytics, built with **SwiftUI + AppKit** linking the headless **Rust** engine (`libpico_ffi.a`) in-process. It can run the bundled Mihomo core or connect to an existing controller, recording traffic in tiered local SQLite storage with an independent native menu bar controller.
 
-Use **Overview** (`⌘1`) for totals, traffic curves, and cross-dimensional drill-down; **Connections** (`⌘2`) for the live 60-second wave and active connections; **Routing Audit** (`⌘4`) for `MATCH` fallbacks, split routes, and unattributed traffic; and **Settings** (`⌘,`) for controller setup and local storage. **Proxies** (`⌘3`) switches nodes and tests latency. **Profiles** manages subscriptions, updates and quotas. **System Resources** (`⌘5`) shows local CPU, memory, and network readings even when Mihomo is offline. Press `⌘K` for the Command Palette, `⇧⌘P` for Privacy Mode, or `⌘W` to hide the window.
+> **Refactor status (M0 + M1 complete)**: The headless Rust core (`core/`), C ABI v1 + typed `PicoCoreClient` Swift 6 bridge, native `Pico.app` shell, menu bar renderer, graceful shutdown/veto coordinator, and dual-arch macOS bundles (`arm64` and `x86_64`) are complete and verified. The full 8-page business UI lands in Phases M2–M4.
 
 ## Why Pico
 
-- **See what used the bandwidth.** Break down traffic by app, process, domain, rule, and exit node, then click through to filter, compare periods, or open an entity profile.
-- **Audit how traffic was routed.** Find `MATCH` fallbacks, domains split across Proxy and Direct, direct IP / Fake-IP traffic, and connections with missing app or rule attribution.
-- **Local-first, zero telemetry.** History stays on your machine in tiered SQLite storage. There is no account, and exports can redact names before sharing.
-- **Lightweight and ready to use.** Pico discovers local Clash / Mihomo controllers, stays resident with low idle overhead, and switches between English and Simplified Chinese.
-
-## Using the built-in core
-
-1. In **Profiles**, paste a subscription URL and choose **Direct**, **System proxy** or **Pico proxy**. Import saves a private copy. You can also load a local Mihomo YAML file in **Settings → Connection**.
-2. Select the profile and review its configuration before choosing **Activate**. Use **Rules** for individual routes, **Merge** for YAML overrides and **Script** for dynamic changes. Script versions require explicit authorization. Activation downloads supported HTTP providers directly. Profile-controlled TUN, extra listeners and local file dependencies require an external client.
-3. Point an application at the displayed loopback **Mixed** port using HTTP or SOCKS5, or on macOS optionally enable **System Proxy** from **Settings → Connection**, the sidebar, or the menu bar. System proxy takeover stays off by default, supports custom bypass rules and Proxy Guard, and restores the original OS proxy settings when turned off or when Pico quits. On macOS 14.4 or later, choose **Install service** under [TUN](docs/TUN.md) and approve the macOS administrator prompt to capture traffic from apps that ignore the system proxy. Local release builds use ad hoc signing and work without a Developer ID.
-4. Use **Proxies** to change the mode or selection. Use **Settings → Connection** to stop the child or switch back to the saved external controller.
-
-With **Auto update** enabled, Pico checks for updates on the server’s schedule or at your custom interval. If the server provides no schedule, set a custom interval in **Profile info**. Pico validates and applies updates to the running profile automatically. Other profiles update quietly in the background. If you have the editor open, Pico holds the latest download until you close it. A **Conflict** means the downloaded file and your local file have both changed. Choose which version to keep in **Edit file**. Rules, Merge and Script drafts are stored separately.
-
-Fresh installations wait for an explicit choice. Existing installations keep their external connection and history. Profile checks use local targets only. If the rules do not provide a safe local test route, the UI reports the limited verification scope. A running configuration is preserved when a replacement cannot be verified.
+- **Native macOS 14.4+ shell**: Pure SwiftUI + AppKit window lifecycle and `NSStatusItem` menu bar renderer (1×/2× Retina, narrow-screen compaction, zero WebView runtime overhead).
+- **Single headless Rust core**: 76 statically-bound core services, 3 bounded push streams, pull+ACK logs, SQLite WAL storage, isolated JS profile script worker (`--pico-script-worker`), System Proxy Guard + recovery journal, and macOS session TUN helper.
+- **Strict development isolation**: Debug, test, and `PICO_DATA_DIR` runs automatically enforce simulated System Proxy, simulated TUN, and simulated Login Item (`REAL_OS_WRITE_COUNT == 0`).
 
 ## Supported Clients
 
 | Category | Supported Clients / Requirements |
 |---|---|
-| **Built-in** | Bundled Mihomo, private control socket or named pipe, loopback Mixed port |
+| **Built-in** | Bundled Mihomo (`Contents/MacOS/pico-mihomo`), private control Unix socket, loopback Mixed port |
 | **External discovery** | Clash Party, FlClash, Stash, Mihomo CLI, Clash CLI |
 | **External requirements** | HTTP `external-controller` enabled (`find-process-mode: always` recommended for complete app attribution) |
 
@@ -68,26 +42,26 @@ See [docs/DATA_AND_COUNTING.md](docs/DATA_AND_COUNTING.md) for capture boundarie
 
 ### Requirements
 
-- **Node.js 22+** and **pnpm**
-- **Rust stable** (with `rustfmt` and `clippy`) and **curl**
-- **Linux only**: `libwebkit2gtk-4.1-dev`, `libappindicator3-dev`, `librsvg2-dev`, `patchelf`
+- **macOS 14.4+** with **Xcode** (Swift 6)
+- **Rust stable** (`rustfmt`, `clippy`, targets `aarch64-apple-darwin` and `x86_64-apple-darwin`)
+- **Python 3** (standard library only, used for pinned Mihomo & Geo verification and bundle checks)
 
 ### Commands
 
-The first build, test or development run prepares the pinned [Mihomo and Geo assets](src-tauri/core-assets.json). Later runs verify the local cache. For a cross-build, pass the Rust target triple to `make fetch-core TARGET=...`. See [third-party notices](THIRD_PARTY_NOTICES.md) for sources and licenses.
+The first build or check verifies the pinned [Mihomo and Geo assets](core/core-assets.json). See [third-party notices](THIRD_PARTY_NOTICES.md) for sources and licenses.
 
 ```bash
-make fetch-core    # Preload and verify the target binary and offline Geo resources
-make dev-isolated  # Start dev mode with an isolated DB (safe while Pico.app is running)
-make check         # Run all gates: tsc, vite build, node tests, cargo fmt --check, cargo clippy, cargo test
-make test          # Run frontend Node and Rust unit tests
-make fmt           # Format Rust source files
-make build         # Build production bundle for the current OS (.dmg/.app, .msi/.exe, .deb/.AppImage)
-make install-mac   # Build macOS Release and install to /Applications/Pico.app
+make fetch-core                             # Preload and verify target Mihomo binary and offline Geo resources
+make dev-isolated                           # Build and launch isolated native Pico.app (safe alongside production Pico.app)
+make check                                  # Full gate: assets, rustfmt, clippy, Rust tests, dual-arch C probes, Swift 6 build, F07 layout, TUN relay
+make build-app TARGET=aarch64-apple-darwin  # Assemble, sign & verify dist/aarch64-apple-darwin/Pico.app
+make build-app TARGET=x86_64-apple-darwin   # Assemble, sign & verify dist/x86_64-apple-darwin/Pico.app
+make test-native                            # Negative bundle checks, PicoAppTests, real Mihomo loopback E2E, --silent SIGTERM test
+make test-ffi-sanitize                      # FFI sanitizer + 8-thread concurrent stress suite
+make fmt                                    # Format Rust source files
 ```
 
-- **Custom Data Dir**: Override the default data directory (`~/Library/Application Support/com.qzj.pico/` on macOS) via `PICO_DATA_DIR`.
-- **Cross-Platform Releases**: Push a `v*` tag (or dispatch the GitHub Actions `Release` workflow manually) to build macOS, Windows, and Linux installers.
+- **Custom Data Dir**: Override the default production data directory (`~/Library/Application Support/com.qzj.pico/`) via `PICO_DATA_DIR`.
 
 ## Documentation
 

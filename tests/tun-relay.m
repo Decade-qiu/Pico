@@ -3,7 +3,7 @@
 #define PICO_APP_VERSION "test"
 #define PICO_CORE_HASH "test"
 #define main unused_daemon_entry_point
-#import "../src-tauri/tun/daemon.m"
+#import "../core/tun/daemon.m"
 #undef main
 #include <assert.h>
 #include <poll.h>

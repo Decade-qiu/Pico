@@ -1,0 +1,4 @@
+module CPicoFFI {
+    header "../../../../core/pico-ffi/include/pico_ffi.h"
+    export *
+}

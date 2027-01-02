@@ -1,0 +1,18 @@
+{
+  "id": "F04",
+  "description": "Profile local/remote import, editing conflict deferral, script authorization/revocation, stale preview rejection, and rollback.",
+  "syntheticProfileYaml": "mixed-port: 0\nmode: rule\nlog-level: info\nproxies:\n  - name: demo-direct\n    type: direct\nproxy-groups:\n  - name: Proxy\n    type: select\n    proxies:\n      - demo-direct\n      - DIRECT\nrules:\n  - DOMAIN-SUFFIX,example.test,Proxy\n  - MATCH,DIRECT\n",
+  "syntheticScript": "function main(config, profileName) {\n  config.rules = [\"DOMAIN,script.example.test,DIRECT\", ...(config.rules || [])];\n  return config;\n}\n",
+  "assertions": [
+    "import_local_creates_catalog_entry_without_touching_active_core",
+    "editing_session_holds_incoming_remote_download_until_resolved",
+    "unauthorized_script_rejected_before_activation",
+    "stale_preview_token_rejected_after_revision_change",
+    "failed_activation_restores_previous_running_version"
+  ],
+  "targetTests": [
+    "profiles::tests",
+    "core_manager::tests",
+    "enhance::script::tests"
+  ]
+}

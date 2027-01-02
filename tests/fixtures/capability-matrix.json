@@ -1,0 +1,137 @@
+{
+  "baselineCommit": "639dbf9",
+  "counts": {
+    "totalBaselineEntries": 86,
+    "coreCommands": 76,
+    "shellCommands": 6,
+    "streams": 3,
+    "unsubscribe": 1
+  },
+  "entries": [
+    { "baseline": "get_overview_snapshot", "owner": "core", "rustService": "api::stats::get_overview_snapshot", "cSymbol": "pico_get_overview_snapshot", "swiftMethod": "getOverviewSnapshot", "fixture": "F02" },
+    { "baseline": "get_history_overview", "owner": "core", "rustService": "api::stats::get_history_overview", "cSymbol": "pico_get_history_overview", "swiftMethod": "getHistoryOverview", "fixture": "F02" },
+    { "baseline": "get_history_dimension_page", "owner": "core", "rustService": "api::stats::get_history_dimension_page", "cSymbol": "pico_get_history_dimension_page", "swiftMethod": "getHistoryDimensionPage", "fixture": "F02" },
+    { "baseline": "inspect_time_bucket", "owner": "core", "rustService": "api::stats::inspect_time_bucket", "cSymbol": "pico_inspect_time_bucket", "swiftMethod": "inspectTimeBucket", "fixture": "F02" },
+    { "baseline": "validate_custom_range", "owner": "core", "rustService": "api::stats::validate_custom_range", "cSymbol": "pico_validate_custom_range", "swiftMethod": "validateCustomRange", "fixture": "F02" },
+
+    { "baseline": "get_entity_profile", "owner": "core", "rustService": "api::audit::get_entity_profile", "cSymbol": "pico_get_entity_profile", "swiftMethod": "getEntityProfile", "fixture": "F02" },
+    { "baseline": "get_routing_audit", "owner": "core", "rustService": "api::audit::get_routing_audit", "cSymbol": "pico_get_routing_audit", "swiftMethod": "getRoutingAudit", "fixture": "F02" },
+    { "baseline": "get_routing_audit_detail", "owner": "core", "rustService": "api::audit::get_routing_audit_detail", "cSymbol": "pico_get_routing_audit_detail", "swiftMethod": "getRoutingAuditDetail", "fixture": "F02" },
+    { "baseline": "get_domain_children", "owner": "core", "rustService": "api::stats::get_domain_children", "cSymbol": "pico_get_domain_children", "swiftMethod": "getDomainChildren", "fixture": "F02" },
+    { "baseline": "get_app_processes", "owner": "core", "rustService": "api::stats::get_app_processes", "cSymbol": "pico_get_app_processes", "swiftMethod": "getAppProcesses", "fixture": "F02" },
+
+    { "baseline": "get_storage_stats", "owner": "core", "rustService": "api::storage::get_storage_stats", "cSymbol": "pico_get_storage_stats", "swiftMethod": "getStorageStats", "fixture": "F03" },
+    { "baseline": "compact_database", "owner": "core", "rustService": "api::storage::compact_database", "cSymbol": "pico_compact_database", "swiftMethod": "compactDatabase", "fixture": "F03" },
+    { "baseline": "clear_icon_cache", "owner": "core", "rustService": "api::storage::clear_icon_cache", "cSymbol": "pico_clear_icon_cache", "swiftMethod": "clearIconCache", "fixture": "F03" },
+
+    { "baseline": "open_data_dir", "owner": "shell", "rustService": null, "cSymbol": null, "swiftMethod": "ShellCoordinator.openDataDirectory", "fixture": "F05" },
+
+    { "baseline": "test_controller_connection", "owner": "core", "rustService": "api::controller::test_controller_connection", "cSymbol": "pico_test_controller_connection", "swiftMethod": "testControllerConnection", "fixture": "F05" },
+    { "baseline": "discover_controllers", "owner": "core", "rustService": "api::controller::discover_controllers", "cSymbol": "pico_discover_controllers", "swiftMethod": "discoverControllers", "fixture": "F05" },
+    { "baseline": "close_connections", "owner": "core", "rustService": "api::controller::close_connections", "cSymbol": "pico_close_connections", "swiftMethod": "closeConnections", "fixture": "F01" },
+
+    { "baseline": "get_system_capabilities", "owner": "core", "rustService": "api::monitor::get_system_capabilities", "cSymbol": "pico_get_system_capabilities", "swiftMethod": "getSystemCapabilities", "fixture": "F06" },
+    { "baseline": "set_process_monitor", "owner": "core", "rustService": "api::monitor::set_process_monitor", "cSymbol": "pico_set_process_monitor", "swiftMethod": "setProcessMonitor", "fixture": "F06" },
+    { "baseline": "set_process_query", "owner": "core", "rustService": "api::monitor::set_process_query", "cSymbol": "pico_set_process_query", "swiftMethod": "setProcessQuery", "fixture": "F06" },
+
+    { "baseline": "take_pending_navigation", "owner": "shell", "rustService": null, "cSymbol": null, "swiftMethod": "WindowCoordinator.takePendingNavigation", "fixture": "F06" },
+    { "baseline": "get_window_session", "owner": "shell", "rustService": null, "cSymbol": null, "swiftMethod": "WindowSessionStore.currentSession", "fixture": "F06" },
+    { "baseline": "save_window_session", "owner": "shell", "rustService": null, "cSymbol": null, "swiftMethod": "WindowSessionStore.saveSession", "fixture": "F06" },
+    { "baseline": "main_window_ready", "owner": "shell", "rustService": null, "cSymbol": null, "swiftMethod": "WindowCoordinator.markWindowReady", "fixture": "F06" },
+
+    { "baseline": "subscribe_system_monitor", "owner": "stream", "rustService": "streams::subscribe_system_monitor", "cSymbol": "pico_subscribe_monitor", "swiftMethod": "subscribeSystemMonitor", "fixture": "F06" },
+
+    { "baseline": "open_log_view", "owner": "core", "rustService": "api::logs::open_log_view", "cSymbol": "pico_open_log_view", "swiftMethod": "openLogView", "fixture": "F06" },
+    { "baseline": "detach_log_view", "owner": "core", "rustService": "api::logs::detach_log_view", "cSymbol": "pico_detach_log_view", "swiftMethod": "detachLogView", "fixture": "F06" },
+    { "baseline": "control_logs", "owner": "core", "rustService": "api::logs::control_logs", "cSymbol": "pico_control_logs", "swiftMethod": "controlLogs", "fixture": "F06" },
+    { "baseline": "next_log_batch", "owner": "core", "rustService": "api::logs::next_log_batch", "cSymbol": "pico_next_log_batch", "swiftMethod": "nextLogBatch", "fixture": "F06" },
+
+    { "baseline": "get_core_status", "owner": "core", "rustService": "api::core::get_core_status", "cSymbol": "pico_get_core_status", "swiftMethod": "getCoreStatus", "fixture": "F05" },
+    { "baseline": "manage_tun", "owner": "core", "rustService": "api::core::manage_tun", "cSymbol": "pico_manage_tun", "swiftMethod": "manageTun", "fixture": "F05" },
+    { "baseline": "import_core_profile", "owner": "core", "rustService": "api::core::import_core_profile", "cSymbol": "pico_import_core_profile", "swiftMethod": "importCoreProfile", "fixture": "F04" },
+    { "baseline": "activate_profile", "owner": "core", "rustService": "api::core::activate_profile", "cSymbol": "pico_activate_profile", "swiftMethod": "activateProfile", "fixture": "F04" },
+    { "baseline": "list_profiles", "owner": "core", "rustService": "api::profiles::list_profiles", "cSymbol": "pico_list_profiles", "swiftMethod": "listProfiles", "fixture": "F04" },
+    { "baseline": "activate_saved_profile", "owner": "core", "rustService": "api::profiles::activate_saved_profile", "cSymbol": "pico_activate_saved_profile", "swiftMethod": "activateSavedProfile", "fixture": "F04" },
+
+    { "baseline": "set_profile_editing", "owner": "core", "rustService": "api::profiles::set_profile_editing", "cSymbol": "pico_set_profile_editing", "swiftMethod": "setProfileEditing", "fixture": "F04" },
+    { "baseline": "read_profile_document", "owner": "core", "rustService": "api::profiles::read_profile_document", "cSymbol": "pico_read_profile_document", "swiftMethod": "readProfileDocument", "fixture": "F04" },
+    { "baseline": "save_profile_draft", "owner": "core", "rustService": "api::profiles::save_profile_draft", "cSymbol": "pico_save_profile_draft", "swiftMethod": "saveProfileDraft", "fixture": "F04" },
+    { "baseline": "copy_profile_local", "owner": "core", "rustService": "api::profiles::copy_profile_local", "cSymbol": "pico_copy_profile_local", "swiftMethod": "copyProfileLocal", "fixture": "F04" },
+    { "baseline": "preview_profile_change", "owner": "core", "rustService": "api::profiles::preview_profile_change", "cSymbol": "pico_preview_profile_change", "swiftMethod": "previewProfileChange", "fixture": "F04" },
+    { "baseline": "import_remote_profile", "owner": "core", "rustService": "api::profiles::import_remote_profile", "cSymbol": "pico_import_remote_profile", "swiftMethod": "importRemoteProfile", "fixture": "F04" },
+    { "baseline": "import_local_profile_file", "owner": "core", "rustService": "api::profiles::import_local_profile_file", "cSymbol": "pico_import_local_profile_file", "swiftMethod": "importLocalProfileFile", "fixture": "F04" },
+    { "baseline": "update_profile", "owner": "core", "rustService": "api::profiles::update_profile", "cSymbol": "pico_update_profile", "swiftMethod": "updateProfile", "fixture": "F04" },
+    { "baseline": "update_profile_meta", "owner": "core", "rustService": "api::profiles::update_profile_meta", "cSymbol": "pico_update_profile_meta", "swiftMethod": "updateProfileMeta", "fixture": "F04" },
+    { "baseline": "delete_profile", "owner": "core", "rustService": "api::profiles::delete_profile", "cSymbol": "pico_delete_profile", "swiftMethod": "deleteProfile", "fixture": "F04" },
+    { "baseline": "preview_runtime_config", "owner": "core", "rustService": "api::profiles::preview_runtime_config", "cSymbol": "pico_preview_runtime_config", "swiftMethod": "previewRuntimeConfig", "fixture": "F04" },
+    { "baseline": "read_active_runtime_yaml", "owner": "core", "rustService": "api::core::read_active_runtime_yaml", "cSymbol": "pico_read_active_runtime_yaml", "swiftMethod": "readActiveRuntimeYaml", "fixture": "F04" },
+    { "baseline": "authorize_profile_script", "owner": "core", "rustService": "api::profiles::authorize_profile_script", "cSymbol": "pico_authorize_profile_script", "swiftMethod": "authorizeProfileScript", "fixture": "F04" },
+    { "baseline": "revoke_profile_script_authorization", "owner": "core", "rustService": "api::profiles::revoke_profile_script_authorization", "cSymbol": "pico_revoke_profile_script_authorization", "swiftMethod": "revokeProfileScriptAuthorization", "fixture": "F04" },
+    { "baseline": "test_profile_script", "owner": "core", "rustService": "api::profiles::test_profile_script", "cSymbol": "pico_test_profile_script", "swiftMethod": "testProfileScript", "fixture": "F04" },
+    { "baseline": "read_profile_workspace", "owner": "core", "rustService": "api::profiles::read_profile_workspace", "cSymbol": "pico_read_profile_workspace", "swiftMethod": "readProfileWorkspace", "fixture": "F04" },
+    { "baseline": "save_profile_workspace_draft", "owner": "core", "rustService": "api::profiles::save_profile_workspace_draft", "cSymbol": "pico_save_profile_workspace_draft", "swiftMethod": "saveProfileWorkspaceDraft", "fixture": "F04" },
+    { "baseline": "preview_profile_workspace", "owner": "core", "rustService": "api::profiles::preview_profile_workspace", "cSymbol": "pico_preview_profile_workspace", "swiftMethod": "previewProfileWorkspace", "fixture": "F04" },
+    { "baseline": "apply_profile_workspace", "owner": "core", "rustService": "api::profiles::apply_profile_workspace", "cSymbol": "pico_apply_profile_workspace", "swiftMethod": "applyProfileWorkspace", "fixture": "F04" },
+    { "baseline": "test_profile_workspace_script", "owner": "core", "rustService": "api::profiles::test_profile_workspace_script", "cSymbol": "pico_test_profile_workspace_script", "swiftMethod": "testProfileWorkspaceScript", "fixture": "F04" },
+
+    { "baseline": "get_geo_status", "owner": "core", "rustService": "api::core::get_geo_status", "cSymbol": "pico_get_geo_status", "swiftMethod": "getGeoStatus", "fixture": "F05" },
+    { "baseline": "update_geo", "owner": "core", "rustService": "api::core::update_geo", "cSymbol": "pico_update_geo", "swiftMethod": "updateGeo", "fixture": "F05" },
+    { "baseline": "restart_core", "owner": "core", "rustService": "api::core::restart_core", "cSymbol": "pico_restart_core", "swiftMethod": "restartCore", "fixture": "F05" },
+    { "baseline": "clear_core_owner_conflict", "owner": "core", "rustService": "api::core::clear_core_owner_conflict", "cSymbol": "pico_clear_core_owner_conflict", "swiftMethod": "clearCoreOwnerConflict", "fixture": "F05" },
+    { "baseline": "reclaim_core_owner_conflict", "owner": "core", "rustService": "api::core::reclaim_core_owner_conflict", "cSymbol": "pico_reclaim_core_owner_conflict", "swiftMethod": "reclaimCoreOwnerConflict", "fixture": "F05" },
+    { "baseline": "leave_managed_core", "owner": "core", "rustService": "api::core::leave_managed_core", "cSymbol": "pico_leave_managed_core", "swiftMethod": "leaveManagedCore", "fixture": "F05" },
+
+    { "baseline": "get_system_proxy_status", "owner": "core", "rustService": "api::sysproxy::get_system_proxy_status", "cSymbol": "pico_get_system_proxy_status", "swiftMethod": "getSystemProxyStatus", "fixture": "F05" },
+    { "baseline": "cancel_system_proxy_pac_confirmation", "owner": "core", "rustService": "api::sysproxy::cancel_system_proxy_pac_confirmation", "cSymbol": "pico_cancel_system_proxy_pac_confirmation", "swiftMethod": "cancelSystemProxyPacConfirmation", "fixture": "F05" },
+    { "baseline": "set_system_proxy", "owner": "core", "rustService": "api::sysproxy::set_system_proxy", "cSymbol": "pico_set_system_proxy", "swiftMethod": "setSystemProxy", "fixture": "F05" },
+    { "baseline": "restore_system_proxy", "owner": "core", "rustService": "api::sysproxy::restore_system_proxy", "cSymbol": "pico_restore_system_proxy", "swiftMethod": "restoreSystemProxy", "fixture": "F05" },
+    { "baseline": "reset_sysproxy_bypass", "owner": "core", "rustService": "api::sysproxy::reset_sysproxy_bypass", "cSymbol": "pico_reset_sysproxy_bypass", "swiftMethod": "resetSysproxyBypass", "fixture": "F05" },
+
+    { "baseline": "get_settings", "owner": "core", "rustService": "api::settings::get_settings", "cSymbol": "pico_get_settings", "swiftMethod": "getSettings", "fixture": "F03" },
+    { "baseline": "save_settings", "owner": "core", "rustService": "api::settings::save_settings", "cSymbol": "pico_save_settings", "swiftMethod": "saveSettings", "fixture": "F03" },
+    { "baseline": "apply_window_appearance", "owner": "shell", "rustService": null, "cSymbol": null, "swiftMethod": "AppearanceController.applyWindowAppearance", "fixture": "F08" },
+
+    { "baseline": "get_proxies_snapshot", "owner": "core", "rustService": "api::proxies::get_proxies_snapshot", "cSymbol": "pico_get_proxies_snapshot", "swiftMethod": "getProxiesSnapshot", "fixture": "F05" },
+    { "baseline": "set_proxy_mode", "owner": "core", "rustService": "api::proxies::set_proxy_mode", "cSymbol": "pico_set_proxy_mode", "swiftMethod": "setProxyMode", "fixture": "F05" },
+    { "baseline": "select_proxy_node", "owner": "core", "rustService": "api::proxies::select_proxy_node", "cSymbol": "pico_select_proxy_node", "swiftMethod": "selectProxyNode", "fixture": "F05" },
+    { "baseline": "inspect_switch_connections", "owner": "core", "rustService": "api::proxies::inspect_switch_connections", "cSymbol": "pico_inspect_switch_connections", "swiftMethod": "inspectSwitchConnections", "fixture": "F05" },
+    { "baseline": "close_switch_connections", "owner": "core", "rustService": "api::proxies::close_switch_connections", "cSymbol": "pico_close_switch_connections", "swiftMethod": "closeSwitchConnections", "fixture": "F05" },
+    { "baseline": "dismiss_switch_check", "owner": "core", "rustService": "api::proxies::dismiss_switch_check", "cSymbol": "pico_dismiss_switch_check", "swiftMethod": "dismissSwitchCheck", "fixture": "F05" },
+
+    { "baseline": "list_saved_views", "owner": "core", "rustService": "api::views::list_saved_views", "cSymbol": "pico_list_saved_views", "swiftMethod": "listSavedViews", "fixture": "F08" },
+    { "baseline": "save_saved_view", "owner": "core", "rustService": "api::views::save_saved_view", "cSymbol": "pico_save_saved_view", "swiftMethod": "saveSavedView", "fixture": "F08" },
+    { "baseline": "delete_saved_view", "owner": "core", "rustService": "api::views::delete_saved_view", "cSymbol": "pico_delete_saved_view", "swiftMethod": "deleteSavedView", "fixture": "F08" },
+    { "baseline": "resolve_saved_view_chips", "owner": "core", "rustService": "api::views::resolve_saved_view_chips", "cSymbol": "pico_resolve_saved_view_chips", "swiftMethod": "resolveSavedViewChips", "fixture": "F08" },
+    { "baseline": "quick_search_entities", "owner": "core", "rustService": "api::views::quick_search_entities", "cSymbol": "pico_quick_search_entities", "swiftMethod": "quickSearchEntities", "fixture": "F08" },
+
+    { "baseline": "test_proxy_delay", "owner": "core", "rustService": "api::proxies::test_proxy_delay", "cSymbol": "pico_test_proxy_delay", "swiftMethod": "testProxyDelay", "fixture": "F05" },
+    { "baseline": "test_group_delay", "owner": "core", "rustService": "api::proxies::test_group_delay", "cSymbol": "pico_test_group_delay", "swiftMethod": "testGroupDelay", "fixture": "F05" },
+    { "baseline": "update_proxy_provider", "owner": "core", "rustService": "api::proxies::update_proxy_provider", "cSymbol": "pico_update_proxy_provider", "swiftMethod": "updateProxyProvider", "fixture": "F05" },
+
+    { "baseline": "subscribe_realtime_wave", "owner": "stream", "rustService": "streams::subscribe_realtime_wave", "cSymbol": "pico_subscribe_wave", "swiftMethod": "subscribeRealtimeWave", "fixture": "F01" },
+    { "baseline": "subscribe_connections_view", "owner": "stream", "rustService": "streams::subscribe_connections_view", "cSymbol": "pico_subscribe_conns", "swiftMethod": "subscribeConnectionsView", "fixture": "F01" },
+    { "baseline": "unsubscribe_stream", "owner": "unsubscribe", "rustService": "streams::unsubscribe_stream", "cSymbol": "pico_unsubscribe", "swiftMethod": "unsubscribeStream", "fixture": "F06" }
+  ],
+  "hostCapabilities": [
+    {
+      "name": "host_state_events",
+      "description": "Core state seq/generation, profiles serial/uid, authoritative sysproxy status, settings revision, icon cache epoch",
+      "cSymbols": ["pico_init (event_cb)", "pico_start_background"]
+    },
+    {
+      "name": "menubar_and_tray_snapshot",
+      "description": "Today proxy/direct totals, top live apps, status, 4-metric system summary, status bar columns, paused toggle",
+      "cSymbols": ["pico_get_tray_snapshot", "pico_set_paused"]
+    },
+    {
+      "name": "window_and_system_panel_lifecycle",
+      "description": "Foreground, blur (60s grace), hide, close (logs.close), wake (redetect), windowGeneration & actionSeq",
+      "cSymbols": ["pico_set_panel_state", "pico_notify_system_wake"]
+    },
+    {
+      "name": "process_lifecycle_and_worker",
+      "description": "ABI check, isolated policy & lock, startup, graceful shutdown/veto, destroy, script worker stdio",
+      "cSymbols": ["pico_abi_version", "pico_run_script_worker_stdio", "pico_init", "pico_start_background", "pico_cancel", "pico_begin_graceful_shutdown", "pico_destroy"]
+    }
+  ]
+}
