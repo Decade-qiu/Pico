@@ -38,22 +38,6 @@ tests/
 └── monitor-layout.m   # Offscreen macOS menu bar rendering & hit-testing (make test-monitor-layout)
 ```
 
-## Non-Negotiable Rules
-
-### 1. Always Develop Against an Isolated Data Directory
-- Always run `make dev-isolated` (`make dev` is an alias, writing to `.pico-dev-data/`). Debug and `PICO_DATA_DIR` runs automatically skip OS `autolaunch` mutations and force the simulated system proxy backend (zero real OS proxy writes).
-- `make dev-shared` is intentionally disabled, and bare `pnpm tauri dev` without `PICO_DATA_DIR` is rejected by `core_manager::storage::lock_root` to prevent contending with production `/Applications/Pico.app` on SQLite, ports, or system proxy state.
-
-### 2. Security & Local Proxy Safety
-- Never hardcode personal API secrets, custom controller ports, subscription URLs, node names, or local absolute paths into source code, configs, or tracked docs.
-- Every `reqwest::Client` targeting the local Mihomo controller must call `.no_proxy()` so requests never loop through the system proxy port.
-
-### 3. UI, i18n & Cross-Platform Guardrails
-- **Design tokens & icons**: Use CSS variables from [src/styles/app.css](src/styles/app.css) and linear SVG icons from [src/components/common/Icons.tsx](src/components/common/Icons.tsx). Appearance is driven by `html[data-appearance|data-theme|data-accent|data-chart|data-vibrancy]`. Never mix raw system emojis into UI controls; use `tabular-nums` with stable widths for live-updating numbers.
-- **Bilingual parity**: Keep `zh` and `en` dictionaries in sync in [src/i18n/index.ts](src/i18n/index.ts).
-- **Cross-platform builds**: Gate all macOS-only Rust, Objective-C, and C APIs behind `#[cfg(target_os = "macos")]` so CI stays green on macOS, Windows, and Linux.
-- **IPC & capability sync**: When adding or editing Tauri commands or window/event calls, update `src-tauri/src/ipc/commands.rs`, `src-tauri/src/lib.rs` (`generate_handler!`), `src-tauri/capabilities/default.json`, `src/ipc/types.ts`, and `src/ipc/commands.ts` together.
-
 ## Development & Verification Workflow
 
 Always invoke build, format, and test commands through `make` rather than bare `pnpm` / `cargo` / `node` — `Makefile` sets the toolchain `PATH` for non-interactive shells and runs `fetch-core` automatically before `dev-isolated`, `check`, `test`, and `build`.
