@@ -65,16 +65,31 @@ private final class StreamLifetimeToken: @unchecked Sendable {
 public struct WaveSubscription: Sendable {
     public let subId: UInt64
     public let stream: AsyncStream<WaveStreamEvent>
+
+    public init(subId: UInt64, stream: AsyncStream<WaveStreamEvent>) {
+        self.subId = subId
+        self.stream = stream
+    }
 }
 
 public struct ConnectionsSubscription: Sendable {
     public let subId: UInt64
     public let stream: AsyncStream<ConnectionsStreamEvent>
+
+    public init(subId: UInt64, stream: AsyncStream<ConnectionsStreamEvent>) {
+        self.subId = subId
+        self.stream = stream
+    }
 }
 
 public struct MonitorSubscription: Sendable {
     public let subId: UInt64
     public let stream: AsyncStream<MonitorStreamEvent>
+
+    public init(subId: UInt64, stream: AsyncStream<MonitorStreamEvent>) {
+        self.subId = subId
+        self.stream = stream
+    }
 }
 
 /// Thread-safe monotonic `(windowGeneration, actionSeq)` gate mirroring Rust `PanelState::accept`

@@ -146,7 +146,7 @@ public struct ProcessQuery: Codable, Sendable, Equatable {
     }
 }
 
-public struct SavedFilterChip: Codable, Sendable, Equatable {
+public struct SavedFilterChip: Codable, Sendable, Equatable, Hashable {
     public var kind: String
     public var mode: String
     public var stableKey: String
@@ -160,14 +160,20 @@ public struct SavedFilterChip: Codable, Sendable, Equatable {
     }
 }
 
-public struct SavedCompareCustomStart: Codable, Sendable, Equatable {
+public struct SavedCompareCustomStart: Codable, Sendable, Equatable, Hashable {
     public var date: String
     public var time: String?
     public var utcOffsetSec: Int32?
+
+    public init(date: String, time: String? = nil, utcOffsetSec: Int32? = nil) {
+        self.date = date
+        self.time = time
+        self.utcOffsetSec = utcOffsetSec
+    }
 }
 
 public struct SavedViewConfig: Codable, Sendable, Equatable {
-    public var rangeIntent: JSONValue
+    public var rangeIntent: RangeIntent
     public var isFixedDate: Bool
     public var compareMode: String
     public var compareCustomStart: SavedCompareCustomStart?
@@ -180,6 +186,24 @@ public struct SavedViewConfig: Codable, Sendable, Equatable {
         case protocolFilter = "protocol"
         case chips
     }
+
+    public init(
+        rangeIntent: RangeIntent,
+        isFixedDate: Bool? = nil,
+        compareMode: String = "off",
+        compareCustomStart: SavedCompareCustomStart? = nil,
+        trafficScope: String = "proxy",
+        protocolFilter: String? = nil,
+        chips: [SavedFilterChip] = []
+    ) {
+        self.rangeIntent = rangeIntent
+        self.isFixedDate = isFixedDate ?? rangeIntent.isFixedDate
+        self.compareMode = compareMode
+        self.compareCustomStart = compareCustomStart
+        self.trafficScope = trafficScope
+        self.protocolFilter = protocolFilter
+        self.chips = chips
+    }
 }
 
 public struct SavedViewDto: Codable, Sendable, Equatable, Identifiable {
@@ -191,15 +215,51 @@ public struct SavedViewDto: Codable, Sendable, Equatable, Identifiable {
     public var config: SavedViewConfig
     public var createdAt: Int64
     public var updatedAt: Int64
+
+    public init(
+        id: String = "",
+        name: String,
+        group: String = "",
+        tags: [String] = [],
+        pinned: Bool = true,
+        config: SavedViewConfig,
+        createdAt: Int64 = 0,
+        updatedAt: Int64 = 0
+    ) {
+        self.id = id
+        self.name = name
+        self.group = group
+        self.tags = tags
+        self.pinned = pinned
+        self.config = config
+        self.createdAt = createdAt
+        self.updatedAt = updatedAt
+    }
 }
 
-public struct QuickSearchItemDto: Codable, Sendable, Equatable {
+public struct QuickSearchItemDto: Codable, Sendable, Equatable, Hashable {
     public let kind: String
     public let id: UInt32?
     public let stableKey: String
     public let name: String
     public let subLabel: String?
     public let iconCache: String?
+
+    public init(
+        kind: String,
+        id: UInt32?,
+        stableKey: String,
+        name: String,
+        subLabel: String? = nil,
+        iconCache: String? = nil
+    ) {
+        self.kind = kind
+        self.id = id
+        self.stableKey = stableKey
+        self.name = name
+        self.subLabel = subLabel
+        self.iconCache = iconCache
+    }
 }
 
 public enum WaveStreamEvent: Sendable, Equatable {

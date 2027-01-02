@@ -91,6 +91,34 @@ public struct RealtimeWaveTickJSON: Codable, Sendable, Equatable {
     public let backendMode: String
     public let findProcessOff: Bool
 
+    public init(
+        ts: Int64,
+        upRate: UInt64,
+        downRate: UInt64,
+        todayProxyUp: UInt64 = 0,
+        todayProxyDown: UInt64 = 0,
+        todayDirectUp: UInt64 = 0,
+        todayDirectDown: UInt64 = 0,
+        activeConns: UInt64 = 0,
+        coreMemoryBytes: UInt64 = 0,
+        connected: Bool = true,
+        backendMode: String = "rule",
+        findProcessOff: Bool = false
+    ) {
+        self.ts = ts
+        self.upRate = upRate
+        self.downRate = downRate
+        self.todayProxyUp = todayProxyUp
+        self.todayProxyDown = todayProxyDown
+        self.todayDirectUp = todayDirectUp
+        self.todayDirectDown = todayDirectDown
+        self.activeConns = activeConns
+        self.coreMemoryBytes = coreMemoryBytes
+        self.connected = connected
+        self.backendMode = backendMode
+        self.findProcessOff = findProcessOff
+    }
+
     public func toWaveTick() -> PicoWaveTick {
         let mode: PicoRoutingMode
         switch backendMode.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
@@ -116,29 +144,43 @@ public struct RealtimeWaveTickJSON: Codable, Sendable, Equatable {
     }
 }
 
+/// Wire-compatible time series tuple matching Rust `(Vec<i64>, Vec<u64>, Vec<u64>)`
+/// where index 0 = timestamps, index 1 = download bytes/rates, index 2 = upload bytes/rates.
 public struct WaveHistoryTuple: Codable, Sendable, Equatable {
     public let timestamps: [Int64]
-    public let upRates: [UInt64]
     public let downRates: [UInt64]
+    public let upRates: [UInt64]
 
-    public init(timestamps: [Int64], upRates: [UInt64], downRates: [UInt64]) {
+    public init(timestamps: [Int64], downRates: [UInt64], upRates: [UInt64]) {
         self.timestamps = timestamps
-        self.upRates = upRates
         self.downRates = downRates
+        self.upRates = upRates
     }
 
     public init(from decoder: Decoder) throws {
         var container = try decoder.unkeyedContainer()
         self.timestamps = try container.decode([Int64].self)
-        self.upRates = try container.decode([UInt64].self)
         self.downRates = try container.decode([UInt64].self)
+        self.upRates = try container.decode([UInt64].self)
     }
 
     public func encode(to encoder: Encoder) throws {
         var container = encoder.unkeyedContainer()
         try container.encode(timestamps)
-        try container.encode(upRates)
         try container.encode(downRates)
+        try container.encode(upRates)
+    }
+
+    public var isLengthConsistent: Bool {
+        timestamps.count == downRates.count && timestamps.count == upRates.count
+    }
+
+    public var isTimestampsMonotonic: Bool {
+        guard timestamps.count > 1 else { return true }
+        for i in 1..<timestamps.count where timestamps[i] < timestamps[i - 1] {
+            return false
+        }
+        return true
     }
 }
 
@@ -146,6 +188,28 @@ public struct WaveSubInit: Codable, Sendable, Equatable {
     public let subId: UInt64
     public let initial: RealtimeWaveTickJSON
     public let history: WaveHistoryTuple?
+
+    public init(subId: UInt64, initial: RealtimeWaveTickJSON, history: WaveHistoryTuple?) {
+        self.subId = subId
+        self.initial = initial
+        self.history = history
+    }
+}
+
+public enum TrafficScopeValue: String, Codable, Sendable, Equatable, CaseIterable {
+    case proxy
+    case direct
+    case proxyAndDirect = "proxy_and_direct"
+    case all
+
+    public var onlyProxyFlag: Bool {
+        self == .proxy
+    }
+
+    public static func normalize(_ raw: String?, fallback: TrafficScopeValue = .proxy) -> TrafficScopeValue {
+        guard let raw else { return fallback }
+        return TrafficScopeValue(rawValue: raw) ?? fallback
+    }
 }
 
 public struct ConnViewQuery: Codable, Sendable, Equatable {
@@ -208,6 +272,42 @@ public struct LiveConnItem: Codable, Sendable, Equatable, Identifiable {
         case id, appName, rawProcess, iconCache, target, rule, exitNode, chain, isProxy
         case protocolName = "protocol"
         case startTs, upRate, downRate, upBytes, downBytes, closedTs
+    }
+
+    public init(
+        id: String,
+        appName: String,
+        rawProcess: String,
+        iconCache: String? = nil,
+        target: String,
+        rule: String,
+        exitNode: String,
+        chain: String,
+        isProxy: Bool,
+        protocolName: String,
+        startTs: Int64,
+        upRate: UInt64,
+        downRate: UInt64,
+        upBytes: UInt64,
+        downBytes: UInt64,
+        closedTs: Int64? = nil
+    ) {
+        self.id = id
+        self.appName = appName
+        self.rawProcess = rawProcess
+        self.iconCache = iconCache
+        self.target = target
+        self.rule = rule
+        self.exitNode = exitNode
+        self.chain = chain
+        self.isProxy = isProxy
+        self.protocolName = protocolName
+        self.startTs = startTs
+        self.upRate = upRate
+        self.downRate = downRate
+        self.upBytes = upBytes
+        self.downBytes = downBytes
+        self.closedTs = closedTs
     }
 }
 
@@ -293,11 +393,44 @@ public struct RankItem: Codable, Sendable, Equatable, Identifiable {
     public let connCount: UInt64
     public let childCount: UInt64
     public let share: Double
+
+    public init(
+        id: UInt32,
+        key: String,
+        name: String,
+        subLabel: String? = nil,
+        targetGroup: String? = nil,
+        iconCache: String? = nil,
+        upBytes: UInt64,
+        downBytes: UInt64,
+        totalBytes: UInt64,
+        connCount: UInt64,
+        childCount: UInt64 = 0,
+        share: Double = 0
+    ) {
+        self.id = id
+        self.key = key
+        self.name = name
+        self.subLabel = subLabel
+        self.targetGroup = targetGroup
+        self.iconCache = iconCache
+        self.upBytes = upBytes
+        self.downBytes = downBytes
+        self.totalBytes = totalBytes
+        self.connCount = connCount
+        self.childCount = childCount
+        self.share = share
+    }
 }
 
 public struct SamplingSegment: Codable, Sendable, Equatable {
     public let startTs: Int64
     public let endTs: Int64
+
+    public init(startTs: Int64, endTs: Int64) {
+        self.startTs = startTs
+        self.endTs = endTs
+    }
 }
 
 public struct OverviewSnapshot: Codable, Sendable, Equatable {
@@ -314,12 +447,48 @@ public struct OverviewSnapshot: Codable, Sendable, Equatable {
     public let topProxies: [RankItem]
     public let topRules: [RankItem]
     public let coverage: [SamplingSegment]
+
+    public init(
+        proxyUp: UInt64,
+        proxyDown: UInt64,
+        directUp: UInt64,
+        directDown: UInt64,
+        totalConns: UInt64,
+        bucketSec: Int64,
+        earliestTs: Int64?,
+        series: WaveHistoryTuple,
+        topApps: [RankItem],
+        topDomains: [RankItem],
+        topProxies: [RankItem],
+        topRules: [RankItem],
+        coverage: [SamplingSegment]
+    ) {
+        self.proxyUp = proxyUp
+        self.proxyDown = proxyDown
+        self.directUp = directUp
+        self.directDown = directDown
+        self.totalConns = totalConns
+        self.bucketSec = bucketSec
+        self.earliestTs = earliestTs
+        self.series = series
+        self.topApps = topApps
+        self.topDomains = topDomains
+        self.topProxies = topProxies
+        self.topRules = topRules
+        self.coverage = coverage
+    }
 }
 
 public struct OffsetCandidate: Codable, Sendable, Equatable {
     public let offsetSec: Int32
     public let label: String
     public let ts: Int64
+
+    public init(offsetSec: Int32, label: String, ts: Int64) {
+        self.offsetSec = offsetSec
+        self.label = label
+        self.ts = ts
+    }
 }
 
 public struct LocalTimeValidation: Codable, Sendable, Equatable {
@@ -333,6 +502,30 @@ public struct LocalTimeValidation: Codable, Sendable, Equatable {
     public let suggestedEndTime: String?
     public let startOffsetCandidates: [OffsetCandidate]
     public let endOffsetCandidates: [OffsetCandidate]
+
+    public init(
+        ok: Bool,
+        startTs: Int64? = nil,
+        endTs: Int64? = nil,
+        requestedEndTs: Int64? = nil,
+        clippedToNow: Bool = false,
+        errorCode: String? = nil,
+        suggestedStartTime: String? = nil,
+        suggestedEndTime: String? = nil,
+        startOffsetCandidates: [OffsetCandidate] = [],
+        endOffsetCandidates: [OffsetCandidate] = []
+    ) {
+        self.ok = ok
+        self.startTs = startTs
+        self.endTs = endTs
+        self.requestedEndTs = requestedEndTs
+        self.clippedToNow = clippedToNow
+        self.errorCode = errorCode
+        self.suggestedStartTime = suggestedStartTime
+        self.suggestedEndTime = suggestedEndTime
+        self.startOffsetCandidates = startOffsetCandidates
+        self.endOffsetCandidates = endOffsetCandidates
+    }
 }
 
 public struct LogCursor: Codable, Sendable, Equatable {
@@ -340,6 +533,13 @@ public struct LogCursor: Codable, Sendable, Equatable {
     public let view: UInt64
     public let revision: UInt64
     public let seq: UInt64
+
+    public init(epoch: UInt64, view: UInt64, revision: UInt64, seq: UInt64) {
+        self.epoch = epoch
+        self.view = view
+        self.revision = revision
+        self.seq = seq
+    }
 }
 
 public enum LogStatus: String, Codable, Sendable, Equatable {
@@ -369,6 +569,22 @@ public struct LogEntry: Codable, Sendable, Equatable {
     public let kind: String
     public let payload: String?
     public let reason: String?
+
+    public init(
+        seq: UInt64,
+        time: Int64,
+        level: String,
+        kind: String,
+        payload: String?,
+        reason: String? = nil
+    ) {
+        self.seq = seq
+        self.time = time
+        self.level = level
+        self.kind = kind
+        self.payload = payload
+        self.reason = reason
+    }
 }
 
 public struct LogBatch: Codable, Sendable, Equatable {
@@ -379,4 +595,22 @@ public struct LogBatch: Codable, Sendable, Equatable {
     public let dropped: UInt64
     public let truncated: UInt64
     public let entries: [LogEntry]
+
+    public init(
+        cursor: LogCursor,
+        status: LogStatus,
+        first: UInt64,
+        snapshot: Bool,
+        dropped: UInt64,
+        truncated: UInt64,
+        entries: [LogEntry]
+    ) {
+        self.cursor = cursor
+        self.status = status
+        self.first = first
+        self.snapshot = snapshot
+        self.dropped = dropped
+        self.truncated = truncated
+        self.entries = entries
+    }
 }

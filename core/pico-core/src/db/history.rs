@@ -3128,4 +3128,351 @@ mod tests {
         assert_eq!(tcp_only.total_count, 1);
         assert_eq!(tcp_only.items[0].name, "Uploader");
     }
+
+    #[test]
+    fn t06_f01_replay_and_half_open_bucket_boundary_and_prior_history() {
+        use crate::collector::second_ring::{SecondDelta, SecondMeta};
+        use crate::db::query::{query_domain_children, TrafficFilter};
+        use std::collections::HashMap;
+        use std::sync::Arc;
+
+        // 1. Replay tests/fixtures/f01-traffic-frames.json with baseline/rollback/pause/resume/reconnect
+        let f01_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/fixtures/f01-traffic-frames.json");
+        let f01_json: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&f01_path).expect("read F01"))
+                .expect("parse F01");
+        let frames = f01_json["frames"].as_array().expect("F01 frames");
+
+        let mut seen_conns: HashMap<String, (u64, u64)> = HashMap::new();
+        let mut baseline_done = false;
+        let mut total_proxy_up: u64 = 0;
+        let mut total_proxy_down: u64 = 0;
+        let mut total_direct_up: u64 = 0;
+        let mut total_direct_down: u64 = 0;
+        let mut ring = SecondRingBuffer::default();
+
+        for frame in frames {
+            let ts = frame["ts"].as_i64().unwrap();
+            let paused = frame["paused"].as_bool().unwrap();
+            let conns = frame["connections"].as_array().unwrap();
+            let mut frame_p_up = 0u64;
+            let mut frame_p_down = 0u64;
+            let mut frame_d_up = 0u64;
+            let mut frame_d_down = 0u64;
+            let mut deltas: Vec<SecondDelta> = Vec::new();
+
+            let mut current_ids = std::collections::HashSet::new();
+            for c in conns {
+                let id = c["id"].as_str().unwrap().to_string();
+                let up = c["upload"].as_u64().unwrap();
+                let down = c["download"].as_u64().unwrap();
+                let host = c["host"].as_str().unwrap();
+                let process = c["process"].as_str().unwrap();
+                let chains = c["chains"].as_array().unwrap();
+                let is_direct = chains.first().and_then(|v| v.as_str()) == Some("DIRECT");
+                current_ids.insert(id.clone());
+
+                let (du, dd) = if !baseline_done || paused {
+                    seen_conns.insert(id, (up, down));
+                    (0, 0)
+                } else if let Some(&(prev_u, prev_d)) = seen_conns.get(&id) {
+                    seen_conns.insert(id, (up, down));
+                    if up < prev_u || down < prev_d {
+                        (0, 0) // Counter rollback produces zero delta
+                    } else {
+                        (up - prev_u, down - prev_d)
+                    }
+                } else {
+                    seen_conns.insert(id, (up, down));
+                    (up, down)
+                };
+
+                if is_direct {
+                    frame_d_up += du;
+                    frame_d_down += dd;
+                } else {
+                    frame_p_up += du;
+                    frame_p_down += dd;
+                }
+                if du > 0 || dd > 0 {
+                    let meta = Arc::new(SecondMeta {
+                        app_id: if is_direct { 2 } else { 1 },
+                        app_key: process.to_string(),
+                        app_name: process.to_string(),
+                        process_id: if is_direct { 2 } else { 1 },
+                        process_name: process.to_string(),
+                        domain_id: if is_direct { 2 } else { 1 },
+                        domain: host.to_string(),
+                        root_domain: "example.test".to_string(),
+                        is_ip: false,
+                        proxy_id: if is_direct { 2 } else { 1 },
+                        exit_node: if is_direct { "DIRECT" } else { "HK-01" }.to_string(),
+                        entry_group: if is_direct { "DIRECT" } else { "Proxy" }.to_string(),
+                        chain_full: if is_direct { "DIRECT" } else { "Proxy > HK-01" }.to_string(),
+                        proxy_type: if is_direct { 2 } else { 1 },
+                        rule_id: 1,
+                        rule_full: "DOMAIN-SUFFIX,example.test".to_string(),
+                        rule_type: "DOMAIN-SUFFIX".to_string(),
+                        protocol: 1,
+                    });
+                    deltas.push(SecondDelta {
+                        meta,
+                        up_bytes: du,
+                        down_bytes: dd,
+                        conn_count: 1,
+                    });
+                }
+            }
+            seen_conns.retain(|k, _| current_ids.contains(k));
+            baseline_done = true;
+
+            let exp = &frame["expectedDelta"];
+            assert_eq!(frame_p_up, exp["proxyUp"].as_u64().unwrap());
+            assert_eq!(frame_p_down, exp["proxyDown"].as_u64().unwrap());
+            assert_eq!(frame_d_up, exp["directUp"].as_u64().unwrap());
+            assert_eq!(frame_d_down, exp["directDown"].as_u64().unwrap());
+
+            total_proxy_up += frame_p_up;
+            total_proxy_down += frame_p_down;
+            total_direct_up += frame_d_up;
+            total_direct_down += frame_d_down;
+            if !paused {
+                ring.push_frame(ts, deltas);
+            }
+        }
+
+        // Disconnect & reconnect baseline frame must also produce zero delta
+        seen_conns.clear();
+        assert_eq!(
+            (
+                total_proxy_up,
+                total_proxy_down,
+                total_direct_up,
+                total_direct_down
+            ),
+            (600, 3100, 200, 800)
+        );
+        // Second ring must not smear prior history into missing seconds (ts=1700000003 was paused)
+        assert!(!ring.frames().iter().any(|f| f.ts == 1_700_000_003));
+
+        // 2. Half-open bucket boundary: [a, b) vs [b, c), writing 7 up / 900 down at exact b,
+        //    plus prior-session history in an earlier bucket before a.
+        let mut conn = Connection::open_in_memory().unwrap();
+        run_migrations(&conn).unwrap();
+        let mut cache = DictCache::load(&conn).unwrap();
+        let (app_id, dom_sub, proxy_id, rule_id, client_id) = {
+            let mut tx = LazyDictTx::new(&conn);
+            let a = cache
+                .get_or_insert_app(&mut tx, "Safari", "Safari", None, None, None)
+                .unwrap();
+            let d = cache
+                .get_or_insert_domain(&mut tx, "sub.example.test", "example.test", false)
+                .unwrap();
+            let p = cache
+                .get_or_insert_proxy(&mut tx, "Proxy > HK-01", "HK-01", "Proxy", 1)
+                .unwrap();
+            let r = cache
+                .get_or_insert_rule(
+                    &mut tx,
+                    "DOMAIN-SUFFIX,example.test",
+                    "DOMAIN-SUFFIX",
+                    "example.test",
+                )
+                .unwrap();
+            let c = cache.get_or_insert_client(&mut tx, "127.0.0.1").unwrap();
+            tx.commit().unwrap();
+            (a.id, d, p, r, c)
+        };
+
+        let a = 1_750_000_020i64 - (1_750_000_020i64 % 3600); // exact hour boundary
+        let b = a + 300; // 5 minutes later (exact boundary between adjacent buckets)
+        let c = b + 300; // 5 minutes after b
+        let prior_ts = a - 3600; // prior session 1 hour before a
+
+        // Prior session history (must NOT leak into [a, c))
+        conn.execute(
+            "INSERT INTO stats_minute
+             (bucket_ts, app_id, domain_id, proxy_id, rule_id, client_id, protocol, up_bytes, down_bytes, conn_count)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, 1, 50000, 90000, 10)",
+            params![prior_ts, app_id, dom_sub, proxy_id, rule_id, client_id],
+        )
+        .unwrap();
+        // Exact boundary event at b: 7 up, 900 down
+        conn.execute(
+            "INSERT INTO stats_minute
+             (bucket_ts, app_id, domain_id, proxy_id, rule_id, client_id, protocol, up_bytes, down_bytes, conn_count)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, 1, 7, 900, 1)",
+            params![b, app_id, dom_sub, proxy_id, rule_id, client_id],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO coverage_segments (start_ts, end_ts, state, reason)
+             VALUES (?1, ?2, 1, '')",
+            params![prior_ts, c],
+        )
+        .unwrap();
+
+        let tz = FixedTz(0);
+        let plan = resolve_time_plan_with_tz(
+            &tz,
+            &RangeIntent::Explicit {
+                start_ts: a,
+                end_ts: c,
+            },
+            None,
+            &CompareConfig::default(),
+            c + 60,
+            7,
+            90,
+        )
+        .unwrap();
+        let req = HistoryOverviewRequest {
+            intent: RangeIntent::Explicit {
+                start_ts: a,
+                end_ts: c,
+            },
+            zoom: None,
+            compare: CompareConfig::default(),
+            anchor_ts: Some(c + 60),
+            filter: HistoryDimensionFilter {
+                traffic_scope: Some("proxy".to_string()),
+                ..Default::default()
+            },
+            domain_mode: "root".to_string(),
+            proxy_mode: "exit".to_string(),
+            page_size: Some(100),
+            app_sort: None,
+            domain_sort: None,
+            proxy_sort: None,
+            rule_sort: None,
+        };
+        let live_cov = LiveCoverageSnapshot::default();
+        let snap =
+            query_history_overview_with_plan(&mut conn, &plan, &req, &live_cov, 0, 7, 90, false)
+                .unwrap();
+
+        // Period total sees 7 up / 900 down exactly once (prior-session history excluded)
+        assert_eq!((snap.totals.proxy_up, snap.totals.proxy_down), (7, 900));
+
+        // Bucket inspection on [a, b) MUST NOT see the event at b
+        let insp_ab = inspect_bucket_from_sqlite(
+            &mut conn,
+            &BucketInspectRequest {
+                start_ts: a,
+                end_ts: b,
+                parent_start_ts: Some(a),
+                parent_end_ts: Some(c),
+                filter: req.filter.clone(),
+                domain_mode: "root".to_string(),
+                proxy_mode: "exit".to_string(),
+                prefer_live_ring: false,
+                anchor_ts: Some(c + 60),
+            },
+            &live_cov,
+            0,
+            7,
+            90,
+        )
+        .unwrap();
+        assert_eq!(
+            (insp_ab.up_bytes, insp_ab.down_bytes, insp_ab.total_bytes),
+            (0, 0, 0)
+        );
+
+        // Bucket inspection on [b, c) MUST see 7 up / 900 down
+        let insp_bc = inspect_bucket_from_sqlite(
+            &mut conn,
+            &BucketInspectRequest {
+                start_ts: b,
+                end_ts: c,
+                parent_start_ts: Some(a),
+                parent_end_ts: Some(c),
+                filter: req.filter.clone(),
+                domain_mode: "root".to_string(),
+                proxy_mode: "exit".to_string(),
+                prefer_live_ring: false,
+                anchor_ts: Some(c + 60),
+            },
+            &live_cov,
+            0,
+            7,
+            90,
+        )
+        .unwrap();
+        assert_eq!(
+            (insp_bc.up_bytes, insp_bc.down_bytes, insp_bc.total_bytes),
+            (7, 900, 907)
+        );
+
+        // Drilldown on [a, b) sees empty; drilldown on [b, c) sees sub.example.test with (7, 900)
+        let make_tf = |start_ts: i64, end_ts: i64| TrafficFilter {
+            sorts: crate::db::query::RankSorts::default(),
+            start_ts,
+            end_ts,
+            only_proxy: true,
+            traffic_scope: Some("proxy".to_string()),
+            protocol: None,
+            include_apps: Vec::new(),
+            exclude_apps: Vec::new(),
+            include_processes: Vec::new(),
+            exclude_processes: Vec::new(),
+            include_domains: Vec::new(),
+            exclude_domains: Vec::new(),
+            include_exit_nodes: Vec::new(),
+            exclude_exit_nodes: Vec::new(),
+            include_entry_groups: Vec::new(),
+            include_rules: Vec::new(),
+            include_keywords: Vec::new(),
+            exclude_keywords: Vec::new(),
+        };
+        let f_ab = make_tf(a, b);
+        let children_ab = query_domain_children(&mut conn, &f_ab, "example.test", 7, 90).unwrap();
+        assert!(children_ab.is_empty());
+
+        let f_bc = make_tf(b, c);
+        let children_bc = query_domain_children(&mut conn, &f_bc, "example.test", 7, 90).unwrap();
+        assert_eq!(children_bc.len(), 1);
+        assert_eq!(children_bc[0].name, "sub.example.test");
+        assert_eq!(
+            (children_bc[0].up_bytes, children_bc[0].down_bytes),
+            (7, 900)
+        );
+
+        // Extended window [prior_ts, c) includes prior-session history exactly once
+        let wide_plan = resolve_time_plan_with_tz(
+            &tz,
+            &RangeIntent::Explicit {
+                start_ts: prior_ts,
+                end_ts: c,
+            },
+            None,
+            &CompareConfig::default(),
+            c + 60,
+            7,
+            90,
+        )
+        .unwrap();
+        let wide_snap = query_history_overview_with_plan(
+            &mut conn,
+            &wide_plan,
+            &HistoryOverviewRequest {
+                intent: RangeIntent::Explicit {
+                    start_ts: prior_ts,
+                    end_ts: c,
+                },
+                ..req
+            },
+            &live_cov,
+            0,
+            7,
+            90,
+            false,
+        )
+        .unwrap();
+        assert_eq!(
+            (wide_snap.totals.proxy_up, wide_snap.totals.proxy_down),
+            (50_007, 90_900)
+        );
+    }
 }

@@ -89,6 +89,11 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
             guard let self else { return }
             self.model.appearanceController.applyWindowAppearance(req, to: self.windowCoordinator.window)
         }
+        model.onLanguageChanged = { [weak self] _ in
+            guard let self else { return }
+            self.installMainMenu()
+            self.windowCoordinator.updateWindowTitle()
+        }
         model.onShutdownVetoed = { [weak self] _ in
             self?.windowCoordinator.showMainWindow(navigateTo: "repair")
         }
@@ -178,37 +183,140 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func installMainMenu() {
+        let s = model.strings
+        let isEn = s.isEn
         let mainMenu = NSMenu()
+
+        // 1. App Menu
         let appItem = NSMenuItem()
         mainMenu.addItem(appItem)
         let appMenu = NSMenu(title: "Pico")
-        appMenu.addItem(
-            withTitle: "Quit Pico",
-            action: #selector(NSApplication.terminate(_:)),
+        let privacyItem = NSMenuItem(
+            title: s.t("privacy.toggle"),
+            action: #selector(menuTogglePrivacyMode),
+            keyEquivalent: "p"
+        )
+        privacyItem.keyEquivalentModifierMask = [.command, .shift]
+        privacyItem.target = self
+        appMenu.addItem(privacyItem)
+        appMenu.addItem(.separator())
+        let quitItem = NSMenuItem(
+            title: s.t("menu.quit"),
+            action: #selector(menuGracefulQuit),
             keyEquivalent: "q"
         )
+        quitItem.target = self
+        appMenu.addItem(quitItem)
         appItem.submenu = appMenu
 
+        // 2. File / Window Menu
         let fileItem = NSMenuItem()
         mainMenu.addItem(fileItem)
-        let fileMenu = NSMenu(title: "Window")
-        fileMenu.addItem(
-            withTitle: "Close Window",
+        let fileMenu = NSMenu(title: isEn ? "Window" : "窗口")
+        let openItem = NSMenuItem(
+            title: s.t("menu.openMain"),
+            action: #selector(menuOpenMainWindow),
+            keyEquivalent: "o"
+        )
+        openItem.target = self
+        fileMenu.addItem(openItem)
+
+        let closeItem = NSMenuItem(
+            title: isEn ? "Close Window" : "关闭窗口",
             action: #selector(NSWindow.performClose(_:)),
             keyEquivalent: "w"
         )
+        fileMenu.addItem(closeItem)
         fileItem.submenu = fileMenu
 
+        // 3. Edit Menu (preserve standard Cut / Copy / Paste / Select All)
         let editItem = NSMenuItem()
         mainMenu.addItem(editItem)
-        let editMenu = NSMenu(title: "Edit")
-        editMenu.addItem(withTitle: "Cut", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
-        editMenu.addItem(withTitle: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
-        editMenu.addItem(withTitle: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
-        editMenu.addItem(withTitle: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+        let editMenu = NSMenu(title: isEn ? "Edit" : "编辑")
+        editMenu.addItem(withTitle: isEn ? "Cut" : "剪切", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
+        editMenu.addItem(withTitle: isEn ? "Copy" : "拷贝", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+        editMenu.addItem(withTitle: isEn ? "Paste" : "粘贴", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+        editMenu.addItem(withTitle: isEn ? "Select All" : "全选", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
         editItem.submenu = editMenu
 
+        // 4. View / Navigation Menu (⌘K, ⌘\, Repair entry)
+        let viewItem = NSMenuItem()
+        mainMenu.addItem(viewItem)
+        let viewMenu = NSMenu(title: isEn ? "View" : "显示")
+
+        let paletteItem = NSMenuItem(
+            title: isEn ? "Command Palette…" : "命令面板…",
+            action: #selector(menuToggleCommandPalette),
+            keyEquivalent: "k"
+        )
+        paletteItem.target = self
+        viewMenu.addItem(paletteItem)
+
+        let sidebarItem = NSMenuItem(
+            title: isEn ? "Toggle Sidebar" : "切换侧边栏",
+            action: #selector(menuToggleSidebar),
+            keyEquivalent: "\\"
+        )
+        sidebarItem.target = self
+        viewMenu.addItem(sidebarItem)
+
+        viewMenu.addItem(.separator())
+
+        let shortcuts: [(PicoRoute, String)] = [(.overview, "1"), (.connections, "2"), (.audit, "4"), (.settings, ",")]
+        for (route, key) in shortcuts {
+            let item = NSMenuItem(title: s.t(route.localizationKey), action: #selector(menuNavigate(_:)), keyEquivalent: key)
+            item.target = self
+            item.representedObject = route.rawValue
+            viewMenu.addItem(item)
+        }
+        viewMenu.addItem(.separator())
+        let repairItem = NSMenuItem(
+            title: s.t("menu.openRepair"),
+            action: #selector(menuOpenRepair),
+            keyEquivalent: ""
+        )
+        repairItem.target = self
+        viewMenu.addItem(repairItem)
+
+        viewItem.submenu = viewMenu
+
         NSApp.mainMenu = mainMenu
+    }
+
+    @objc private func menuToggleCommandPalette() {
+        if windowCoordinator.window == nil {
+            windowCoordinator.showMainWindow()
+        }
+        model.workspaceStore.isCommandPalettePresented.toggle()
+    }
+
+    @objc private func menuNavigate(_ sender: NSMenuItem) {
+        guard let route = sender.representedObject as? String, windowCoordinator.window?.attachedSheet == nil else { return }
+        model.workspaceStore.isCommandPalettePresented = false
+        model.workspaceStore.closeInspector()
+        windowCoordinator.showMainWindow(navigateTo: route)
+    }
+
+    @objc private func menuToggleSidebar() {
+        model.workspaceStore.toggleSidebar()
+    }
+
+    @objc private func menuOpenMainWindow() {
+        windowCoordinator.showMainWindow()
+    }
+
+    @objc private func menuOpenRepair() {
+        windowCoordinator.showMainWindow(navigateTo: "repair")
+    }
+
+    @objc private func menuTogglePrivacyMode() {
+        Task { @MainActor [weak self] in
+            await self?.model.togglePrivacyMode()
+        }
+    }
+
+    @objc private func menuGracefulQuit() {
+        terminationCoordinator?.requestUserQuit()
     }
 
     public func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {

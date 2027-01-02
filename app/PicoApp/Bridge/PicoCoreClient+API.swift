@@ -284,6 +284,15 @@ extension PicoCoreClient {
         )
     }
 
+    public func getHistoryOverview(_ request: HistoryOverviewRequest) async throws -> HistoryOverviewSnapshot {
+        try await invokeJSON(
+            operation: "getHistoryOverview",
+            input: request,
+            policy: .cancellable(seconds: 20),
+            cFn: pico_get_history_overview
+        )
+    }
+
     public func getHistoryDimensionPage(_ params: JSONValue) async throws -> JSONValue {
         try await invokeJSON(
             operation: "getHistoryDimensionPage",
@@ -293,10 +302,28 @@ extension PicoCoreClient {
         )
     }
 
+    public func getHistoryDimensionPage(_ request: HistoryDimensionPageRequest) async throws -> RankedDimensionPage {
+        try await invokeJSON(
+            operation: "getHistoryDimensionPage",
+            input: request,
+            policy: .cancellable(seconds: 20),
+            cFn: pico_get_history_dimension_page
+        )
+    }
+
     public func inspectTimeBucket(_ params: JSONValue) async throws -> JSONValue {
         try await invokeJSON(
             operation: "inspectTimeBucket",
             input: params,
+            policy: .cancellable(seconds: 15),
+            cFn: pico_inspect_time_bucket
+        )
+    }
+
+    public func inspectTimeBucket(_ request: BucketInspectRequest) async throws -> BucketInspectionDto {
+        try await invokeJSON(
+            operation: "inspectTimeBucket",
+            input: request,
             policy: .cancellable(seconds: 15),
             cFn: pico_inspect_time_bucket
         )
@@ -322,6 +349,15 @@ extension PicoCoreClient {
         )
     }
 
+    public func getEntityProfile(_ request: EntityProfileRequest) async throws -> EntityProfileResponse {
+        try await invokeJSON(
+            operation: "getEntityProfile",
+            input: request,
+            policy: .cancellable(seconds: 15),
+            cFn: pico_get_entity_profile
+        )
+    }
+
     public func getRoutingAudit(_ params: JSONValue) async throws -> JSONValue {
         try await invokeJSON(
             operation: "getRoutingAudit",
@@ -331,7 +367,25 @@ extension PicoCoreClient {
         )
     }
 
+    public func getRoutingAudit(_ request: RoutingAuditRequest) async throws -> RoutingAuditResponse {
+        try await invokeJSON(
+            operation: "getRoutingAudit",
+            input: request,
+            policy: .cancellable(seconds: 20),
+            cFn: pico_get_routing_audit
+        )
+    }
+
     public func getRoutingAuditDetail(_ params: JSONValue) async throws -> JSONValue {
+        try await invokeJSON(
+            operation: "getRoutingAuditDetail",
+            input: params,
+            policy: .cancellable(seconds: 15),
+            cFn: pico_get_routing_audit_detail
+        )
+    }
+
+    public func getRoutingAuditDetail(_ params: RoutingAuditDetailParams) async throws -> AuditDetailResponse {
         try await invokeJSON(
             operation: "getRoutingAuditDetail",
             input: params,
@@ -349,7 +403,25 @@ extension PicoCoreClient {
         )
     }
 
+    public func getDomainChildren(_ params: DomainChildrenParams) async throws -> [RankItem] {
+        try await invokeJSON(
+            operation: "getDomainChildren",
+            input: params,
+            policy: .cancellable(seconds: 15),
+            cFn: pico_get_domain_children
+        )
+    }
+
     public func getAppProcesses(_ params: JSONValue) async throws -> [RankItem] {
+        try await invokeJSON(
+            operation: "getAppProcesses",
+            input: params,
+            policy: .cancellable(seconds: 15),
+            cFn: pico_get_app_processes
+        )
+    }
+
+    public func getAppProcesses(_ params: AppProcessesParams) async throws -> [RankItem] {
         try await invokeJSON(
             operation: "getAppProcesses",
             input: params,
@@ -943,7 +1015,7 @@ extension PicoCoreClient {
         )
     }
 
-    public func resolveSavedViewChips(_ chips: [SavedFilterChip]) async throws -> JSONValue {
+    public func resolveSavedViewChips(_ chips: [SavedFilterChip]) async throws -> ResolvedSavedViewChipsDto {
         try await invokeJSON(
             operation: "resolveSavedViewChips",
             input: ChipsPayload(chips: chips),

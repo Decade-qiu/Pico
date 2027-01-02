@@ -9,6 +9,7 @@ public final class PicoAppModel: ObservableObject {
     public let sessionStore: WindowSessionStore
     public let appearanceController: AppearanceController
     public let shellCoordinator: ShellCoordinator
+    public let workspaceStore: WorkspaceStore
     @Published public private(set) var loginItemController: LoginItemController
 
     @Published public private(set) var dataRoot: String = ""
@@ -33,19 +34,26 @@ public final class PicoAppModel: ObservableObject {
     private var sensitiveStateGeneration: UInt64 = 0
     public var onTraySnapshotChanged: ((TraySnapshot) -> Void)?
     public var onAppearanceChanged: ((WindowAppearanceRequest) -> Void)?
+    public var onLanguageChanged: ((String) -> Void)?
     public var onShutdownVetoed: ((String) -> Void)?
 
     public init(
         client: PicoCoreClient = PicoCoreClient(),
         sessionStore: WindowSessionStore = WindowSessionStore(),
         appearanceController: AppearanceController = AppearanceController(),
-        shellCoordinator: ShellCoordinator = ShellCoordinator()
+        shellCoordinator: ShellCoordinator = ShellCoordinator(),
+        workspaceStore: WorkspaceStore = WorkspaceStore()
     ) {
         self.client = client
         self.sessionStore = sessionStore
         self.appearanceController = appearanceController
         self.shellCoordinator = shellCoordinator
+        self.workspaceStore = workspaceStore
         self.loginItemController = LoginItemController(allowRealService: false)
+    }
+
+    public var iconsDirectoryURL: URL {
+        URL(fileURLWithPath: dataRoot, isDirectory: true).appendingPathComponent("icons", isDirectory: true)
     }
 
     public var language: String {
@@ -64,7 +72,6 @@ public final class PicoAppModel: ObservableObject {
         self.activeHandle = initResult.handle
         self.dataRoot = initResult.dataRoot
         self.capabilities = initResult.capabilities
-        self.settings = initResult.settings
         self.coreStatus = initResult.coreStatus
         self.sysProxyStatus = initResult.sysproxyStatus
         self.traySnapshot = initResult.traySnapshot
@@ -73,16 +80,7 @@ public final class PicoAppModel: ObservableObject {
         if !initResult.settings.privacyMode, !initResult.settings.controllerUrl.isEmpty {
             self.externalControllerInput = initResult.settings.controllerUrl
         }
-        if initResult.settings.privacyMode {
-            clearSensitiveUIState()
-        }
-
-        let req = WindowAppearanceRequest(
-            appearanceMode: initResult.settings.appearanceMode,
-            themeId: initResult.settings.themeId,
-            vibrancy: initResult.settings.vibrancy
-        )
-        onAppearanceChanged?(req)
+        applySettings(initResult.settings, forceAppearanceRefresh: true, forceLanguageRefresh: true)
         onTraySnapshotChanged?(initResult.traySnapshot)
 
         Task { [weak self] in
@@ -96,6 +94,56 @@ public final class PicoAppModel: ObservableObject {
         }
 
         startEventLoop()
+    }
+
+    /// Unified settings application entry point shared by `bootstrap`, `settingsChanged`,
+    /// `patchSettings`, and `refreshAll` so privacy, language, and appearance updates stay atomic.
+    public func applySettings(
+        _ updated: AppSettings,
+        forceAppearanceRefresh: Bool = false,
+        forceLanguageRefresh: Bool = false
+    ) {
+        let prev = settings
+        let prevPrivacy = prev?.privacyMode
+        let prevLanguage = prev?.language
+        let appearanceDiffered = forceAppearanceRefresh
+            || prev == nil
+            || prev?.appearanceMode != updated.appearanceMode
+            || prev?.themeId != updated.themeId
+            || prev?.accentId != updated.accentId
+            || prev?.chartPaletteId != updated.chartPaletteId
+            || prev?.vibrancy != updated.vibrancy
+
+        self.settings = updated
+
+        if prevPrivacy != nil && prevPrivacy != updated.privacyMode {
+            shellCoordinator.iconLoader.invalidateForPrivacyToggle()
+            if updated.privacyMode {
+                clearSensitiveUIState()
+                sessionStore.scrubForPrivacy()
+            }
+            workspaceStore.notifyPrivacyChanged(enabled: updated.privacyMode)
+        } else if updated.privacyMode {
+            clearSensitiveUIState()
+            sessionStore.scrubForPrivacy()
+        }
+
+        if forceLanguageRefresh || (prevLanguage != nil && prevLanguage != updated.language) {
+            workspaceStore.notifyLanguageChanged(updated.language)
+            onLanguageChanged?(updated.language)
+        }
+
+        if appearanceDiffered {
+            let req = WindowAppearanceRequest(
+                appearanceMode: updated.appearanceMode,
+                themeId: updated.themeId,
+                vibrancy: updated.vibrancy,
+                accentId: updated.accentId,
+                chartPaletteId: updated.chartPaletteId
+            )
+            appearanceController.applyWindowAppearance(req, to: nil)
+            onAppearanceChanged?(req)
+        }
     }
 
     public func startEventLoop() {
@@ -130,24 +178,9 @@ public final class PicoAppModel: ObservableObject {
         case .sysProxyStateChanged(let status):
             sysProxyStatus = status
         case .settingsChanged(let updated, let loginIntent, let appearanceChanged):
-            let prevPrivacy = settings?.privacyMode
-            settings = updated
-            if prevPrivacy != updated.privacyMode {
-                shellCoordinator.iconLoader.invalidateForPrivacyToggle()
-                if updated.privacyMode {
-                    clearSensitiveUIState()
-                }
-            }
+            applySettings(updated, forceAppearanceRefresh: appearanceChanged)
             if let loginIntent {
                 loginItemSnapshot = loginItemController.applyDesired(loginIntent)
-            }
-            if appearanceChanged {
-                let req = WindowAppearanceRequest(
-                    appearanceMode: updated.appearanceMode,
-                    themeId: updated.themeId,
-                    vibrancy: updated.vibrancy
-                )
-                onAppearanceChanged?(req)
             }
         case .traySnapshotUpdated(let snapshot):
             traySnapshot = snapshot
@@ -157,6 +190,7 @@ public final class PicoAppModel: ObservableObject {
         case .shutdownVetoed(let reason, _, _):
             shutdownVetoReason = reason
             activePage = "repair"
+            workspaceStore.transition(to: .repair)
             onShutdownVetoed?(reason)
         case .profilesUpdated, .unknown:
             break
@@ -173,10 +207,7 @@ public final class PicoAppModel: ObservableObject {
             self.coreStatus = try await st
             self.sysProxyStatus = try await sp
             let loadedSettings = try await cfg
-            self.settings = loadedSettings
-            if loadedSettings.privacyMode {
-                clearSensitiveUIState()
-            }
+            applySettings(loadedSettings)
             let snap = try await tray
             self.traySnapshot = snap
             onTraySnapshotChanged?(snap)
@@ -253,6 +284,7 @@ public final class PicoAppModel: ObservableObject {
             sysProxyStatus = updated
             if updated.conflict?.kind == "pac_conflict" {
                 activePage = "repair"
+                workspaceStore.transition(to: .repair)
             }
             if let snap = try? await client.getTraySnapshot() {
                 traySnapshot = snap
@@ -268,6 +300,7 @@ public final class PicoAppModel: ObservableObject {
                     onTraySnapshotChanged?(snap)
                 }
                 activePage = "repair"
+                workspaceStore.transition(to: .repair)
                 if sysProxyStatus?.conflict?.kind != "pac_conflict" {
                     bannerError = err.localizedMessage(language: language, privacyMode: privacyMode)
                 }
@@ -355,7 +388,7 @@ public final class PicoAppModel: ObservableObject {
         } catch {}
     }
 
-    public func testExternalController() async {
+    public func testExternalController(discovered: Bool = false) async {
         guard !privacyMode else {
             clearSensitiveUIState()
             return
@@ -368,7 +401,7 @@ public final class PicoAppModel: ObservableObject {
                 TestControllerParams(
                     controllerUrl: externalControllerInput,
                     secret: externalSecretInput,
-                    discovered: false
+                    discovered: discovered
                 )
             )
             guard gen == sensitiveStateGeneration, !privacyMode else { return }
@@ -382,21 +415,36 @@ public final class PicoAppModel: ObservableObject {
         }
     }
 
-    public func patchSettings(_ patch: [String: JSONValue]) async {
+    public func patchSettings(_ patch: [String: JSONValue], discovered: Bool = false) async {
         guard let rev = settings?.revision else { return }
-        if patch["privacyMode"]?.boolValue == true {
+        bannerError = nil
+        let enablingPrivacy = patch["privacyMode"]?.boolValue == true
+        if enablingPrivacy {
+            // Immediately invalidate sensitive transient state before awaiting IPC commit
+            shellCoordinator.iconLoader.invalidateForPrivacyToggle()
             clearSensitiveUIState()
+            sessionStore.scrubForPrivacy()
+            workspaceStore.notifyPrivacyChanged(enabled: true)
         }
         do {
             let updated = try await client.saveSettings(
-                SaveSettingsParams(patch: patch, revision: rev, discovered: false)
+                SaveSettingsParams(patch: patch, revision: rev, discovered: discovered)
             )
-            settings = updated
-            if updated.privacyMode {
-                clearSensitiveUIState()
-            }
+            applySettings(updated)
         } catch let err as PicoFFIError {
             bannerError = err.localizedMessage(language: language, privacyMode: privacyMode)
-        } catch {}
+            // Reconcile against authoritative core settings on failure so UI cannot drift
+            if let latest = try? await client.getSettings() {
+                applySettings(latest, forceAppearanceRefresh: true)
+            }
+        } catch {
+            if let latest = try? await client.getSettings() {
+                applySettings(latest, forceAppearanceRefresh: true)
+            }
+        }
+    }
+
+    public func togglePrivacyMode() async {
+        await patchSettings(["privacyMode": .bool(!privacyMode)])
     }
 }

@@ -430,6 +430,48 @@ final class RequestStateMachineAndRaceTests: XCTestCase {
     }
 
     @MainActor
+    func testSettingsPagesSaveNativePreferencesInIsolation() async throws {
+        let (prod, iso, geo) = try makeIsolatedDirs()
+        defer { try? FileManager.default.removeItem(at: prod.deletingLastPathComponent()) }
+
+        let model = PicoAppModel()
+        let initRes = try await model.client.initialize(
+            config: PicoInitConfig(
+                productionRoot: prod.path,
+                overrideDataDir: iso.path,
+                bundleGeoDir: geo.path,
+                isDevHost: true,
+                isTest: true
+            )
+        )
+        model.bootstrap(with: initRes)
+        try await model.client.startBackground()
+
+        var monitor = initRes.settings.monitor
+        monitor.enabled = ["cpu", "memory"]
+        monitor.intervalSec = 3
+        let monitorPatch = try JSONDecoder().decode(JSONValue.self, from: JSONEncoder().encode(monitor))
+        await model.patchSettings(["monitor": monitorPatch])
+        await model.patchSettings(["appearanceMode": .string("dark"), "accentId": .string("orange")])
+        await model.patchSettings(["overviewRefreshSec": .uint(0), "language": .string("en")])
+        await model.patchSettings(["retentionMinuteDays": .int(8), "retentionHourDays": .int(100)])
+        let saved = try await model.client.getSettings()
+        XCTAssertEqual(saved.monitor.enabled, ["cpu", "memory"])
+        XCTAssertEqual(saved.monitor.intervalSec, 3)
+        XCTAssertEqual(saved.appearanceMode, "dark")
+        XCTAssertEqual(saved.accentId, "orange")
+        XCTAssertEqual(saved.overviewRefreshSec, 0)
+        XCTAssertEqual(saved.language, "en")
+        XCTAssertEqual(saved.retentionMinuteDays, 8)
+        XCTAssertEqual(saved.retentionHourDays, 100)
+        _ = try await model.client.getStorageStats()
+        model.stopEventLoop()
+        _ = try await model.client.beginGracefulShutdown(reason: .userQuit)
+        try await model.client.destroy()
+        XCTAssertEqual(PicoCoreClient.realOsWriteCount(), 0)
+    }
+
+    @MainActor
     func testPrivacyModeAndWindowCloseScrubExternalSensitiveInputs() async throws {
         let (prod, iso, geo) = try makeIsolatedDirs()
         defer { try? FileManager.default.removeItem(at: prod.deletingLastPathComponent()) }
@@ -663,6 +705,67 @@ final class RequestStateMachineAndRaceTests: XCTestCase {
         XCTAssertTrue(gotNewSnapshot, "Rapid hide + reopen must deliver new subscription's initial snapshot")
         coord.handleWindowDidClose()
 
+        let outcome = try await model.client.beginGracefulShutdown(reason: .userQuit)
+        XCTAssertTrue(outcome.isCommitted)
+        try await model.client.destroy()
+        XCTAssertEqual(PicoCoreClient.realOsWriteCount(), 0)
+    }
+
+    @MainActor
+    func testT11MidSubscribePageSwitchAndWindowCloseCancelsLateSubIdImmediately() async throws {
+        let (prod, iso, geo) = try makeIsolatedDirs()
+        defer { try? FileManager.default.removeItem(at: prod.deletingLastPathComponent()) }
+
+        let model = PicoAppModel()
+        let initRes = try await model.client.initialize(
+            config: PicoInitConfig(
+                productionRoot: prod.path,
+                overrideDataDir: iso.path,
+                bundleGeoDir: geo.path,
+                isDevHost: true,
+                isTest: true
+            )
+        )
+        model.bootstrap(with: initRes)
+        try await model.client.startBackground()
+
+        let coord = WindowCoordinator(model: model)
+        coord.showMainWindow(navigateTo: "connections")
+        let gen1 = coord.windowGeneration
+
+        // Simulate a subscription completing right AFTER the user switched away from Connections
+        let lateConnSub = try await model.client.subscribeConnectionsView(
+            query: ConnViewQuery(tab: "active", limit: 100)
+        )
+        coord.switchPage(to: .audit)
+        let acceptedAfterSwitch = coord.trackStreamIfStillActive(
+            subId: lateConnSub.subId,
+            expectedGeneration: gen1,
+            expectedRoute: .connections
+        )
+        XCTAssertFalse(acceptedAfterSwitch, "Late subId arriving after route change must be rejected & unsubscribed")
+
+        // Simulate a subscription completing right AFTER window closed
+        let lateWaveSub = try await model.client.subscribeRealtimeWave(includeHistory: false)
+        coord.handleWindowDidClose()
+        let acceptedAfterClose = coord.trackStreamIfStillActive(
+            subId: lateWaveSub.subId,
+            expectedGeneration: gen1,
+            expectedRoute: nil
+        )
+        XCTAssertFalse(acceptedAfterClose, "Late subId arriving after window close must be rejected & unsubscribed")
+        XCTAssertEqual(coord.activeTrackedStreamCount(), 0)
+
+        let deadline = Date().addingTimeInterval(5)
+        while Date() < deadline {
+            let subs = await model.client.activeStreamCount()
+            if subs == 0 { break }
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+        let finalSubs = await model.client.activeStreamCount()
+        XCTAssertEqual(finalSubs, 0, "All late mid-subscribe subIds must be unsubscribed cleanly")
+
+        model.stopEventLoop()
         let outcome = try await model.client.beginGracefulShutdown(reason: .userQuit)
         XCTAssertTrue(outcome.isCommitted)
         try await model.client.destroy()

@@ -7,6 +7,7 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		8CA0617E206F4A7EBC990D96 /* Assets in test resources */ = {isa = PBXBuildFile; fileRef = 8D456F38D29AB5300F2297D8 /* Assets */; };
 		562645181FD71A154EDE5275 /* PicoFFIError.swift */ = {isa = PBXBuildFile; fileRef = A407EB5C1CD4C4EFED8A836B /* PicoFFIError.swift */; };
 		E0F54F543D717573194F7378 /* JSONValue.swift */ = {isa = PBXBuildFile; fileRef = 2DE8F4A52F04B0829B474E80 /* JSONValue.swift */; };
 		ED4B0441AD702114AD7DD488 /* CoreModels.swift */ = {isa = PBXBuildFile; fileRef = 181CE030BCF3D43D3CD378AB /* CoreModels.swift */; };
@@ -37,6 +38,59 @@
 		5A595934C723A416B2083420 /* EndToEndAndFaultTests.swift */ = {isa = PBXBuildFile; fileRef = 7E44A6F3795A8781FEB3DD0B /* EndToEndAndFaultTests.swift */; };
 		6E7B0E2B44F2BEB366080DE2 /* libPicoCoreKit.a */ = {isa = PBXBuildFile; fileRef = 86FD9C813742F92F094D4595 /* libPicoCoreKit.a */; };
 		AFA7487D3C7BA8F2CCEBF215 /* libPicoCoreKit.a */ = {isa = PBXBuildFile; fileRef = 86FD9C813742F92F094D4595 /* libPicoCoreKit.a */; };
+		7E91B3B0E4387062E2C155F6 /* TimeRangeModels.swift */ = {isa = PBXBuildFile; fileRef = 30F034238ED68EED11A8E145 /* TimeRangeModels.swift */; };
+		6CAED803BDCFCD7FC6FF993C /* HistoryModels.swift */ = {isa = PBXBuildFile; fileRef = 4C39283189CA6213CF5EE59F /* HistoryModels.swift */; };
+		9724804FCF5269BE8B94E0FD /* RoutingModels.swift */ = {isa = PBXBuildFile; fileRef = D0AFAD87F1992B5D58FDA75A /* RoutingModels.swift */; };
+		27E1E3CE23C2D29E1E79E905 /* PicoDataService.swift */ = {isa = PBXBuildFile; fileRef = E7EB3184891C36200855EC62 /* PicoDataService.swift */; };
+		9E60600AFBEEFF655AF2DD10 /* RequestChannel.swift */ = {isa = PBXBuildFile; fileRef = BD2D1F8D67260BAD0D6EDF23 /* RequestChannel.swift */; };
+		2C397B02F5F7766E1C0CC589 /* WorkspaceStore.swift */ = {isa = PBXBuildFile; fileRef = 12FD004D40ED1B02F469E9C4 /* WorkspaceStore.swift */; };
+		2FD510A6158BDB3DFC3CBB51 /* CoreStatusView.swift */ = {isa = PBXBuildFile; fileRef = 1561993A08D3F1B651EB0583 /* CoreStatusView.swift */; };
+		01DD32BFEECDA17D21000103 /* ConnectionSettingsView.swift */ = {isa = PBXBuildFile; fileRef = 01DD32BFEECDA17D21000203 /* ConnectionSettingsView.swift */; };
+		01DD32BFEECDA17D21000102 /* MenuBarSettingsView.swift */ = {isa = PBXBuildFile; fileRef = 01DD32BFEECDA17D21000202 /* MenuBarSettingsView.swift */; };
+		01DD32BFEECDA17D21000101 /* StorageSettingsView.swift */ = {isa = PBXBuildFile; fileRef = 01DD32BFEECDA17D21000201 /* StorageSettingsView.swift */; };
+		01DD32BFEECDA17D21000100 /* SettingsView.swift */ = {isa = PBXBuildFile; fileRef = 01DD32BFEECDA17D21000200 /* SettingsView.swift */; };
+		3E23FA51D904B322CE48D425 /* TestDoubles.swift */ = {isa = PBXBuildFile; fileRef = 30C246E5B3900153B849CA4F /* TestDoubles.swift */; };
+		33F7450AFD989DCC4E00DE1C /* TrafficContractTests.swift */ = {isa = PBXBuildFile; fileRef = E677CC30B4DFB7B6F2D8DFD8 /* TrafficContractTests.swift */; };
+		7B09C0CA09EC94197622BFE8 /* PicoTheme.swift */ = {isa = PBXBuildFile; fileRef = 46F8539E9396D34501A4F042 /* PicoTheme.swift */; };
+		4B1FED914E06F3D418454688 /* PicoTypography.swift */ = {isa = PBXBuildFile; fileRef = 4C3375EA5842431AD205944C /* PicoTypography.swift */; };
+		ED00CC9535E7F6AFCB79AD12 /* TrafficFormatters.swift */ = {isa = PBXBuildFile; fileRef = D85DE0A9903C32A20B2A4479 /* TrafficFormatters.swift */; };
+		B36EC4E1D0F53DC611A709FF /* PrivacyRedaction.swift */ = {isa = PBXBuildFile; fileRef = 1DB166CA3BA4EDD156CDF1E1 /* PrivacyRedaction.swift */; };
+		D09240C6F4391A91392A532E /* LocalizationCatalog.swift */ = {isa = PBXBuildFile; fileRef = 6596468EB2085EDF7B0A46DA /* LocalizationCatalog.swift */; };
+		B74A9617D6866B29F4EC5A9A /* ThemeLocalizationPrivacyTests.swift */ = {isa = PBXBuildFile; fileRef = C7F414B2B3BC43D8E3C0DD8B /* ThemeLocalizationPrivacyTests.swift */; };
+		7F907E53790A18A3F17BE945 /* ChartGeometry.swift */ = {isa = PBXBuildFile; fileRef = AC5C414A7A9F3426AD086FCB /* ChartGeometry.swift */; };
+		4F919A5F5FC9B84707C2CD43 /* WaveStore.swift */ = {isa = PBXBuildFile; fileRef = EBB993D80C013D15FC4616D7 /* WaveStore.swift */; };
+		9BABE53A58B9B82274C3960B /* RealtimeWaveView.swift */ = {isa = PBXBuildFile; fileRef = A07B2FE28CECF4EB71FF9D48 /* RealtimeWaveView.swift */; };
+		21A7E53FB9283D5664C6EADA /* TimeSeriesChartView.swift */ = {isa = PBXBuildFile; fileRef = A0390EB61838C44585836229 /* TimeSeriesChartView.swift */; };
+		D1B667B6820D246700587689 /* ChartGeometryTests.swift */ = {isa = PBXBuildFile; fileRef = AE7F7F7C375D14697D8AC15B /* ChartGeometryTests.swift */; };
+		FCE1BDCC1EF4D3A61826F07F /* NativeDataTable.swift */ = {isa = PBXBuildFile; fileRef = 44A28E2C9D164532C6692593 /* NativeDataTable.swift */; };
+		E521FE0FD9AE0913EC2E4B2E /* NativeDataTableTests.swift */ = {isa = PBXBuildFile; fileRef = 93706824B9579E1E495ED8E8 /* NativeDataTableTests.swift */; };
+		26D6ADA77F3A82563934C501 /* TimeRangePickerModel.swift */ = {isa = PBXBuildFile; fileRef = CFD4DC694D0AD2A03F0BB826 /* TimeRangePickerModel.swift */; };
+		1847777FE6ED3C2A0FB56E6F /* TimeRangePickerView.swift */ = {isa = PBXBuildFile; fileRef = 6A4E6C750134DDAD75779106 /* TimeRangePickerView.swift */; };
+		ECDA181659B80C470C59D200 /* TrafficFilterPopover.swift */ = {isa = PBXBuildFile; fileRef = E00418FDB42F2AF5D393C4AE /* TrafficFilterPopover.swift */; };
+		7CC4D12C2A781D3F4AEAAFCF /* CommandPalettePanel.swift */ = {isa = PBXBuildFile; fileRef = 0AA89EDAD05C22AF7F472DC5 /* CommandPalettePanel.swift */; };
+		65A34E9BF9D4DA3808BCF726 /* AppIconView.swift */ = {isa = PBXBuildFile; fileRef = BEA3D6FCD0B1B9B71B8EA908 /* AppIconView.swift */; };
+		15A2024E7F17BD4B9A70A3A6 /* CopyRuleMenu.swift */ = {isa = PBXBuildFile; fileRef = B0A97CD961D03C7F544AF3E5 /* CopyRuleMenu.swift */; };
+		6B52D7546309EF8CB183F0F6 /* TimeRangePickerTests.swift */ = {isa = PBXBuildFile; fileRef = 34DC8955328634B7FA7F6093 /* TimeRangePickerTests.swift */; };
+		11DBD43ADD00490430361390 /* OverviewStore.swift */ = {isa = PBXBuildFile; fileRef = CF758086C33CF24C8662E659 /* OverviewStore.swift */; };
+		17432FE7AC6A6530B282C3AF /* OverviewExport.swift */ = {isa = PBXBuildFile; fileRef = D15F1D59AE574E8C863B4A4A /* OverviewExport.swift */; };
+		4B10B06B7C11A9C9D603FDB6 /* OverviewSubpanels.swift */ = {isa = PBXBuildFile; fileRef = A7EA0D31CB2F1DA82F52D39F /* OverviewSubpanels.swift */; };
+		E50706CAC5884F2F248742A1 /* OverviewView.swift */ = {isa = PBXBuildFile; fileRef = CEA301E9A369B10498271A2B /* OverviewView.swift */; };
+		44B6EE56B7E9412FB8998301 /* OverviewStoreTests.swift */ = {isa = PBXBuildFile; fileRef = F1CB8C36BF22C6136D9D8B38 /* OverviewStoreTests.swift */; };
+		8FA3FBC67F336673CAE685DC /* RankingAndExportTests.swift */ = {isa = PBXBuildFile; fileRef = BFF02E49557FD5329FDEB340 /* RankingAndExportTests.swift */; };
+		76FF5E6CDF8B68DA87157E89 /* EntityProfileStore.swift */ = {isa = PBXBuildFile; fileRef = 1C6DB0EDA5CC63A016337DBE /* EntityProfileStore.swift */; };
+		3DF91BF4B55E89B93BB7B84F /* EntityProfileInspectorView.swift */ = {isa = PBXBuildFile; fileRef = BA387622A6C5E89287FD5F1A /* EntityProfileInspectorView.swift */; };
+		13013C1F439592D0A7E41E04 /* RoutingAuditStore.swift */ = {isa = PBXBuildFile; fileRef = B8B1B674B4A5BAD0A6733EE2 /* RoutingAuditStore.swift */; };
+		E83D88CD6849954EF17C914F /* RoutingAuditView.swift */ = {isa = PBXBuildFile; fileRef = 0E70DC849F1473C4365963DD /* RoutingAuditView.swift */; };
+		2F36778328F4DBBDB95D1F9A /* EntityAndAuditTests.swift */ = {isa = PBXBuildFile; fileRef = 9AA0156111228A5FF9A95A6E /* EntityAndAuditTests.swift */; };
+		81BF23D3FA9015CE8AD85F6E /* ConnectionsStore.swift */ = {isa = PBXBuildFile; fileRef = EC0F8742B927ECE37DBF55D0 /* ConnectionsStore.swift */; };
+		3090BBC4536AFFFE29F1F4F1 /* ConnectionsView.swift */ = {isa = PBXBuildFile; fileRef = 46C5FB4AA458F132A2B8B4AE /* ConnectionsView.swift */; };
+		0E82486A206DE2D0221855E4 /* LogsStore.swift */ = {isa = PBXBuildFile; fileRef = 1C10B60777DBD44C5F75D077 /* LogsStore.swift */; };
+		92B6D5CE39521F9FA552BF9B /* LogsView.swift */ = {isa = PBXBuildFile; fileRef = 8741BB55A7EEA5B1B666E71A /* LogsView.swift */; };
+		F9E724B54EEA6094B3645F8A /* ConnectionsStoreTests.swift */ = {isa = PBXBuildFile; fileRef = 1F19EA5139E37399E7048E5B /* ConnectionsStoreTests.swift */; };
+		935CC4E45E33AB3A4EC9280B /* LogSessionTests.swift */ = {isa = PBXBuildFile; fileRef = 75D4EC2AE2E9A8E27063BC5B /* LogSessionTests.swift */; };
+		2BDF4731FF805B875ADFCE30 /* WindowPagesController.swift */ = {isa = PBXBuildFile; fileRef = 932FC44017D84DA189B5AE32 /* WindowPagesController.swift */; };
+		7AA2690BB98EA313D0D250D5 /* PicoChromeControls.swift */ = {isa = PBXBuildFile; fileRef = 35ECC010A897CE091F02C5B0 /* PicoChromeControls.swift */; };
+		C38AB3543D20996638932373 /* VisualSnapshotTests.swift */ = {isa = PBXBuildFile; fileRef = 1A17B0A179AF8DAC6ECF2544 /* VisualSnapshotTests.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -83,6 +137,59 @@
 		86FD9C813742F92F094D4595 /* libPicoCoreKit.a */ = {isa = PBXFileReference; explicitFileType = archive.ar; includeInIndex = 0; path = libPicoCoreKit.a; sourceTree = BUILT_PRODUCTS_DIR; };
 		E2B104D892DCB8D70BBCC69A /* Pico.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Pico.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		17732CC43A7DF928D33383D5 /* PicoAppTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = PicoAppTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		30F034238ED68EED11A8E145 /* TimeRangeModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "TimeRangeModels.swift"; path = "PicoApp/Bridge/Models/TimeRangeModels.swift"; sourceTree = "<group>"; };
+		4C39283189CA6213CF5EE59F /* HistoryModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "HistoryModels.swift"; path = "PicoApp/Bridge/Models/HistoryModels.swift"; sourceTree = "<group>"; };
+		D0AFAD87F1992B5D58FDA75A /* RoutingModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "RoutingModels.swift"; path = "PicoApp/Bridge/Models/RoutingModels.swift"; sourceTree = "<group>"; };
+		E7EB3184891C36200855EC62 /* PicoDataService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "PicoDataService.swift"; path = "PicoApp/Bridge/PicoDataService.swift"; sourceTree = "<group>"; };
+		BD2D1F8D67260BAD0D6EDF23 /* RequestChannel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "RequestChannel.swift"; path = "PicoApp/Stores/RequestChannel.swift"; sourceTree = "<group>"; };
+		12FD004D40ED1B02F469E9C4 /* WorkspaceStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "WorkspaceStore.swift"; path = "PicoApp/Stores/WorkspaceStore.swift"; sourceTree = "<group>"; };
+		1561993A08D3F1B651EB0583 /* CoreStatusView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "CoreStatusView.swift"; path = "PicoApp/Features/CoreStatusView.swift"; sourceTree = "<group>"; };
+		01DD32BFEECDA17D21000203 /* ConnectionSettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "ConnectionSettingsView.swift"; path = "PicoApp/Features/Settings/ConnectionSettingsView.swift"; sourceTree = "<group>"; };
+		01DD32BFEECDA17D21000202 /* MenuBarSettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "MenuBarSettingsView.swift"; path = "PicoApp/Features/Settings/MenuBarSettingsView.swift"; sourceTree = "<group>"; };
+		01DD32BFEECDA17D21000201 /* StorageSettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "StorageSettingsView.swift"; path = "PicoApp/Features/Settings/StorageSettingsView.swift"; sourceTree = "<group>"; };
+		01DD32BFEECDA17D21000200 /* SettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "SettingsView.swift"; path = "PicoApp/Features/Settings/SettingsView.swift"; sourceTree = "<group>"; };
+		30C246E5B3900153B849CA4F /* TestDoubles.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "TestDoubles.swift"; path = "PicoAppTests/TestDoubles.swift"; sourceTree = "<group>"; };
+		E677CC30B4DFB7B6F2D8DFD8 /* TrafficContractTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "TrafficContractTests.swift"; path = "PicoAppTests/TrafficContractTests.swift"; sourceTree = "<group>"; };
+		46F8539E9396D34501A4F042 /* PicoTheme.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "PicoTheme.swift"; path = "PicoApp/DesignSystem/PicoTheme.swift"; sourceTree = "<group>"; };
+		4C3375EA5842431AD205944C /* PicoTypography.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "PicoTypography.swift"; path = "PicoApp/DesignSystem/PicoTypography.swift"; sourceTree = "<group>"; };
+		D85DE0A9903C32A20B2A4479 /* TrafficFormatters.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "TrafficFormatters.swift"; path = "PicoApp/DesignSystem/TrafficFormatters.swift"; sourceTree = "<group>"; };
+		1DB166CA3BA4EDD156CDF1E1 /* PrivacyRedaction.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "PrivacyRedaction.swift"; path = "PicoApp/DesignSystem/PrivacyRedaction.swift"; sourceTree = "<group>"; };
+		6596468EB2085EDF7B0A46DA /* LocalizationCatalog.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "LocalizationCatalog.swift"; path = "PicoApp/Features/LocalizationCatalog.swift"; sourceTree = "<group>"; };
+		C7F414B2B3BC43D8E3C0DD8B /* ThemeLocalizationPrivacyTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "ThemeLocalizationPrivacyTests.swift"; path = "PicoAppTests/ThemeLocalizationPrivacyTests.swift"; sourceTree = "<group>"; };
+		AC5C414A7A9F3426AD086FCB /* ChartGeometry.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "ChartGeometry.swift"; path = "PicoApp/Components/Charts/ChartGeometry.swift"; sourceTree = "<group>"; };
+		EBB993D80C013D15FC4616D7 /* WaveStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "WaveStore.swift"; path = "PicoApp/Stores/WaveStore.swift"; sourceTree = "<group>"; };
+		A07B2FE28CECF4EB71FF9D48 /* RealtimeWaveView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "RealtimeWaveView.swift"; path = "PicoApp/Components/Charts/RealtimeWaveView.swift"; sourceTree = "<group>"; };
+		A0390EB61838C44585836229 /* TimeSeriesChartView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "TimeSeriesChartView.swift"; path = "PicoApp/Components/Charts/TimeSeriesChartView.swift"; sourceTree = "<group>"; };
+		AE7F7F7C375D14697D8AC15B /* ChartGeometryTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "ChartGeometryTests.swift"; path = "PicoAppTests/ChartGeometryTests.swift"; sourceTree = "<group>"; };
+		44A28E2C9D164532C6692593 /* NativeDataTable.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "NativeDataTable.swift"; path = "PicoApp/Components/Tables/NativeDataTable.swift"; sourceTree = "<group>"; };
+		93706824B9579E1E495ED8E8 /* NativeDataTableTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "NativeDataTableTests.swift"; path = "PicoAppTests/NativeDataTableTests.swift"; sourceTree = "<group>"; };
+		CFD4DC694D0AD2A03F0BB826 /* TimeRangePickerModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "TimeRangePickerModel.swift"; path = "PicoApp/Components/TimeRange/TimeRangePickerModel.swift"; sourceTree = "<group>"; };
+		6A4E6C750134DDAD75779106 /* TimeRangePickerView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "TimeRangePickerView.swift"; path = "PicoApp/Components/TimeRange/TimeRangePickerView.swift"; sourceTree = "<group>"; };
+		E00418FDB42F2AF5D393C4AE /* TrafficFilterPopover.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "TrafficFilterPopover.swift"; path = "PicoApp/Components/TimeRange/TrafficFilterPopover.swift"; sourceTree = "<group>"; };
+		0AA89EDAD05C22AF7F472DC5 /* CommandPalettePanel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "CommandPalettePanel.swift"; path = "PicoApp/Components/CommandPalette/CommandPalettePanel.swift"; sourceTree = "<group>"; };
+		BEA3D6FCD0B1B9B71B8EA908 /* AppIconView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "AppIconView.swift"; path = "PicoApp/Components/AppIconView.swift"; sourceTree = "<group>"; };
+		B0A97CD961D03C7F544AF3E5 /* CopyRuleMenu.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "CopyRuleMenu.swift"; path = "PicoApp/Components/CopyRuleMenu.swift"; sourceTree = "<group>"; };
+		34DC8955328634B7FA7F6093 /* TimeRangePickerTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "TimeRangePickerTests.swift"; path = "PicoAppTests/TimeRangePickerTests.swift"; sourceTree = "<group>"; };
+		CF758086C33CF24C8662E659 /* OverviewStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "OverviewStore.swift"; path = "PicoApp/Stores/OverviewStore.swift"; sourceTree = "<group>"; };
+		D15F1D59AE574E8C863B4A4A /* OverviewExport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "OverviewExport.swift"; path = "PicoApp/Features/Overview/OverviewExport.swift"; sourceTree = "<group>"; };
+		A7EA0D31CB2F1DA82F52D39F /* OverviewSubpanels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "OverviewSubpanels.swift"; path = "PicoApp/Features/Overview/OverviewSubpanels.swift"; sourceTree = "<group>"; };
+		CEA301E9A369B10498271A2B /* OverviewView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "OverviewView.swift"; path = "PicoApp/Features/Overview/OverviewView.swift"; sourceTree = "<group>"; };
+		F1CB8C36BF22C6136D9D8B38 /* OverviewStoreTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "OverviewStoreTests.swift"; path = "PicoAppTests/OverviewStoreTests.swift"; sourceTree = "<group>"; };
+		BFF02E49557FD5329FDEB340 /* RankingAndExportTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "RankingAndExportTests.swift"; path = "PicoAppTests/RankingAndExportTests.swift"; sourceTree = "<group>"; };
+		1C6DB0EDA5CC63A016337DBE /* EntityProfileStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "EntityProfileStore.swift"; path = "PicoApp/Stores/EntityProfileStore.swift"; sourceTree = "<group>"; };
+		BA387622A6C5E89287FD5F1A /* EntityProfileInspectorView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "EntityProfileInspectorView.swift"; path = "PicoApp/Features/EntityProfile/EntityProfileInspectorView.swift"; sourceTree = "<group>"; };
+		B8B1B674B4A5BAD0A6733EE2 /* RoutingAuditStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "RoutingAuditStore.swift"; path = "PicoApp/Stores/RoutingAuditStore.swift"; sourceTree = "<group>"; };
+		0E70DC849F1473C4365963DD /* RoutingAuditView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "RoutingAuditView.swift"; path = "PicoApp/Features/RoutingAudit/RoutingAuditView.swift"; sourceTree = "<group>"; };
+		9AA0156111228A5FF9A95A6E /* EntityAndAuditTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "EntityAndAuditTests.swift"; path = "PicoAppTests/EntityAndAuditTests.swift"; sourceTree = "<group>"; };
+		EC0F8742B927ECE37DBF55D0 /* ConnectionsStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "ConnectionsStore.swift"; path = "PicoApp/Stores/ConnectionsStore.swift"; sourceTree = "<group>"; };
+		46C5FB4AA458F132A2B8B4AE /* ConnectionsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "ConnectionsView.swift"; path = "PicoApp/Features/Connections/ConnectionsView.swift"; sourceTree = "<group>"; };
+		1C10B60777DBD44C5F75D077 /* LogsStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "LogsStore.swift"; path = "PicoApp/Stores/LogsStore.swift"; sourceTree = "<group>"; };
+		8741BB55A7EEA5B1B666E71A /* LogsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "LogsView.swift"; path = "PicoApp/Features/Logs/LogsView.swift"; sourceTree = "<group>"; };
+		1F19EA5139E37399E7048E5B /* ConnectionsStoreTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "ConnectionsStoreTests.swift"; path = "PicoAppTests/ConnectionsStoreTests.swift"; sourceTree = "<group>"; };
+		75D4EC2AE2E9A8E27063BC5B /* LogSessionTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "LogSessionTests.swift"; path = "PicoAppTests/LogSessionTests.swift"; sourceTree = "<group>"; };
+		932FC44017D84DA189B5AE32 /* WindowPagesController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "WindowPagesController.swift"; path = "PicoApp/Stores/WindowPagesController.swift"; sourceTree = "<group>"; };
+		35ECC010A897CE091F02C5B0 /* PicoChromeControls.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "PicoChromeControls.swift"; path = "PicoApp/Components/Chrome/PicoChromeControls.swift"; sourceTree = "<group>"; };
+		1A17B0A179AF8DAC6ECF2544 /* VisualSnapshotTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "VisualSnapshotTests.swift"; path = "PicoAppTests/VisualSnapshotTests.swift"; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -143,6 +250,47 @@
 				8D456F38D29AB5300F2297D8,
 				757A6F4B313BF5DA35DCEC15,
 				C0BF00A2B7AC8C17E5E92381,
+				30F034238ED68EED11A8E145,
+				4C39283189CA6213CF5EE59F,
+				D0AFAD87F1992B5D58FDA75A,
+				E7EB3184891C36200855EC62,
+				BD2D1F8D67260BAD0D6EDF23,
+				12FD004D40ED1B02F469E9C4,
+				1561993A08D3F1B651EB0583,
+				01DD32BFEECDA17D21000203,
+				01DD32BFEECDA17D21000202,
+				01DD32BFEECDA17D21000201,
+				01DD32BFEECDA17D21000200,
+				46F8539E9396D34501A4F042,
+				4C3375EA5842431AD205944C,
+				D85DE0A9903C32A20B2A4479,
+				1DB166CA3BA4EDD156CDF1E1,
+				6596468EB2085EDF7B0A46DA,
+				AC5C414A7A9F3426AD086FCB,
+				EBB993D80C013D15FC4616D7,
+				A07B2FE28CECF4EB71FF9D48,
+				A0390EB61838C44585836229,
+				44A28E2C9D164532C6692593,
+				CFD4DC694D0AD2A03F0BB826,
+				6A4E6C750134DDAD75779106,
+				E00418FDB42F2AF5D393C4AE,
+				0AA89EDAD05C22AF7F472DC5,
+				BEA3D6FCD0B1B9B71B8EA908,
+				B0A97CD961D03C7F544AF3E5,
+				CF758086C33CF24C8662E659,
+				D15F1D59AE574E8C863B4A4A,
+				A7EA0D31CB2F1DA82F52D39F,
+				CEA301E9A369B10498271A2B,
+				1C6DB0EDA5CC63A016337DBE,
+				BA387622A6C5E89287FD5F1A,
+				B8B1B674B4A5BAD0A6733EE2,
+				0E70DC849F1473C4365963DD,
+				EC0F8742B927ECE37DBF55D0,
+				46C5FB4AA458F132A2B8B4AE,
+				1C10B60777DBD44C5F75D077,
+				8741BB55A7EEA5B1B666E71A,
+				932FC44017D84DA189B5AE32,
+				35ECC010A897CE091F02C5B0,
 			);
 			name = PicoApp;
 			sourceTree = "<group>";
@@ -154,6 +302,18 @@
 				A5861FFF6E70984F1988684C,
 				0051384BBE7C9475798D6B3C,
 				7E44A6F3795A8781FEB3DD0B,
+				30C246E5B3900153B849CA4F,
+				E677CC30B4DFB7B6F2D8DFD8,
+				C7F414B2B3BC43D8E3C0DD8B,
+				AE7F7F7C375D14697D8AC15B,
+				93706824B9579E1E495ED8E8,
+				34DC8955328634B7FA7F6093,
+				F1CB8C36BF22C6136D9D8B38,
+				BFF02E49557FD5329FDEB340,
+				9AA0156111228A5FF9A95A6E,
+				1F19EA5139E37399E7048E5B,
+				75D4EC2AE2E9A8E27063BC5B,
+				1A17B0A179AF8DAC6ECF2544,
 			);
 			name = PicoAppTests;
 			sourceTree = "<group>";
@@ -210,6 +370,7 @@
 			buildPhases = (
 				B6F43314D0693B2B792DAE17 /* Sources */,
 				F115AF690239BFBFCB7B4DE6 /* Frameworks */,
+				9498CE5D60BD46548AB10D76 /* Test Resources */,
 			);
 			buildRules = (
 			);
@@ -253,6 +414,14 @@
 /* End PBXProject section */
 
 /* Begin PBXResourcesBuildPhase section */
+		9498CE5D60BD46548AB10D76 /* Test Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				8CA0617E206F4A7EBC990D96 /* Assets in test resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 		E28FAD8F60ECDED9B4AD087A /* Resources */ = {
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
@@ -290,6 +459,47 @@
 				AF96C5ECC62C2EEDBD42E3A7,
 				38B7BBED4F5939541111C182,
 				A78E726F84B0EEE683C9033F,
+				7E91B3B0E4387062E2C155F6,
+				6CAED803BDCFCD7FC6FF993C,
+				9724804FCF5269BE8B94E0FD,
+				27E1E3CE23C2D29E1E79E905,
+				9E60600AFBEEFF655AF2DD10,
+				2C397B02F5F7766E1C0CC589,
+				2FD510A6158BDB3DFC3CBB51,
+				01DD32BFEECDA17D21000103,
+				01DD32BFEECDA17D21000102,
+				01DD32BFEECDA17D21000101,
+				01DD32BFEECDA17D21000100,
+				7B09C0CA09EC94197622BFE8,
+				4B1FED914E06F3D418454688,
+				ED00CC9535E7F6AFCB79AD12,
+				B36EC4E1D0F53DC611A709FF,
+				D09240C6F4391A91392A532E,
+				7F907E53790A18A3F17BE945,
+				4F919A5F5FC9B84707C2CD43,
+				9BABE53A58B9B82274C3960B,
+				21A7E53FB9283D5664C6EADA,
+				FCE1BDCC1EF4D3A61826F07F,
+				26D6ADA77F3A82563934C501,
+				1847777FE6ED3C2A0FB56E6F,
+				ECDA181659B80C470C59D200,
+				7CC4D12C2A781D3F4AEAAFCF,
+				65A34E9BF9D4DA3808BCF726,
+				15A2024E7F17BD4B9A70A3A6,
+				11DBD43ADD00490430361390,
+				17432FE7AC6A6530B282C3AF,
+				4B10B06B7C11A9C9D603FDB6,
+				E50706CAC5884F2F248742A1,
+				76FF5E6CDF8B68DA87157E89,
+				3DF91BF4B55E89B93BB7B84F,
+				13013C1F439592D0A7E41E04,
+				E83D88CD6849954EF17C914F,
+				81BF23D3FA9015CE8AD85F6E,
+				3090BBC4536AFFFE29F1F4F1,
+				0E82486A206DE2D0221855E4,
+				92B6D5CE39521F9FA552BF9B,
+				2BDF4731FF805B875ADFCE30,
+				7AA2690BB98EA313D0D250D5,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -309,6 +519,18 @@
 				8215896271137DB8F741E472,
 				20F3710C374FF70A7B0AB1BF,
 				5A595934C723A416B2083420,
+				3E23FA51D904B322CE48D425,
+				33F7450AFD989DCC4E00DE1C,
+				B74A9617D6866B29F4EC5A9A,
+				D1B667B6820D246700587689,
+				E521FE0FD9AE0913EC2E4B2E,
+				6B52D7546309EF8CB183F0F6,
+				44B6EE56B7E9412FB8998301,
+				8FA3FBC67F336673CAE685DC,
+				2F36778328F4DBBDB95D1F9A,
+				F9E724B54EEA6094B3645F8A,
+				935CC4E45E33AB3A4EC9280B,
+				C38AB3543D20996638932373,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

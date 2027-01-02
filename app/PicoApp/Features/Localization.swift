@@ -1,6 +1,7 @@
 import Foundation
 
-/// Runtime bilingual (`zh` / `en`) string lookup and privacy redaction for M1 native UI.
+/// Runtime bilingual (`zh` / `en`) string lookup combining M1 shell keys and the full
+/// compiled 1,163-pair application catalog (`PicoLocalizationCatalog`), plus named `{param}` interpolation.
 public struct PicoStrings: Sendable {
     public let language: String
     public var isEn: Bool { language == "en" }
@@ -15,6 +16,15 @@ public struct PicoStrings: Sendable {
         } else {
             return Self.zh[key] ?? Self.en[key] ?? key
         }
+    }
+
+    /// Replaces named placeholders `{name}` by exact parameter name without relying on positional order.
+    public func t(_ key: String, _ params: [String: String]) -> String {
+        var template = t(key)
+        for (name, value) in params {
+            template = template.replacingOccurrences(of: "{\(name)}", with: value)
+        }
+        return template
     }
 
     /// Privacy-aware formatting for addresses, ports, and diagnostics.
@@ -35,7 +45,29 @@ public struct PicoStrings: Sendable {
         return isEn ? "App \(ord)" : "应用 \(ord)"
     }
 
-    public static let zh: [String: String] = [
+    /// Extracts sorted unique `{placeholder}` names from a localized template string.
+    public static func placeholderNames(in template: String) -> Set<String> {
+        var names = Set<String>()
+        var idx = template.startIndex
+        while idx < template.endIndex {
+            if template[idx] == "{" {
+                let start = template.index(after: idx)
+                if let end = template[start...].firstIndex(of: "}") {
+                    let token = String(template[start..<end])
+                    if !token.isEmpty, token.allSatisfy({ $0.isLetter || $0.isNumber || $0 == "_" }) {
+                        names.insert(token)
+                    }
+                    idx = template.index(after: end)
+                    continue
+                }
+            }
+            idx = template.index(after: idx)
+        }
+        return names
+    }
+
+    // M1/M2 native shell keys (kept separate from PicoLocalizationCatalog to verify zero unintended collisions)
+    public static let shellZh: [String: String] = [
         "app.title": "Pico · 原生核心控制台",
         "badge.simulated": "隔离模拟模式（不修改真实系统配置）",
         "badge.production": "正式运行模式",
@@ -79,7 +111,7 @@ public struct PicoStrings: Sendable {
         "menu.openMain": "打开主界面",
         "menu.openProxies": "代理与节点",
         "menu.openSystem": "系统监控",
-        "menu.openRepair": "打开修复视图",
+        "menu.openRepair": "核心状态与修复",
         "menu.modeRule": "规则模式 (Rule)",
         "menu.modeDirect": "直连模式 (Direct)",
         "menu.modeGlobal": "全局模式 (Global)",
@@ -100,13 +132,13 @@ public struct PicoStrings: Sendable {
         "privacy.externalRedacted": "隐私模式下已隐藏外部控制器地址与密钥输入。",
         "language.zh": "中文",
         "language.en": "English",
-        "about.body": "Pico 原生 macOS 控制台（M1 底座）。共享独立 Rust 核心引擎，支持 Apple Silicon 与 Intel 双架构。",
+        "about.body": "Pico 原生 macOS 控制台。共享独立 Rust 核心引擎，支持 Apple Silicon 与 Intel 双架构。",
         "loginItem.simulated": "隔离环境下登录启动已切换为模拟状态（不写入 LaunchAgents）。",
         "loginItem.enabled": "登录时静默启动 (--silent)",
         "status.noDiagnostics": "暂无异常诊断日志。",
     ]
 
-    public static let en: [String: String] = [
+    public static let shellEn: [String: String] = [
         "app.title": "Pico · Native Core Console",
         "badge.simulated": "Isolated Simulation Mode (Zero Real OS Writes)",
         "badge.production": "Production Mode",
@@ -150,7 +182,7 @@ public struct PicoStrings: Sendable {
         "menu.openMain": "Open Main Window",
         "menu.openProxies": "Proxies",
         "menu.openSystem": "System Monitor",
-        "menu.openRepair": "Open Repair View",
+        "menu.openRepair": "Core Status & Repair",
         "menu.modeRule": "Rule Mode",
         "menu.modeDirect": "Direct Mode",
         "menu.modeGlobal": "Global Mode",
@@ -171,9 +203,37 @@ public struct PicoStrings: Sendable {
         "privacy.externalRedacted": "External controller URL and secret inputs are hidden in Privacy Mode.",
         "language.zh": "中文",
         "language.en": "English",
-        "about.body": "Pico native macOS console (M1 foundation), powered in-process by the shared Rust core for Apple Silicon and Intel.",
+        "about.body": "Pico native macOS console, powered in-process by the shared Rust core for Apple Silicon and Intel.",
         "loginItem.simulated": "Launch at login is simulated in isolated mode (no LaunchAgent registration).",
         "loginItem.enabled": "Launch silently at login (--silent)",
         "status.noDiagnostics": "No diagnostic warnings recorded.",
     ]
+
+    public static let zh: [String: String] = {
+        var merged: [String: String] = [:]
+        merged.reserveCapacity(1250)
+        for mod in PicoLocalizationCatalog.modules {
+            for entry in mod.entries {
+                merged[entry.key] = entry.zh
+            }
+        }
+        for (k, v) in shellZh {
+            merged[k] = v
+        }
+        return merged
+    }()
+
+    public static let en: [String: String] = {
+        var merged: [String: String] = [:]
+        merged.reserveCapacity(1250)
+        for mod in PicoLocalizationCatalog.modules {
+            for entry in mod.entries {
+                merged[entry.key] = entry.en
+            }
+        }
+        for (k, v) in shellEn {
+            merged[k] = v
+        }
+        return merged
+    }()
 }

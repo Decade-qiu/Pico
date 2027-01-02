@@ -25,7 +25,7 @@ DEV_DATA_DIR ?= $(CURDIR)/.pico-dev-data/swift
 
 .PHONY: help fetch-core verify-assets fmt check check-core check-core-all \
         test test-tun-relay test-monitor-layout test-native test-ffi-sanitize \
-        build-app dev-isolated dev dev-shared clean
+        build-app dev-isolated dev-isolated-release dev dev-shared clean
 
 help:
 	@echo "Pico Native macOS 14.4+ Targets:"
@@ -34,6 +34,7 @@ help:
 	@echo "  make check                     Full gate: assets + Rust tests/clippy/fmt + dual-arch C probes + Swift 6 build + layout + tun-relay"
 	@echo "  make build-app [TARGET=...]    Build, assemble, sign & verify dist/<TARGET>/Pico.app (supports PICO_APP_CONFIG=Debug|Release)"
 	@echo "  make dev-isolated              Build & launch host-arch Pico.app against isolated $(DEV_DATA_DIR)"
+	@echo "  make dev-isolated-release      Build & launch isolated Release Pico.app against .pico-dev-data/swift-release"
 	@echo "  make test                      Run Rust core + FFI unit tests"
 	@echo "  make test-native               Run bundle negative checks, PicoAppTests, real Mihomo loopback E2E, and --silent SIGTERM test"
 	@echo "  make test-monitor-layout       Run Swift F07 menu bar offscreen rendering & hit-testing tests"
@@ -120,6 +121,12 @@ dev-isolated:
 	@mkdir -p "$(DEV_DATA_DIR)"
 	@echo "==> Launching isolated Pico.app ($(DEFAULT_TARGET)) with PICO_DATA_DIR=$(DEV_DATA_DIR)"
 	PICO_DATA_DIR="$(DEV_DATA_DIR)" ./dist/$(DEFAULT_TARGET)/Pico.app/Contents/MacOS/Pico
+
+dev-isolated-release:
+	./scripts/build-app.sh $(DEFAULT_TARGET) Release
+	@mkdir -p "$(CURDIR)/.pico-dev-data/swift-release"
+	@echo "==> Launching isolated Release Pico.app ($(DEFAULT_TARGET)) with PICO_DATA_DIR=$(CURDIR)/.pico-dev-data/swift-release"
+	PICO_DATA_DIR="$(CURDIR)/.pico-dev-data/swift-release" ./dist/$(DEFAULT_TARGET)/Pico.app/Contents/MacOS/Pico
 
 dev: dev-isolated
 
