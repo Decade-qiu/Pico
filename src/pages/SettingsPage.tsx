@@ -10,6 +10,7 @@ import {
   TrashIcon,
 } from "../components/common/Icons";
 import { AppearanceSettings } from "../components/settings/AppearanceSettings";
+import { UpdateSettings } from "../components/settings/UpdateSettings";
 import { usePageVisible } from "../components/layout/pageLifecycle";
 import { UnifiedToolbar } from "../components/layout/UnifiedToolbar";
 import { t, type I18nKey, type Locale } from "../i18n";
@@ -397,6 +398,7 @@ export function SettingsPage() {
                   </div>
                 </Show>
               </section>
+              <UpdateSettings />
             </Match>
 
             {/* TAB 2: CORE & PROXY */}

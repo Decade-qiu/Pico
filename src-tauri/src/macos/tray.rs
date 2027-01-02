@@ -1,6 +1,7 @@
 use crate::macos::window::{show_or_create_main_window, MainWindow};
 use crate::state::{AppState, TrayHandles, TrayRenderCache};
 use crate::sysproxy_mgr::SysProxyDisplayState;
+use crate::updater::{self, Error as UpdateError};
 use parking_lot::Mutex;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
@@ -471,8 +472,7 @@ pub fn setup_native_tray(app: &AppHandle, state: Arc<AppState>) -> Result<(), St
                 trigger_graceful_exit_or_restart(app_handle, &state_for_menu, false);
             }
             "about_pico" => {
-                let is_en = state_for_menu.settings.read().language == "en";
-                crate::macos::about::show_about_panel(app_handle, is_en);
+                crate::macos::about::show_about_panel(app_handle);
             }
             _ => {}
         })
@@ -485,10 +485,14 @@ pub fn setup_native_tray(app: &AppHandle, state: Arc<AppState>) -> Result<(), St
 fn open_main_at_page(app_handle: &AppHandle, page: &str) {
     navigate(app_handle, page, None)
 }
-fn navigate(app: &AppHandle, page: &str, metric: Option<&str>) {
+fn navigate(app: &AppHandle, page: &str, detail: Option<&str>) {
     let state = app.state::<Arc<AppState>>();
     let id = state.monitor.next_nav.fetch_add(1, Ordering::Relaxed) + 1;
-    let target = serde_json::json!({"id":id,"page":page,"metric":metric});
+    let target = if page == "settings" {
+        serde_json::json!({"id":id,"page":page,"settingsTab":detail})
+    } else {
+        serde_json::json!({"id":id,"page":page,"metric":detail})
+    };
     *state.monitor.navigation.lock() = Some(target.clone());
     // While destroy is queued the old label still exists. Leave the target
     // pending for the replacement WebView instead of waking the old listener.
@@ -505,15 +509,31 @@ pub fn trigger_graceful_exit_or_restart(
     state: &Arc<AppState>,
     restart: bool,
 ) {
-    trigger_graceful_exit_or_restart_with_policy(app_handle, state, restart, false);
+    exit(
+        app_handle,
+        state,
+        if restart { Exit::Restart } else { Exit::Quit },
+    );
 }
 
-pub fn trigger_graceful_exit_or_restart_with_policy(
-    app_handle: &AppHandle,
-    state: &Arc<AppState>,
-    restart: bool,
-    force_signal: bool,
-) {
+#[derive(Clone, Copy, PartialEq)]
+enum Exit {
+    Quit,
+    Restart,
+    Update,
+    Signal,
+}
+
+pub fn trigger_update_restart(app: &AppHandle, state: &Arc<AppState>) {
+    exit(app, state, Exit::Update);
+}
+
+#[cfg(unix)]
+pub fn trigger_signal_exit(app: &AppHandle, state: &Arc<AppState>) {
+    exit(app, state, Exit::Signal);
+}
+
+fn exit(app_handle: &AppHandle, state: &Arc<AppState>, intent: Exit) {
     if state.explicit_quit.swap(true, Ordering::SeqCst) {
         return;
     }
@@ -523,37 +543,68 @@ pub fn trigger_graceful_exit_or_restart_with_policy(
     tauri::async_runtime::spawn(async move {
         // 1. Wait for any in-flight config commit or port migration before tearing down.
         let _guard = state.mode_switch_lock.lock().await;
-        // 2. Drain Guard and restore Pico-owned system proxy settings while Mihomo is still running.
-        if let Err(err) = state.sysproxy.begin_shutdown_and_restore().await {
-            eprintln!("[pico] system proxy restore on exit failed: {err}");
-            if !force_signal && !restart {
-                // Keep forwarding alive when voluntary user quit fails to restore an OS
-                // proxy still pointing at our port; prompt retry/manual repair in Settings.
-                state.sysproxy.cancel_shutdown();
-                state.explicit_quit.store(false, Ordering::SeqCst);
-                refresh_tray_presentation(&app, &state);
-                open_main_at_page(&app, "settings");
-                return;
-            }
+        // Only a voluntary quit or the explicit updater button can install.
+        let installing = matches!(intent, Exit::Quit | Exit::Update) && updater::begin(&app);
+        if intent == Exit::Update && !installing {
+            state.explicit_quit.store(false, Ordering::SeqCst);
+            return;
         }
-        #[cfg(target_os = "macos")]
-        if state.release_tun_for_exit().await.is_err() && !force_signal {
+        if installing && app.state::<MainWindow>().editor_pending() {
+            updater::blocked(&app, UpdateError::Draft);
+            state.explicit_quit.store(false, Ordering::SeqCst);
+            open_main_at_page(&app, "profiles");
+            let _ = app.emit_to("main", "pico://resolve-draft", ());
+            return;
+        }
+        let cancel = || {
+            if installing {
+                updater::blocked(&app, UpdateError::Restore);
+            }
             state.sysproxy.cancel_shutdown();
             state.explicit_quit.store(false, Ordering::SeqCst);
             refresh_tray_presentation(&app, &state);
-            open_main_at_page(&app, "settings");
+            navigate(&app, "settings", Some("connection"));
+        };
+        // 2. Drain Guard and restore Pico-owned OS settings while Mihomo is still running.
+        let restored = state.sysproxy.begin_shutdown_and_restore().await.is_ok();
+        if (!restored && !matches!(intent, Exit::Signal | Exit::Restart))
+            || (installing
+                && (state.sysproxy.has_pending_recovery()
+                    || state.core.status().service.error.as_deref() == Some("cleanup")))
+        {
+            cancel();
             return;
         }
-        // 3. Flush SQLite (up to 2s, skipped immediately if statistics are offline).
+        #[cfg(target_os = "macos")]
+        if state.release_tun_for_exit().await.is_err() && intent != Exit::Signal {
+            cancel();
+            return;
+        }
+        // 3. Flush SQLite. Never replace the app on an unconfirmed final flush.
         state.logs.close();
         state.shutdown_tx.send_replace(true);
-        if !state.core.status().statistics_offline {
-            let _ =
-                tokio::time::timeout(Duration::from_secs(2), flush_done_rx.wait_for(|&done| done))
-                    .await;
-        }
-        // 4. Stop and reap owned Mihomo child after OS proxy has been restored.
-        state.core.stop().await;
+        let flushed = state.core.status().statistics_offline
+            || (matches!(
+                tokio::time::timeout(
+                    Duration::from_secs(if installing { 10 } else { 2 }),
+                    flush_done_rx.wait_for(|&done| done)
+                )
+                .await,
+                Ok(Ok(_))
+            ) && !state.flush_failed.load(Ordering::Acquire));
+        // 4. Stop and reap only our own child. After shutdown has committed,
+        // a failed swap relaunches the intact app with a persisted diagnostic.
+        let stopped = state.core.stop_checked().await;
+        let failure = if !stopped {
+            Some(UpdateError::Restore)
+        } else if !flushed {
+            Some(UpdateError::Flush)
+        } else {
+            None
+        };
+        let failed = updater::finish(&app, installing, failure).await.is_err();
+        let restart = matches!(intent, Exit::Update | Exit::Restart) || failed;
+        state.exit_ready.store(true, Ordering::SeqCst);
         // 5. Release the single-instance lock right before exiting or restarting.
         if let Some(lock) = app.try_state::<crate::core_manager::storage::InstanceLock>() {
             lock.release();

@@ -352,17 +352,20 @@ pub struct Running {
     pub pid: u32,
     pub id: String,
     stop: oneshot::Sender<()>,
-    task: tokio::task::JoinHandle<()>,
+    task: tokio::task::JoinHandle<bool>,
 }
 impl Running {
     pub fn alive(&self) -> bool {
         !self.task.is_finished()
     }
     pub async fn stop(self) {
+        let _ = self.stop_checked().await;
+    }
+    pub async fn stop_checked(self) -> bool {
         #[cfg(target_os = "macos")]
         drop(self.tun);
         let _ = self.stop.send(());
-        let _ = self.task.await;
+        self.task.await.unwrap_or(false)
     }
 }
 
@@ -801,9 +804,11 @@ pub async fn start(
         let id = unique_id();
         let instance = id.clone();
         let task = tokio::spawn(async move {
-            if session.supervise(pid, rx).await {
+            let result = session.supervise(pid, rx).await;
+            if matches!(result, Ok(true)) {
                 let _ = exited.send(instance);
             }
+            matches!(result, Ok(false))
         });
         return Ok(Running {
             tun,
@@ -869,6 +874,7 @@ pub async fn start(
         if unexpected {
             let _ = exited.send(instance);
         }
+        child.id().is_none()
     });
     if let Err(err) = saved {
         let _ = stop.send(());

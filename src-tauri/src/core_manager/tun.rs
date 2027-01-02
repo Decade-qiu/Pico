@@ -285,8 +285,40 @@ mod mac {
         }
 
         pub async fn release_tun_for_exit(&self) -> Result<()> {
-            if self.core.status().tun.active {
-                self.core.stop().await;
+            if !self.core.status().tun.active {
+                return Ok(());
+            }
+            let device = self
+                .core
+                .running
+                .lock()
+                .await
+                .as_ref()
+                .and_then(|child| child.tun.as_ref())
+                .filter(|tun| tun.simulation.is_none())
+                .and_then(|tun| std::ffi::CString::new(tun.device.as_str()).ok());
+            let stopped = self.core.stop_checked().await;
+            // Reaping the service child closes its utun descriptor. Let the
+            // OS retire the interface, without touching routes added by a VPN.
+            let mut released = true;
+            if let Some(device) = device {
+                released = tokio::time::timeout(Duration::from_secs(2), async {
+                    // SAFETY: device is a live, NUL-terminated interface name.
+                    while unsafe { libc::if_nametoindex(device.as_ptr()) } != 0 {
+                        tokio::time::sleep(Duration::from_millis(100)).await;
+                    }
+                })
+                .await
+                .is_ok();
+            }
+            if !stopped || !released {
+                self.change_endpoint(None, Source::Managed);
+                self.core.update(|s| {
+                    s.tun.error = Some("cleanup".into());
+                    s.service.state = "unavailable";
+                    s.service.error = Some("cleanup".into());
+                });
+                return Err("cleanup".into());
             }
             Ok(())
         }

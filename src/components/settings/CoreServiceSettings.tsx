@@ -14,7 +14,7 @@ const muted = { color: "var(--label-secondary)" };
 const messages: Record<string, I18nKey> = {
   denied: "tun.denied", installFailed: "tun.installFailed", invalidBundle: "tun.invalidBundle",
   unavailable: "tun.unavailable", incompatible: "tun.incompatible", stale: "core.stale",
-  sysproxy_restore_failed: "tun.restoreFailed",
+  sysproxy_restore_failed: "tun.restoreFailed", cleanup: "tun.cleanup",
 };
 
 function confirm(action: Change) {

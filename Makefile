@@ -31,7 +31,7 @@ dev-shared: ## Shared debug runs are disabled for managed core isolation
 
 check: fetch-core $(if $(filter Darwin,$(shell uname -s)),test-core-service) ## Run all frontend & Rust quality gates (typecheck, build, fmt, clippy, test)
 	$(PNPM) build
-	$(NODE) --test tests/overview.test.mjs
+	$(NODE) --test tests/overview.test.mjs tests/release.test.mjs
 	$(CARGO) fmt --manifest-path src-tauri/Cargo.toml -- --check
 	$(CARGO) clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
 	$(CARGO) test --manifest-path src-tauri/Cargo.toml
@@ -39,14 +39,14 @@ check: fetch-core $(if $(filter Darwin,$(shell uname -s)),test-core-service) ## 
 lint: check ## Alias for check
 
 test: fetch-core ## Run frontend Node and Rust unit tests
-	$(NODE) --test tests/overview.test.mjs
+	$(NODE) --test tests/overview.test.mjs tests/release.test.mjs
 	$(CARGO) test --manifest-path src-tauri/Cargo.toml
 
 fmt: ## Auto-format Rust source files
 	$(CARGO) fmt --manifest-path src-tauri/Cargo.toml
 
 build: fetch-core ## Build production installer bundle for the current OS (.dmg/.app, .msi/.exe, or .deb/.AppImage)
-	$(PNPM) tauri build
+	$(PNPM) tauri build $(if $(TARGET),--target $(TARGET)) $(if $(RELEASE_CONFIG),--config "$(RELEASE_CONFIG)")
 
 install-mac: build ## Build macOS Release bundle and install to /Applications/Pico.app
 	rm -rf /Applications/Pico.app
@@ -76,4 +76,10 @@ test-core-service: fetch-core ## Exercise core service ownership and route check
 	cp "src-tauri/binaries/pico-mihomo-$(if $(filter arm64,$(shell uname -m)),aarch64,x86_64)-apple-darwin" src-tauri/target/core-service-mihomo
 	codesign --force --sign - --options runtime src-tauri/target/core-service-mihomo
 	src-tauri/target/core-service "$(CURDIR)/src-tauri/target/core-service-mihomo"
+endif
+
+.PHONY: test-updater
+ifeq ($(shell uname -s),Darwin)
+test-updater: ## Verify the signed macOS update in a temp dir (TAURI_UPDATER_PUBLIC_KEY required)
+	PICO_TEST_ARCHIVE="$(CURDIR)/src-tauri/target/$(if $(TARGET),$(TARGET)/)release/bundle/macos/Pico.app.tar.gz" $(CARGO) test --manifest-path src-tauri/Cargo.toml --lib $(if $(TARGET),--target $(TARGET)) updater::macos::tests::signed_bundle_roundtrip -- --ignored
 endif

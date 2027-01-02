@@ -48,6 +48,7 @@ export function isKeepAlivePage(page: NavPage): boolean {
 const [activePage, _setActivePage] = createSignal<NavPage>("overview");
 const [committedPage, _setCommittedPage] = createSignal<NavPage>("overview");
 const [mountedKeepAlive, setMountedKeepAlive] = createSignal<ReadonlySet<NavPage>>(new Set());
+export const [pendingProfileEdits, setPendingProfileEdits] = createSignal(false);
 const [settingsTab, setSettingsTab] = createSignal<SettingsTab>("general");
 const [windowVisible, setWindowVisible] = createSignal<boolean>(true);
 const [commandPaletteOpen, setCommandPaletteOpen] = createSignal<boolean>(false);

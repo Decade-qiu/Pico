@@ -1310,7 +1310,25 @@ export function defaultMonitor(): MonitorSettings {
     memoryMode: "percent", temperatureSource: "cpuMax", leftClick: "showMain",
   };
 }
-export interface Navigation { id: number; page: NavPage; metric?: Metric | null }
+export interface Navigation { id: number; page: NavPage; metric?: Metric | null; settingsTab?: SettingsTab | null }
+
+export type UpdateAction = "status" | "check" | "enable" | "disable" | "download" | "defer" | "install" | "releases" | "previous";
+export type UpdateError = "network" | "manifest" | "signature" | "codeSignature" | "architecture" |
+  "space" | "permission" | "install" | "restore" | "flush" | "draft";
+export interface UpdateStatus {
+  revision: number;
+  current: string;
+  supported: boolean;
+  automatic: boolean;
+  phase: "idle" | "checking" | "downloading" | "verifying" | "ready" | "installing";
+  progress: number;
+  available: string | null;
+  previous: string | null;
+  deferred: string | null;
+  checkedAt: number | null;
+  notes: string;
+  error: UpdateError | null;
+}
 export interface SystemCapabilities {
   platform: string; thermal: boolean; pressure: boolean; graphics: boolean;
   modules: Record<string, number>; interfaces: string[]; sensors: string[]; sensorState: string;

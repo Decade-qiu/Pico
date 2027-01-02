@@ -3,7 +3,6 @@ import picoLogo from "../../assets/pico-logo.png";
 interface AboutPayload {
   name?: string;
   version?: string;
-  description?: string;
   lang?: "en" | "zh";
 }
 
@@ -18,11 +17,6 @@ export function AboutView() {
   const isEn = info?.lang === "en";
   const name = info?.name?.trim() || "Pico";
   const version = info?.version?.trim() || "";
-  const description =
-    info?.description?.trim() ||
-    (isEn
-      ? "Ultra-lightweight Clash / Mihomo traffic analytics"
-      : "超轻量 Clash / Mihomo 流量分析工具");
 
   return (
     <main
@@ -49,12 +43,6 @@ export function AboutView() {
           {isEn ? `Version ${version}` : `版本 ${version}`}
         </p>
       )}
-      <p
-        class="mt-2.5 max-w-[240px] text-control leading-relaxed"
-        style={{ color: "var(--label-tertiary)" }}
-      >
-        {description}
-      </p>
     </main>
   );
 }

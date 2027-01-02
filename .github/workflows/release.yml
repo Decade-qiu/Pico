@@ -2,42 +2,50 @@ name: Release
 
 on:
   push:
-    tags:
-      - "v*"
+    tags: ["v*"]
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
+
+concurrency:
+  group: pico-release
+  cancel-in-progress: false
 
 env:
   MACOSX_DEPLOYMENT_TARGET: "14.4"
 
 jobs:
-  publish-tauri:
+  build:
+    if: github.repository == 'Decade-qiu/Pico' && github.ref_type == 'tag'
     name: Build ${{ matrix.platform }}
+    environment: release
     strategy:
       fail-fast: false
       matrix:
         include:
-          - platform: macos-arm64
+          - platform: darwin-aarch64
             os: macos-latest
-            args: --target aarch64-apple-darwin
-          - platform: macos-x64
+            target: aarch64-apple-darwin
+          - platform: darwin-x86_64
             os: macos-latest
-            args: --target x86_64-apple-darwin
-          - platform: windows-x64
+            target: x86_64-apple-darwin
+          - platform: windows-x86_64
             os: windows-latest
-            args: ""
-          - platform: linux-x64
+            target: x86_64-pc-windows-msvc
+          - platform: linux-x86_64
             os: ubuntu-22.04
-            args: ""
+            target: x86_64-unknown-linux-gnu
 
     runs-on: ${{ matrix.os }}
+    env:
+      TAURI_UPDATER_PUBLIC_KEY: ${{ vars.TAURI_UPDATER_PUBLIC_KEY }}
     steps:
       - uses: actions/checkout@v4
-
+        with:
+          persist-credentials: false
       - name: Install Linux Tauri system libraries
-        if: matrix.os == 'ubuntu-22.04'
+        if: runner.os == 'Linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
@@ -48,24 +56,81 @@ jobs:
           node-version: 22
           cache: pnpm
       - run: pnpm install --frozen-lockfile
-
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: ${{ matrix.platform == 'macos-x64' && 'x86_64-apple-darwin' || '' }}
+          targets: ${{ matrix.target }}
       - uses: swatinem/rust-cache@v2
         with:
           workspaces: src-tauri
 
-      - run: node scripts/fetch-mihomo.mjs ${{ matrix.platform == 'macos-x64' && 'x86_64-apple-darwin' || '' }}
-      - uses: tauri-apps/tauri-action@v0
+      - run: node scripts/pico-release.mjs configure
+      - run: node scripts/fetch-mihomo.mjs ${{ matrix.target }}
+        if: runner.os != 'macOS'
+      - name: Bundle and sign versioned updater artifacts
+        if: runner.os == 'macOS'
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          # Ad-hoc sign macOS bundles when no Apple certificate is configured.
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
           APPLE_SIGNING_IDENTITY: "-"
+        run: make build TARGET=${{ matrix.target }} RELEASE_CONFIG="$GITHUB_WORKSPACE/src-tauri/release.conf.json"
+      - name: Bundle Windows and Linux installers
+        if: runner.os != 'macOS'
+        uses: tauri-apps/tauri-action@v0
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         with:
-          tagName: v__VERSION__
-          releaseName: "Pico v__VERSION__"
-          releaseBody: "Cross-platform desktop installers for macOS (Apple Silicon & Intel), Windows, and Linux."
-          releaseDraft: true
-          prerelease: false
-          args: ${{ matrix.args }}
+          args: --target ${{ matrix.target }} --config src-tauri/release.conf.json
+      - name: Verify macOS code signatures and target
+        if: runner.os == 'macOS'
+        run: |
+          app="src-tauri/target/${{ matrix.target }}/release/bundle/macos/Pico.app"
+          codesign --verify --deep --strict "$app"
+          arch=${{ matrix.platform == 'darwin-aarch64' && 'arm64' || 'x86_64' }}
+          for bin in pico pico-mihomo; do
+            test "$(lipo -archs "$app/Contents/MacOS/$bin")" = "$arch"
+          done
+          make test-updater TARGET=${{ matrix.target }}
+      - run: node scripts/pico-release.mjs stage ${{ matrix.platform }} src-tauri/target/${{ matrix.target }}/release/bundle
+      - uses: actions/upload-artifact@v4
+        with:
+          name: packages-${{ matrix.platform }}
+          path: staged/
+          if-no-files-found: error
+          compression-level: 0
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    environment: release
+    permissions:
+      contents: write
+    env:
+      TAURI_UPDATER_PUBLIC_KEY: ${{ vars.TAURI_UPDATER_PUBLIC_KEY }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: packages-*
+          merge-multiple: true
+          path: staged/
+      - name: Verify all signed packages, then publish a complete draft
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          tag="$GITHUB_REF_NAME"
+          gh release list --exclude-drafts --exclude-pre-releases --json tagName,isLatest --jq '.[] | select(.isLatest) | .tagName' > prior-tag.txt
+          gh api "repos/$GITHUB_REPOSITORY/releases/generate-notes" -f tag_name="$tag" --jq .body > notes.md
+          node scripts/pico-release.mjs manifest
+          gh release create "$tag" staged/* --verify-tag --draft --title "Pico $tag" --notes-file notes.md
+          id=$(gh release view "$tag" --json databaseId,isDraft --jq 'select(.isDraft) | .databaseId')
+          test -n "$id"
+          gh api "repos/$GITHUB_REPOSITORY/releases/$id/assets" > uploads.json
+          node scripts/pico-release.mjs verify
+          gh release edit "$tag" --draft=false --latest

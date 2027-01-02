@@ -25,7 +25,7 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm build
-      - run: node --test tests/overview.test.mjs
+      - run: node --test tests/overview.test.mjs tests/release.test.mjs
 
   rust:
     name: Rust Check & Clippy (${{ matrix.os }})

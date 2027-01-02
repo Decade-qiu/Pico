@@ -251,19 +251,20 @@ impl Session {
         self: Arc<Self>,
         pid: u32,
         mut stop: tokio::sync::oneshot::Receiver<()>,
-    ) -> bool {
+    ) -> Result<bool> {
         loop {
             tokio::select! {
                 _ = &mut stop => {
-                    let _ = tokio::task::spawn_blocking(move || self.call(Request::Stop, None, None, 0)).await;
-                    return false;
+                    tokio::task::spawn_blocking(move || self.call(Request::Stop, None, None, 0))
+                        .await.map_err(|_| "cleanup")??;
+                    return Ok(false);
                 }
                 _ = tokio::time::sleep(Duration::from_secs(1)) => {
                     let this = self.clone();
                     let status = tokio::task::spawn_blocking(move || this.call(Request::Status, None, None, 0)).await;
                     if !matches!(status, Ok(Ok(p)) if p == pid as i32) {
                         let _ = tokio::task::spawn_blocking(move || self.call(Request::Stop, None, None, 0)).await;
-                        return true;
+                        return Ok(true);
                     }
                 }
             }

@@ -2,6 +2,7 @@ import { defaultMonitor } from "./types";
 import { invoke } from "@tauri-apps/api/core";
 import type {
   AppSettings, CoreStatus, SysProxyStatus, ServiceAction, TunAction,
+  UpdateStatus, UpdateAction,
   WindowSession, LogAction, LogBatch, LogCursor,
   Navigation, ProcessControl, ProcessQuery, SystemCapabilities,
   AuditDetail,
@@ -837,6 +838,9 @@ export const saveWindowSession = (session: WindowSession) =>
   invoke<void>("save_window_session", { session });
 export const mainWindowReady = (generation: number) =>
   invoke<void>("main_window_ready", { generation });
+export const appUpdate = (action: UpdateAction) => invoke<UpdateStatus>("app_update", { action });
+export const setEditorPending = (generation: number, revision: number, pending: boolean) =>
+  invoke<void>("set_editor_pending", { generation, revision, pending });
 
 export const openLogView = () => invoke<LogBatch | null>("open_log_view");
 export const detachLogView = (view: number) => invoke<void>("detach_log_view", { view });

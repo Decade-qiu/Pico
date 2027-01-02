@@ -91,7 +91,8 @@ make install-mac   # Build macOS Release and install to /Applications/Pico.app
 ```
 
 - **Custom Data Dir**: Override the default data directory (`~/Library/Application Support/com.qzj.pico/` on macOS) via `PICO_DATA_DIR`. On macOS, this selects the isolated runtime with simulated service and system proxy controls.
-- **Cross-Platform Releases**: Push a `v*` tag (or dispatch the GitHub Actions `Release` workflow manually) to build macOS, Windows, and Linux installers.
+- **Updates** — Signed macOS releases support opt-in updates in **Settings → General**. Other builds offer manual downloads from [GitHub Releases](https://github.com/Decade-qiu/Pico/releases).
+- **Releases** — Configure the protected release environment before pushing a stable version tag. The [release workflow](.github/workflows/release.yml) publishes the draft after validating all four targets. See [signing and recovery](docs/UPDATES.md).
 
 ## Documentation
 

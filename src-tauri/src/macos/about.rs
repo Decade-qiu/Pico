@@ -3,15 +3,7 @@ use tauri::AppHandle;
 #[cfg(any(target_os = "macos", test))]
 const ABOUT_ICON_PNG: &[u8] = include_bytes!("../../icons/128x128@2x.png");
 
-fn about_description(is_en: bool) -> &'static str {
-    if is_en {
-        "Ultra-lightweight Clash / Mihomo traffic analytics"
-    } else {
-        "超轻量 Clash / Mihomo 流量分析工具"
-    }
-}
-
-fn about_metadata(app: &AppHandle, is_en: bool) -> (String, String, &'static str) {
+fn about_metadata(app: &AppHandle<impl tauri::Runtime>) -> (String, String) {
     let name = app
         .config()
         .product_name
@@ -19,7 +11,7 @@ fn about_metadata(app: &AppHandle, is_en: bool) -> (String, String, &'static str
         .filter(|s| !s.trim().is_empty())
         .unwrap_or_else(|| "Pico".to_string());
     let version = app.package_info().version.to_string();
-    (name, version, about_description(is_en))
+    (name, version)
 }
 
 #[cfg(target_os = "macos")]
@@ -27,26 +19,23 @@ extern "C" {
     fn pico_show_about(
         name: *const std::ffi::c_char,
         version: *const std::ffi::c_char,
-        credits: *const std::ffi::c_char,
         icon_bytes: *const u8,
         icon_len: usize,
     );
 }
 
 #[cfg(target_os = "macos")]
-pub fn show_about_panel(app: &AppHandle, is_en: bool) {
+pub fn show_about_panel(app: &AppHandle) {
     use std::ffi::CString;
 
-    let (name, version, credits) = about_metadata(app, is_en);
+    let (name, version) = about_metadata(app);
     let _ = app.run_on_main_thread(move || {
         let c_name = CString::new(name).unwrap_or_default();
         let c_version = CString::new(version).unwrap_or_default();
-        let c_credits = CString::new(credits).unwrap_or_default();
         unsafe {
             pico_show_about(
                 c_name.as_ptr(),
                 c_version.as_ptr(),
-                c_credits.as_ptr(),
                 ABOUT_ICON_PNG.as_ptr(),
                 ABOUT_ICON_PNG.len(),
             );
@@ -55,7 +44,7 @@ pub fn show_about_panel(app: &AppHandle, is_en: bool) {
 }
 
 #[cfg(not(target_os = "macos"))]
-pub fn show_about_panel(app: &AppHandle, is_en: bool) {
+pub fn show_about_panel(app: &AppHandle) {
     use tauri::{Manager, WebviewUrl, WebviewWindowBuilder};
 
     if let Some(existing) = app.get_webview_window("about") {
@@ -65,7 +54,12 @@ pub fn show_about_panel(app: &AppHandle, is_en: bool) {
         return;
     }
 
-    let (name, version, description) = about_metadata(app, is_en);
+    let settings = app
+        .try_state::<std::sync::Arc<crate::state::AppState>>()
+        .map(|s| s.settings.read().clone())
+        .unwrap_or_default();
+    let is_en = settings.language == "en";
+    let (name, version) = about_metadata(app);
     let title = if is_en {
         format!("About {name}")
     } else {
@@ -74,13 +68,8 @@ pub fn show_about_panel(app: &AppHandle, is_en: bool) {
     let payload = serde_json::json!({
         "name": name,
         "version": version,
-        "description": description,
         "lang": if is_en { "en" } else { "zh" },
     });
-    let settings = app
-        .try_state::<std::sync::Arc<crate::state::AppState>>()
-        .map(|s| s.settings.read().clone())
-        .unwrap_or_default();
     let init_script = format!(
         "{}\nwindow.__PICO_ABOUT__ = {};",
         crate::appearance::boot_script(&settings, None),
@@ -93,7 +82,7 @@ pub fn show_about_panel(app: &AppHandle, is_en: bool) {
         WebviewUrl::App("index.html?view=about".into()),
     )
     .title(title)
-    .inner_size(320.0, 230.0)
+    .inner_size(320.0, 190.0)
     .resizable(false)
     .minimizable(false)
     .maximizable(false)
@@ -117,10 +106,11 @@ mod tests {
         assert_eq!(&ABOUT_ICON_PNG[..8], b"\x89PNG\r\n\x1a\n");
     }
 
+    #[cfg(target_os = "macos")]
     #[test]
-    fn about_description_is_bilingual() {
-        assert!(about_description(true).contains("Mihomo"));
-        assert!(about_description(false).contains("Mihomo"));
-        assert_ne!(about_description(true), about_description(false));
+    fn about_displays_package_version() {
+        let app = tauri::test::mock_app();
+        let (_, version) = about_metadata(app.handle());
+        assert_eq!(version, app.package_info().version.to_string());
     }
 }

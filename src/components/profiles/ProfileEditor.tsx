@@ -1,5 +1,6 @@
 import { createEffect, createMemo, createSignal, For, on, onCleanup, onMount, Show } from "solid-js";
 import { t } from "../../i18n";
+import { listen } from "@tauri-apps/api/event";
 import {
   authorizeProfileScript,
   copyProfileLocal,
@@ -24,7 +25,7 @@ import type {
   RulePosition,
   ScriptTestResult,
 } from "../../ipc/types";
-import { coreStatus } from "../../stores/appStore";
+import { coreStatus, setPendingProfileEdits } from "../../stores/appStore";
 import { maskRule, privacyMode } from "../../stores/privacyStore";
 import { displayName, globalSummary, profiles, reloadProfiles } from "../../stores/profilesStore";
 import {
@@ -159,6 +160,15 @@ export default function ProfileEditor(props: {
     dirtyProxiesSeq() ||
     dirtyGroupsSeq() ||
     dirtyScript();
+
+  createEffect(() => setPendingProfileEdits(busy() || anyDirty()));
+  onCleanup(() => setPendingProfileEdits(false));
+  onMount(() => {
+    const stop = listen("pico://resolve-draft", () => {
+      if (anyDirty()) setAskClose(true);
+    }).catch(() => undefined);
+    onCleanup(() => void stop.then((unlisten) => unlisten?.()));
+  });
 
   // Check if any doc differs from saved (including already-saved drafts) so Apply/Preview works
   const hasSavedDraftOnTab = (which: EditorTab) => {

@@ -450,6 +450,7 @@ pub fn spawn_collector_loop(state: Arc<AppState>) {
                     now,
                     &state,
                 ) {
+                    state.flush_failed.store(true, Ordering::Release);
                     eprintln!("[pico] failed to flush buckets on shutdown: {e}");
                 }
                 state.flush_done_tx.send_replace(true);
@@ -567,6 +568,7 @@ pub fn spawn_collector_loop(state: Arc<AppState>) {
                                     coverage.on_shutdown(now);
                                     sync_live_coverage(&state, &coverage);
                                     if let Err(fe) = flush_on_state_transition(&mut accumulator, &mut coverage, &mut db_conn, None, now, &state) {
+                                        state.flush_failed.store(true, Ordering::Release);
                                         eprintln!("[pico] failed to flush buckets on shutdown: {fe}");
                                     }
                                     state.flush_done_tx.send_replace(true);
@@ -628,6 +630,7 @@ pub fn spawn_collector_loop(state: Arc<AppState>) {
                             coverage.on_shutdown(now);
                             sync_live_coverage(&state, &coverage);
                             if let Err(e) = flush_on_state_transition(&mut accumulator, &mut coverage, &mut db_conn, session_id, now, &state) {
+                                state.flush_failed.store(true, Ordering::Release);
                                 eprintln!("[pico] failed to flush buckets on shutdown: {e}");
                             }
                             state.flush_done_tx.send_replace(true);

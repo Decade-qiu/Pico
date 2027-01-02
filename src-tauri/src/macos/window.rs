@@ -147,6 +147,8 @@ enum Phase {
 #[derive(Default)]
 struct Lifecycle {
     phase: Phase,
+    editor_revision: u64,
+    editor_pending: bool,
     ticket: u64,
     timer: Option<tauri::async_runtime::JoinHandle<()>>,
     session: WindowSession,
@@ -200,7 +202,7 @@ impl Lifecycle {
     }
 
     fn release(&mut self, ticket: u64) -> bool {
-        if self.phase != Phase::Hidden || self.ticket != ticket {
+        if self.phase != Phase::Hidden || self.ticket != ticket || self.editor_pending {
             return false;
         }
         self.phase = Phase::Releasing { reopen: false };
@@ -209,6 +211,8 @@ impl Lifecycle {
 
     fn destroyed(&mut self) -> bool {
         self.cancel_timer();
+        self.editor_revision = 0;
+        self.editor_pending = false;
         let reopen = self.phase == Phase::Releasing { reopen: true };
         self.phase = Phase::Absent;
         reopen
@@ -248,6 +252,10 @@ fn is_valid_window_controls(controls: Option<&serde_json::Value>) -> bool {
 }
 
 impl MainWindow {
+    pub fn editor_pending(&self) -> bool {
+        self.0.lock().editor_pending
+    }
+
     pub fn can_receive_navigation(&self) -> bool {
         matches!(self.0.lock().phase, Phase::Loading | Phase::Open)
     }
@@ -275,6 +283,25 @@ impl MainWindow {
         }
         lifecycle.session = session;
         Ok(())
+    }
+}
+
+// Only a revision and a boolean cross IPC, never a document or a secret.
+#[tauri::command]
+pub fn set_editor_pending(
+    window: tauri::WebviewWindow,
+    main: tauri::State<'_, MainWindow>,
+    generation: u64,
+    revision: u64,
+    pending: bool,
+) {
+    if window.label() != "main" {
+        return;
+    }
+    let mut lifecycle = main.inner().0.lock();
+    if lifecycle.session.generation == generation && revision > lifecycle.editor_revision {
+        lifecycle.editor_revision = revision;
+        lifecycle.editor_pending = pending;
     }
 }
 
@@ -449,10 +476,13 @@ pub fn show_or_create_main_window(app: &AppHandle) -> Result<(), String> {
         }
         if let WindowEvent::CloseRequested { api, .. } = event {
             state.logs.close();
-            if state.explicit_quit.load(Ordering::SeqCst) {
+            if state.exit_ready.load(Ordering::SeqCst) {
                 return;
             }
             api.prevent_close();
+            if state.explicit_quit.load(Ordering::SeqCst) {
+                return;
+            }
             let Some(win) = handle.get_webview_window("main") else {
                 return;
             };
@@ -565,6 +595,20 @@ mod tests {
         let new = state.open().unwrap();
         assert!(!state.ready(generation));
         assert!(state.ready(new));
+    }
+
+    #[test]
+    fn unsaved_editor_survives_window_park() {
+        let mut state = Lifecycle::default();
+        let generation = state.open().unwrap();
+        assert!(state.ready(generation));
+        state.editor_pending = true;
+        let ticket = state.close();
+        assert!(!state.release(ticket));
+        assert_eq!(state.open(), Some(generation));
+        state.editor_pending = false;
+        let ticket = state.close();
+        assert!(state.release(ticket));
     }
 
     #[test]

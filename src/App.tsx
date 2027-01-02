@@ -1,5 +1,5 @@
 import { monitorMetrics, navPages, type NavPage, type Navigation } from "./ipc/types";
-import { getWindowSession, mainWindowReady, saveWindowSession, takePendingNavigation } from "./ipc/commands";
+import { getWindowSession, mainWindowReady, saveWindowSession, setEditorPending, takePendingNavigation } from "./ipc/commands";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import {
@@ -38,12 +38,14 @@ import {
   loadInitialSettings,
   mountedKeepAlive,
   openCommandPalette,
+  pendingProfileEdits,
   receiveCoreStatus,
   receiveSysProxyStatus,
   refreshCoreStatus,
   refreshSysProxyStatus,
   setActivePage,
   setLatestTick,
+  setSettingsTab,
   setSystemTarget,
   setWindowVisible,
   sidebarCollapsed,
@@ -120,7 +122,9 @@ function releaseCoreAndSysProxyListeners() {
 
 function applyNavigation(target: Navigation, immediate = false) {
   batch(() => {
-    if (target.page === "system") {
+    if (target.page === "settings" && target.settingsTab) {
+      setSettingsTab(target.settingsTab);
+    } else if (target.page === "system") {
       setSystemTarget(target.metric && monitorMetrics.includes(target.metric) ? target.metric : undefined);
     }
     setActivePage(target.page, immediate ? { immediate: true } : undefined);
@@ -205,6 +209,12 @@ export function App(props: { generation?: number; revision?: number }) {
   });
 
   let revision = props.revision ?? 0;
+  let editorRevision = 0;
+  createEffect(on(pendingProfileEdits, (pending) => {
+    if (props.generation !== undefined) {
+      void setEditorPending(props.generation, ++editorRevision, pending).catch(() => {});
+    }
+  }, { defer: true }));
   createEffect(on(privacyMode, resetProcessFilters, { defer: true }));
 
   // Debounce rapid control edits (search typing / quick tab clicks) and flush

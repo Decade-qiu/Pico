@@ -191,13 +191,19 @@ impl Core {
         }
     }
     pub async fn stop(&self) {
+        let _ = self.stop_checked().await;
+    }
+
+    pub async fn stop_checked(&self) -> bool {
         let mut slot = self.running.lock().await;
         if let Some(child) = slot.take() {
-            child.stop().await;
+            let stopped = child.stop_checked().await;
             if self.status.read().tun.active {
                 self.update(|s| s.tun.active = false);
             }
+            return stopped;
         }
+        true
     }
 }
 

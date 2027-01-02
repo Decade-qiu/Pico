@@ -1,8 +1,15 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "Pico",
-  "version": "26.1228.1",
+  "version": "27.102.1",
   "identifier": "com.qzj.pico",
+  "plugins": {
+    "updater": {
+      "pubkey": "",
+      "requireSignedVersion": true,
+      "endpoints": ["https://github.com/Decade-qiu/Pico/releases/latest/download/latest.json"]
+    }
+  },
   "build": {
     "beforeDevCommand": "pnpm dev",
     "devUrl": "http://localhost:1420",
@@ -33,7 +40,7 @@
     },
     "windows": {
       "wix": {
-        "version": "26.12.28.1"
+        "version": "27.1.2.1"
       }
     }
   }

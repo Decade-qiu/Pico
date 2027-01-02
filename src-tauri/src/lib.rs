@@ -12,6 +12,7 @@ mod profiles;
 mod state;
 mod sysproxy_mgr;
 mod system_monitor;
+mod updater;
 
 use crate::collector::engine::spawn_collector_loop;
 use crate::config::load_or_init_settings;
@@ -62,6 +63,10 @@ pub fn run() {
             let state = AppState::new(app_data_dir, initial_settings);
             *state.core.bundle.write() = app.path().resource_dir()?.join("geo");
             app.manage(Arc::clone(&state));
+            #[cfg(target_os = "macos")]
+            app.handle()
+                .plugin(tauri_plugin_updater::Builder::new().build())?;
+            updater::init(app.handle(), &state);
             setup_native_tray(app.handle(), Arc::clone(&state))?;
             let mut changed = state.core.changed.subscribe();
             let events = app.handle().clone();
@@ -113,12 +118,7 @@ pub fn run() {
                         signal(SignalKind::interrupt()),
                     ) {
                         tokio::select! {_=term.recv()=>{},_=int.recv()=>{}}
-                        macos::tray::trigger_graceful_exit_or_restart_with_policy(
-                            &signals,
-                            &signal_state,
-                            false,
-                            true,
-                        );
+                        macos::tray::trigger_signal_exit(&signals, &signal_state);
                     }
                 });
             }
@@ -159,6 +159,8 @@ pub fn run() {
             ipc::commands::get_window_session,
             ipc::commands::save_window_session,
             ipc::commands::main_window_ready,
+            macos::window::set_editor_pending,
+            updater::app_update,
             ipc::channels::subscribe_system_monitor,
             ipc::commands::open_log_view,
             ipc::commands::detach_log_view,
@@ -238,9 +240,9 @@ pub fn run() {
         // Headless resident mode: keep process alive in the menu bar unless explicitly quit or restarted.
         RunEvent::ExitRequested { api, code, .. } => {
             if let Some(state) = app_handle.try_state::<Arc<AppState>>() {
-                if !state.explicit_quit.load(Ordering::SeqCst) {
+                if !state.exit_ready.load(Ordering::SeqCst) {
                     api.prevent_exit();
-                    if code.is_some() {
+                    if code.is_some() && !state.explicit_quit.load(Ordering::SeqCst) {
                         macos::tray::trigger_graceful_exit_or_restart(app_handle, &state, false);
                     }
                 }
